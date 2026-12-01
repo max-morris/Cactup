@@ -1909,6 +1909,19 @@ pub(crate) enum MachineCommand {
         /// Start from BASE instead of `generic` (no value: the detected machine).
         #[clap(long, value_name = "BASE", num_args = 0..=1)]
         from_existing: Option<Option<String>>,
+        /// Start from a kind of machine: local, slurm, cuda. Combine kinds
+        /// with commas (--kind cuda,slurm); a bare --kind describes them.
+        // An empty value is what the bare flag sends: `kind::parse` answers
+        // it with the list of kinds.
+        #[clap(
+            long,
+            value_name = "KIND",
+            num_args = 0..=1,
+            default_missing_value = "",
+            action = clap::ArgAction::Append,
+            conflicts_with = "from_existing"
+        )]
+        kind: Vec<String>,
         /// Take defaults instead of prompting.
         #[clap(long)]
         silent: bool,
@@ -2069,6 +2082,28 @@ mod tests {
             ]),
             ["cactup", "sim", "submit", "bbh", "-K", "queue=gpu", "-K", "kadath-initial-data=/x"]
         );
+    }
+
+    /// `--kind` repeats, and a bare one sends the empty value that asks for
+    /// the list of kinds; it never combines with --from-existing.
+    #[test]
+    fn machine_create_kind_spellings() {
+        let kinds = |argv: &[&str]| -> Vec<String> {
+            let mut full = vec!["cactup", "machine", "create"];
+            full.extend_from_slice(argv);
+            match Args::try_parse_from(full).unwrap().command {
+                Commands::Machine(MachineCommand::Create { kind, .. }) => kind,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(kinds(&[]).is_empty());
+        assert_eq!(kinds(&["--kind", "cuda,slurm"]), ["cuda,slurm"]);
+        assert_eq!(kinds(&["--kind", "cuda", "--kind", "slurm"]), ["cuda", "slurm"]);
+        assert_eq!(kinds(&["--kind", "cuda slurm", "box"]), ["cuda slurm"]);
+        assert_eq!(kinds(&["--kind=slurm"]), ["slurm"]);
+        assert_eq!(kinds(&["--kind"]), [""]);
+        assert_eq!(kinds(&["--kind", "--silent"]), [""]);
+        assert!(Args::try_parse_from(["cactup", "machine", "create", "--kind", "slurm", "--from-existing", "mike"]).is_err());
     }
 
     #[test]
