@@ -3929,6 +3929,19 @@ Port of `submit()` (`simfactory-docs.txt` §14.2):
   `create-submit` fusion). If `<sim>` **does** exist and a parfile is *also*
   given, that is an **error** unless `--overwrite`/`-f` is passed — cactup
   will not silently ignore a parfile that contradicts an existing sim.
+- **All or nothing.** A simulation created by the fusion is provisional
+  (`sim::Provisional`) until its first job is queued (for `sim run`, until the
+  run starts): any failure before that removes it again, registry entry and
+  all, and the simulation that `--overwrite`/`-f` was to replace, set aside
+  beside its directory rather than removed, is put back with its registry
+  entry in its place. Keeping the new simulation removes the old one, and
+  only then is "Created simulation" printed. A job refused by the scheduler
+  in an existing simulation takes its restart back the same way (its
+  `-active` link and its directory), so no active restart without a job is
+  left to refuse the next submit; restarts already queued by the same
+  command (a chain) stay. A job that the scheduler queued although its
+  `submit` command failed is not detected: its directory is gone, so its run
+  fails at start, unless a later submit has made that restart again.
 - Validate the built config's `runs-on` queues and `gpu` flag against the
   chosen queue (§4.4 / D12); error on mismatch unless `--force-queue`/`-f`. Before that,
   the config and the simulation must both have been built for the resolved
@@ -5206,8 +5219,13 @@ What uses it, all on the login node (D11):
   downloads to `<v>.unreviewed.sim` (`import::simfile_cache_path`), which the
   offline fallback never reads, and a failed download of one fails instead of
   falling back to an older copy; `download_sim` fails when the download says
-  unreviewed where `/resolve` did not. A reviewed download of a version deletes
-  that version's `.unreviewed.sim`.
+  unreviewed where `/resolve` did not. Nothing reads an `.unreviewed.sim` after
+  the import that downloaded it, so it is kept exactly while an installation's
+  provenance (`simfile` in the database) names it: every sim download that
+  works sweeps the cache (`import::sweep_unreviewed`) and deletes each one named
+  by no installation, other than the one just downloaded, once it is older than
+  7 days by the fileserver's clock (an import between its download and the
+  installation that records it keeps its copy). Silent and best effort.
 - The dependency endpoints (`/lookup`, `/providers`, `POST /packages/read`,
   `/whoami`, `POST /repos`) and what `add`, `remove`, `claims`, `package init`
   and `stack init` do with them are §8.12.
@@ -5686,7 +5704,14 @@ with overrides and any-of choices applied.
   back on a branch, never kept as a user's detached checkout
   (`fetch::branch_to_follow`: the thornlist's `!REPO_BRANCH`, the recorded
   branch if the last fetch was not pinned, the clone's default branch, the
-  remote's default asked of the remote, and only then the pinned label).
+  remote's default asked of the remote, and only then the pinned label). When
+  only the remote can tell the branch and it cannot be asked (silent,
+  unreachable), `remove` refuses before its prompt and changes nothing: the
+  fetch would not go to the label after the confirmation (a silent remote) or
+  could not fetch it, and the package would stay added either way. The
+  refusal names the repo and the remote's error, says which packages are
+  still added, and says to run the command again once the remote answers. A
+  refetch still falls back to the label and says so on the clone's line.
   Flesh packages go as §8.11 says; the last line says every config needs a
   rebuild.
 
@@ -5792,9 +5817,14 @@ requirement met only by another clone of the repo's own package.
   asked of the repo's history in one walk (`fetch::git::is_ancestor`). The newest
   contained version with every thorn present is `[[fork-of]] target =
   "<pkg>@=<version>"` (exact: decision 8); missing thorns make a TODO. cactup's
-  clones are depth 1, so a shallow clone cannot show a fork: a TODO names the
-  candidates, and the command prints `git -C <clone> fetch --unshallow` and
-  `cactup package init <repo> -f` and never changes the clone.
+  clones are depth 1, and a shallow clone cannot show a fork: when there is a
+  candidate, `init` fetches the clone's whole history from its `origin`, under
+  the installation's lock, on a line of its own (`fetch::git::unshallow`: HEAD's
+  commit by its id, else the remote's HEAD). Only objects are added; HEAD, its
+  branch and the work tree stay. A later refetch at depth 1 may make the clone
+  shallow again. When the fetch fails, a TODO names the candidates, and the
+  command prints `git -C <clone> fetch --unshallow` and `cactup package init
+  <repo> -f`; Ctrl-C fails the command.
 - **Smells (TODOs only):** repo thorns not in the built list (an
   `exclude-thorns` comment); an `#include` that leaves its thorn's directory
   (`..`, resolved lexically in the tree's layout) into another repo's installed
@@ -5843,10 +5873,6 @@ in DIR and calls `publish_stack` as `<owner>/<name>@V`.
 - An override redirects every checkout of a base repo; `compose` drops only the
   checkouts that a package claims, so `stack init` overrides only when the package
   takes all of them.
-- An `.unreviewed.sim` whose version is never downloaded again once reviewed
-  (or is rejected) stays in the cache.
-- A restoring remote that does not answer leaves the clone on the pinned label,
-  said on its line.
 
 ---
 
