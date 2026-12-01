@@ -317,7 +317,7 @@ its checkpoints with it.
 A submitted job doesn't change when you change things after submitting it:
 
 - its batch script runs the cactup build that submitted it, by its version
-  (`cactup-62a5e6d` and the like), even after a `cactup update`;
+  (`cactup-bdd34c8` and the like), even after a `cactup update`;
 - each restart records the variables and knobs that it was submitted with in its
   `restart.toml`;
 - a simulation keeps its own copy of the executable (`.cactup/exe`), made
@@ -332,7 +332,7 @@ A submitted job doesn't change when you change things after submitting it:
  grep -E '^(CACTUP|EXECUTABLE|CHECKPOINT_WALLTIME_SECONDS) ' output-0001/.cactup/restart.toml)
 ```
 
-The submit script's last line names the cactup build (`cactup-62a5e6d`);
+The submit script's last line names the cactup build (`cactup-bdd34c8`);
 `restart.toml` has the checkpoint walltime given to this job (60 seconds)
 and the simulation's own copy of the executable.
 
