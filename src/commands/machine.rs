@@ -592,11 +592,13 @@ fn create_machine(
     hostname_override: Option<&str>,
 ) -> Res<String> {
     create_machine_of(db, mdb, name, from_existing, &[], &kind::probe, silent, no_discover, hostname_override)
+        .map(|(name, _)| name)
 }
 
 /// `machine create` (§4.7). `kinds` (`--kind`) are layered over the copy of
 /// `generic`, from what `probe` learns about the site before anything is
-/// written; tests hand in a probe of their own.
+/// written; tests hand in a probe of their own. Returns the machine's name
+/// and the notes printed after it.
 #[allow(clippy::too_many_arguments)]
 fn create_machine_of(
     db: &Db,
@@ -608,7 +610,7 @@ fn create_machine_of(
     silent: bool,
     no_discover: bool,
     hostname_override: Option<&str>,
-) -> Res<String> {
+) -> Res<(String, Vec<String>)> {
     // clap keeps --kind and --from-existing apart: a kind describes generic.
     if !kinds.is_empty() && from_existing.is_some() {
         bail!("--kind cannot be combined with --from-existing");
@@ -805,7 +807,7 @@ fn create_machine_of(
     for note in &facts.notes {
         println!("{note}");
     }
-    Ok(name)
+    Ok((name, facts.notes))
 }
 
 fn delete_machine(db: &Db, mdb: &Mdb, name: &str) -> Res<()> {
@@ -915,6 +917,8 @@ pub(crate) mod testing {
     pub(crate) struct Made {
         pub machine: Machine,
         pub mdb: Mdb,
+        /// The lines printed after "Created machine".
+        pub notes: Vec<String>,
         _dirs: (tempfile::TempDir, tempfile::TempDir),
     }
 
@@ -963,10 +967,10 @@ pub(crate) mod testing {
         let probe = |_: &[&'static kind::Kind]| {
             Ok(kind::Facts { partitions: partitions.clone(), cuda_archs: cuda_archs.clone(), notes: Vec::new() })
         };
-        let name = create_machine_of(&db, &mdb, Some("mine".into()), None, &kinds, &probe, true, true, Some("mine.example.org"))
+        let (name, notes) = create_machine_of(&db, &mdb, Some("mine".into()), None, &kinds, &probe, true, true, Some("mine.example.org"))
             .unwrap();
         let machine = mdb.load(&name).unwrap();
-        Made { machine, mdb, _dirs: (user, dbdir) }
+        Made { machine, mdb, notes, _dirs: (user, dbdir) }
     }
 }
 
@@ -1390,6 +1394,12 @@ mod tests {
         // generic's CPU flavor, on the CPU partitions.
         assert_eq!(runs_on(machine), [("default".into(), strings(&["workq", "debug"]), false, None)]);
         assert_eq!(meta.machine.description.as_deref(), Some("Slurm cluster"));
+        // The last line printed says how to make the queue the default.
+        let hint = format!(
+            "To build in the queue by default, set [build] default-action = \"submit\" in '{}'.",
+            dir.join("meta.toml").display()
+        );
+        assert_eq!(made.notes, ["Slurm partitions: workq [default], gpu4 (4 GPUs), debug.".to_owned(), hint]);
     }
 
     #[test]
@@ -1440,6 +1450,8 @@ mod tests {
         assert!(cuda.contains("--gpu-architecture sm_80") && cuda.contains("ARCHITECTURES = \"80\""), "{cuda}");
         let cpu = fs::read_to_string(machine.optionlist_path("cpu")).unwrap();
         assert!(cpu.starts_with("# generic optionlist (flavor \"cpu\")"), "{cpu}");
+        // Nothing to say about queued builds on a machine without a queue.
+        assert!(made.notes.iter().all(|n| !n.contains("default-action")), "{:?}", made.notes);
     }
 
     /// With no partitions known, jobs go to Slurm's default partition, and

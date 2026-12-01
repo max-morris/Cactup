@@ -541,7 +541,8 @@ fn apply_slurm(facts: &mut Facts, target: &Path, table: &mut toml::Table) -> Res
     table.insert("queues".into(), queues_tbl.into());
 
     // Compiling stays on this host by default ([build].default-action from
-    // generic); `cactup build submit` sends it to a node of this shape.
+    // generic); `cactup build submit` sends it to a node of this shape. The
+    // last note says how to make the queue the default.
     let build_queue = queues.cpu.iter().find(|q| **q == queues.default).or(queues.cpu.first()).unwrap_or(&queues.default).clone();
     let build = sub(table, "build");
     if let Some(p) = partitions.iter().find(|p| p.name == build_queue) {
@@ -587,6 +588,10 @@ fn apply_slurm(facts: &mut Facts, target: &Path, table: &mut toml::Table) -> Res
             fs::remove_dir_all(&dir).with_context(|| format!("Failed to remove '{}'", dir.display()))?;
         }
     }
+    facts.notes.push(format!(
+        "To build in the queue by default, set [build] default-action = \"submit\" in '{}'.",
+        target.join("meta.toml").display()
+    ));
     for (path, body) in [
         ("submitscripts/default.py", include_str!("kind/slurm/submit.py")),
         ("submitscripts/test.py", include_str!("kind/slurm/submit-test.py")),

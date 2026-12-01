@@ -1932,7 +1932,9 @@ cactup machine delete <name>
     build-submit scripts (`--partition` and `--account` only when set,
     `--gpus-per-task` only on a GPU run), `srun` run scripts — serve every
     queue. A bare `build` still compiles on this host; `[build]` sizes a
-    `build submit` job as one whole node of the default CPU partition. With
+    `build submit` job as one whole node of the default CPU partition, and
+    `create` ends with one line saying how to make the queue the default
+    (`[build] default-action = "submit"`). With
     no `sinfo` answer the machine gets one queue whose scheduler `name` is
     empty, so jobs go to Slurm's default partition.
   - `cuda` writes a CUDA optionlist as flavor `default` (nvcc as CUCC and LD,
