@@ -37,15 +37,15 @@ cactup machine create myclu --kind slurm --silent
 cactup machine create myclu --kind cuda,slurm --silent
 ```
 
-| Kind    | What it sets up |
-|---------|-----------------|
-| `local` | No batch system: jobs run on this host. This is what you get without `--kind`. |
-| `slurm` | Slurm's `sbatch`/`squeue`/`scancel`, and a queue for each partition that `sinfo` lists, with its node size, memory, GPUs and time limit. Python submit scripts and `srun` run scripts serve every queue; `cactup build submit` compiles on a node of the default CPU partition. |
-| `cuda`  | A CUDA optionlist (flavor `default`) built with `nvcc`, for the GPUs found by `nvidia-smi`, or named in the partitions' GRES types. `generic`'s optionlist stays as flavor `cpu`. |
+| Kind      | What it sets up |
+|-----------|-----------------|
+| `generic` | No batch system: jobs run on this host. This is what you get without `--kind`. |
+| `slurm`   | Slurm's `sbatch`/`squeue`/`scancel`, and a queue for each partition that `sinfo` lists, with its node size, memory, GPUs and time limit. Python submit scripts and `srun` run scripts serve every queue; `cactup build submit` compiles on a node of the default CPU partition. |
+| `cuda`    | A CUDA optionlist (flavor `default`) built with `nvcc`, for the GPUs found by `nvidia-smi`, or named in the partitions' GRES types. `generic`'s optionlist stays as flavor `cpu`. |
 
 Kinds of different jobs combine: write them with commas (`--kind
-cuda,slurm`), with spaces (`--kind "cuda slurm"`), or repeat the flag. `local`
-and `slurm` do not combine. A bare `--kind` lists the kinds.
+cuda,slurm`), with spaces (`--kind "cuda slurm"`), or repeat the flag.
+`generic` and `slurm` do not combine. A bare `--kind` lists the kinds.
 
 With `cuda,slurm`, the CUDA flavor runs on the GPU partitions and the `cpu`
 flavor on the others, each with a `default-queue` when the cluster's default

@@ -1909,7 +1909,7 @@ pub(crate) enum MachineCommand {
         /// Start from BASE instead of `generic` (no value: the detected machine).
         #[clap(long, value_name = "BASE", num_args = 0..=1)]
         from_existing: Option<Option<String>>,
-        /// Start from a kind of machine: local, slurm, cuda. Combine kinds
+        /// Start from a kind of machine: generic, slurm, cuda. Combine kinds
         /// with commas (--kind cuda,slurm); a bare --kind describes them.
         // An empty value is what the bare flag sends: `kind::parse` answers
         // it with the list of kinds.

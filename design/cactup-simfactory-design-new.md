@@ -1913,9 +1913,9 @@ cactup machine delete <name>
   machine (§4.3). This is the coarse-override path (D2): the whole machine
   directory is copied.
 - **Kinds (`--kind`).** Instead of a base, `--kind` names kinds of machine
-  to layer over the copy of `generic`: `local` (no batch system, what a bare
-  `create` makes), `slurm` and `cuda`. Each kind fills a slot — `local` and
-  `slurm` how jobs run, `cuda` the build toolchain — and kinds of different
+  to layer over the copy of `generic`: `generic` itself (no batch system,
+  what a bare `create` makes), `slurm` and `cuda`. Each kind fills a
+  slot — `generic` and `slurm` how jobs run, `cuda` the build toolchain — and kinds of different
   slots combine (`--kind cuda,slurm`, `--kind "cuda slurm"`, or the flag
   repeated); two of one slot are refused, and `--kind` never combines with
   `--from-existing`. A bare `--kind` lists the kinds. The templates are

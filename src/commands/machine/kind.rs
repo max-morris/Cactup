@@ -40,14 +40,17 @@ pub struct Kind {
     slot: Slot,
 }
 
-pub const LOCAL: &Kind =
-    &Kind { name: "local", about: "no batch system: jobs run on this host (the default)", slot: Slot::Scheduler };
+pub const GENERIC: &Kind = &Kind {
+    name: "generic",
+    about: "no batch system: jobs run on this host (the default)",
+    slot: Slot::Scheduler,
+};
 pub const SLURM: &Kind =
     &Kind { name: "slurm", about: "Slurm batch jobs, with a queue for each partition", slot: Slot::Scheduler };
 pub const CUDA: &Kind =
     &Kind { name: "cuda", about: "CUDA build with nvcc, for NVIDIA GPUs", slot: Slot::Toolchain };
 
-pub const KINDS: &[&Kind] = &[LOCAL, SLURM, CUDA];
+pub const KINDS: &[&Kind] = &[GENERIC, SLURM, CUDA];
 
 /// The kinds and what each one is for, one per line.
 fn listing() -> String {
@@ -740,9 +743,9 @@ mod tests {
 
     #[test]
     fn kinds_of_one_slot_do_not_combine() {
-        let err = names(&["local", "slurm"]).unwrap_err().to_string();
-        assert_eq!(err, "Kinds \"local\" and \"slurm\" cannot be combined.\nBoth set how jobs run.");
-        assert_eq!(names(&["local,cuda"]).unwrap(), ["local", "cuda"]);
+        let err = names(&["generic", "slurm"]).unwrap_err().to_string();
+        assert_eq!(err, "Kinds \"generic\" and \"slurm\" cannot be combined.\nBoth set how jobs run.");
+        assert_eq!(names(&["generic,cuda"]).unwrap(), ["generic", "cuda"]);
     }
 
     #[test]
