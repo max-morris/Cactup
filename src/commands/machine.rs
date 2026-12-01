@@ -13,6 +13,8 @@ use std::fs;
 use std::io::IsTerminal;
 use std::path::Path;
 
+mod kind;
+
 pub fn dispatch(ctx: &Ctx, cmd: MachineCommand) -> Res<()> {
     // Opened per subcommand: `forget` only edits the DB and must not sync
     // the system MDB.
@@ -20,16 +22,22 @@ pub fn dispatch(ctx: &Ctx, cmd: MachineCommand) -> Res<()> {
     match cmd {
         MachineCommand::List => list(ctx, &mdb()?),
         MachineCommand::Show { name, flavors } => show(ctx, &mdb()?, name, flavors),
-        MachineCommand::Create { name, from_existing, silent, no_discover } => create_machine(
-            &ctx.db,
-            &mdb()?,
-            name,
-            from_existing,
-            silent,
-            no_discover,
-            ctx.globals.hostname.as_deref(),
-        )
-        .map(|_| ()),
+        MachineCommand::Create { name, from_existing, kind: kinds, silent, no_discover } => {
+            // Before the MDB opens: a bare --kind only lists the kinds.
+            let kinds = kind::parse(&kinds)?;
+            create_machine_of(
+                &ctx.db,
+                &mdb()?,
+                name,
+                from_existing,
+                &kinds,
+                &kind::probe,
+                silent,
+                no_discover,
+                ctx.globals.hostname.as_deref(),
+            )
+            .map(|_| ())
+        }
         MachineCommand::Delete { name } => delete_machine(&ctx.db, &mdb()?, &name),
         MachineCommand::Forget => {
             let forgotten = ctx.db.update(|db| Ok(db.detected.take()))?;
@@ -583,6 +591,30 @@ fn create_machine(
     no_discover: bool,
     hostname_override: Option<&str>,
 ) -> Res<String> {
+    create_machine_of(db, mdb, name, from_existing, &[], &kind::probe, silent, no_discover, hostname_override)
+        .map(|(name, _)| name)
+}
+
+/// `machine create` (§4.7). `kinds` (`--kind`) are layered over the copy of
+/// `generic`, from what `probe` learns about the site before anything is
+/// written; tests hand in a probe of their own. Returns the machine's name
+/// and the notes printed after it.
+#[allow(clippy::too_many_arguments)]
+fn create_machine_of(
+    db: &Db,
+    mdb: &Mdb,
+    name: Option<String>,
+    from_existing: Option<Option<String>>,
+    kinds: &[&'static kind::Kind],
+    probe: &dyn Fn(&[&'static kind::Kind]) -> Res<kind::Facts>,
+    silent: bool,
+    no_discover: bool,
+    hostname_override: Option<&str>,
+) -> Res<(String, Vec<String>)> {
+    // clap keeps --kind and --from-existing apart: a kind describes generic.
+    if !kinds.is_empty() && from_existing.is_some() {
+        bail!("--kind cannot be combined with --from-existing");
+    }
     let hostname = discover::resolve_hostname(hostname_override);
     let short = hostname.split('.').next().unwrap_or(&hostname).to_owned();
     let name = name.unwrap_or_else(|| short.clone());
@@ -625,6 +657,9 @@ fn create_machine(
         bail!("Machine \"{name}\" already exists at '{}'; delete it first", target.display());
     }
 
+    // Everything the kinds ask the site, before the first file is written.
+    let mut facts = probe(kinds)?;
+
     copy_dir(&base_dir, &target)?;
     // The base's matchers must not come along: a clone of `mike` is not
     // claimed by `^mike\d+`. The new machine gets its own below (or none).
@@ -653,6 +688,8 @@ fn create_machine(
     machine_tbl.insert("nickname".into(), short.clone().into());
     machine_tbl.insert("hostname".into(), hostname.clone().into());
     machine_tbl.insert("status".into(), "personal".into());
+
+    kind::apply(kinds, &mut facts, &target, &mut table)?;
 
     // A machine whose jobs run on this host (`job-ids = "pids"`: generic, a
     // workstation) gets this host's hardware, whatever the base says — this
@@ -767,7 +804,10 @@ fn create_machine(
         "{}",
         format!("Created machine {} at '{}'.", name.bold(), target.display()).bright_green()
     );
-    Ok(name)
+    for note in &facts.notes {
+        println!("{note}");
+    }
+    Ok((name, facts.notes))
 }
 
 fn delete_machine(db: &Db, mdb: &Mdb, name: &str) -> Res<()> {
@@ -864,6 +904,74 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Res<()> {
         }
     }
     Ok(())
+}
+
+/// `machine create --kind` in a sandbox, for tests anywhere in the crate.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    pub(crate) use super::kind::Partition;
+    use crate::walltime::Walltime;
+
+    /// A machine made in scratch directories, which live as long as it.
+    pub(crate) struct Made {
+        pub machine: Machine,
+        pub mdb: Mdb,
+        /// The lines printed after "Created machine".
+        pub notes: Vec<String>,
+        _dirs: (tempfile::TempDir, tempfile::TempDir),
+    }
+
+    /// A site of three partitions: `workq` (the default, CPU), `gpu4`
+    /// (four A100s a node) and `debug` (CPU, 30 minutes).
+    pub(crate) fn site() -> Vec<Partition> {
+        vec![
+            Partition {
+                name: "workq".into(),
+                default: true,
+                max_walltime: Some(Walltime(3 * 86400)),
+                cpus: Some(48),
+                memory: Some(192000),
+                ..Default::default()
+            },
+            Partition {
+                name: "gpu4".into(),
+                max_walltime: Some(Walltime(2 * 86400)),
+                cpus: Some(64),
+                memory: Some(512000),
+                gpus: 4,
+                gpu_types: vec!["a100".into()],
+                ..Default::default()
+            },
+            Partition {
+                name: "debug".into(),
+                max_walltime: Some(Walltime(1800)),
+                cpus: Some(48),
+                memory: Some(192000),
+                ..Default::default()
+            },
+        ]
+    }
+
+    /// `machine create mine --kind <kinds> --silent --no-discover`, on a site
+    /// of `partitions` whose GPUs are of `cuda_archs`.
+    pub(crate) fn machine_of_kinds(kinds: &str, partitions: Vec<Partition>, cuda_archs: Vec<u32>) -> Made {
+        let user = tempfile::tempdir().unwrap();
+        let dbdir = tempfile::tempdir().unwrap();
+        let mdb = Mdb::with_roots(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("mdb"),
+            user.path().join("machines"),
+        );
+        let db = Db::in_dir(dbdir.path());
+        let kinds = kind::parse(&[kinds.to_owned()]).unwrap();
+        let probe = |_: &[&'static kind::Kind]| {
+            Ok(kind::Facts { partitions: partitions.clone(), cuda_archs: cuda_archs.clone(), notes: Vec::new() })
+        };
+        let (name, notes) = create_machine_of(&db, &mdb, Some("mine".into()), None, &kinds, &probe, true, true, Some("mine.example.org"))
+            .unwrap();
+        let machine = mdb.load(&name).unwrap();
+        Made { machine, mdb, notes, _dirs: (user, dbdir) }
+    }
 }
 
 #[cfg(test)]
@@ -1212,5 +1320,215 @@ mod tests {
         let forgotten = sb.db.update(|db| Ok(db.detected.take())).unwrap();
         assert_eq!(forgotten.unwrap().name, "mel5");
         assert_eq!(cached(&sb), None);
+    }
+
+    /// The flavors of a machine with the `runs-on` of each:
+    /// `(flavor, queues, gpu, default-queue)`.
+    fn runs_on(machine: &Machine) -> Vec<(String, Vec<String>, bool, Option<String>)> {
+        let mut flavors = machine.flavors().unwrap();
+        flavors.sort();
+        flavors
+            .into_iter()
+            .map(|f| {
+                let h = optionlist::load_header(&machine.optionlist_path(&f)).unwrap().runs_on;
+                (f, h.queues, h.gpu, h.default_queue)
+            })
+            .collect()
+    }
+
+    fn strings(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Every script of each kind serves every queue, the test scripts too.
+    fn every_queue_has_its_scripts(machine: &Machine) {
+        let meta = &machine.meta;
+        for queue in meta.queues.keys() {
+            for (kind, test) in [
+                (ScriptKind::Submit, false),
+                (ScriptKind::Submit, true),
+                (ScriptKind::Run, false),
+                (ScriptKind::Run, true),
+                (ScriptKind::BuildSubmit, false),
+            ] {
+                let (script, _) = meta.scripts(kind).route(queue, crate::mdb::HOST_UNIVERSE, test).unwrap();
+                assert!(machine.script_path(kind, script).is_ok(), "{kind:?} {script} on {queue}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_slurm_machine_has_a_queue_for_each_partition() {
+        use crate::walltime::Walltime;
+        let made = super::testing::machine_of_kinds("slurm", super::testing::site(), vec![]);
+        let machine = &made.machine;
+        let meta = &machine.meta;
+        assert_eq!(meta.queues.keys().collect::<Vec<_>>(), ["workq", "gpu4", "debug"]);
+        assert_eq!(meta.default_queue(None), Some("workq"), "Slurm's default partition");
+        assert!(!meta.queues["workq"].gpu && !meta.queues["debug"].gpu);
+        // [hardware] is the default partition; another says where it differs.
+        let hw = &meta.hardware;
+        assert_eq!((hw.max_cpus_per_node, hw.memory, hw.max_gpus_per_node), (Some(48), Some(192000), None));
+        let gpu4 = &meta.queues["gpu4"];
+        assert!(gpu4.gpu);
+        assert_eq!((gpu4.max_cpus_per_node, gpu4.memory, gpu4.max_gpus_per_node), (Some(64), Some(512000), Some(4)));
+        assert_eq!(gpu4.default_cpus_per_task, Some(16), "a rank per GPU fills the node");
+        assert_eq!(meta.queues["workq"].max_cpus_per_node, None);
+        assert_eq!(meta.queues["debug"].max_walltime, Some(Walltime(1800)));
+        assert_eq!(gpu4.max_walltime, Some(Walltime(2 * 86400)));
+        // Slurm runs the jobs, on other nodes.
+        assert_eq!(meta.scheduler.submit.as_deref(), Some("sbatch @SCRIPTFILE@"));
+        assert_eq!(meta.scheduler.job_ids, crate::mdb::meta::JobIds::Scheduler);
+        assert_eq!(meta.scheduler.allocation_env, ["SLURM_JOB_ID"]);
+        every_queue_has_its_scripts(machine);
+        assert!(machine.script_path(ScriptKind::Submit, "default").unwrap().path.ends_with("submitscripts/default.py"));
+        let dir = made.mdb.machine_dir("mine").unwrap().0;
+        assert!(!dir.join("submitscripts/default.sh").exists(), "generic's local scripts are gone");
+        // A bare build stays on this host; `build submit` sends it to the
+        // default CPU partition, a whole node for two hours.
+        let build = &meta.build;
+        assert_eq!(build.default_action, Some(crate::mdb::meta::BuildAction::Run));
+        assert_eq!(build.queue.as_deref(), Some("workq"));
+        assert_eq!(build.walltime, Some(Walltime(2 * 3600)));
+        assert_eq!((build.nodes, build.tasks, build.cpus_per_task, build.make_jobs), (Some(1), Some(1), Some(48), Some(48)));
+        // generic's CPU flavor, on the CPU partitions.
+        assert_eq!(runs_on(machine), [("default".into(), strings(&["workq", "debug"]), false, None)]);
+        assert_eq!(meta.machine.description.as_deref(), Some("Slurm cluster"));
+        // The last line printed says how to make the queue the default.
+        let hint = format!(
+            "To build in the queue by default, set [build] default-action = \"submit\" in '{}'.",
+            dir.join("meta.toml").display()
+        );
+        assert_eq!(made.notes, ["Slurm partitions: workq [default], gpu4 (4 GPUs), debug.".to_owned(), hint]);
+    }
+
+    #[test]
+    fn a_cuda_slurm_machine_builds_for_the_gpu_partitions() {
+        let made = super::testing::machine_of_kinds("cuda slurm", super::testing::site(), vec![80]);
+        let machine = &made.machine;
+        every_queue_has_its_scripts(machine);
+        assert_eq!(
+            runs_on(machine),
+            [
+                ("cpu".into(), strings(&["workq", "debug"]), false, None),
+                // Its jobs go to the GPUs without -q, though the machine's
+                // default partition has none.
+                ("default".into(), strings(&["gpu4"]), true, Some("gpu4".into())),
+            ]
+        );
+        let cuda = fs::read_to_string(machine.optionlist_path("default")).unwrap();
+        assert!(cuda.contains("--gpu-architecture sm_80"), "{cuda}");
+        let options = optionlist::Optionlist::load(&machine.optionlist_path("default")).unwrap();
+        assert!(options.header.default);
+        let rendered = options.render();
+        for line in ["CUCC = nvcc", "AMREX_ENABLE_CUDA = yes", "DISABLE_REAL16 = yes", "AMREX_CMAKE_CUDA_ARCHITECTURES = 80"] {
+            assert!(rendered.contains(line), "{line}:\n{rendered}");
+        }
+        optionlist::Optionlist::load(&machine.optionlist_path("cpu")).unwrap();
+        assert_eq!(machine.meta.machine.description.as_deref(), Some("Slurm cluster, CUDA build"));
+    }
+
+    #[test]
+    fn a_cuda_workstation_runs_its_gpu_build_here() {
+        let made = super::testing::machine_of_kinds("cuda", vec![], vec![]);
+        let machine = &made.machine;
+        let meta = &machine.meta;
+        assert_eq!(meta.queues.keys().collect::<Vec<_>>(), ["local"]);
+        assert!(meta.queues["local"].gpu);
+        assert_eq!(meta.scheduler.job_ids, crate::mdb::meta::JobIds::Pids, "generic's scheduler stays");
+        assert_eq!(
+            runs_on(machine),
+            [
+                // Any queue: its one queue now has GPUs, and a CPU build may
+                // use a GPU queue.
+                ("cpu".into(), Vec::new(), false, None),
+                ("default".into(), strings(&["local"]), true, None),
+            ]
+        );
+        // No GPU found: the A100's architecture, said in a note.
+        let cuda = fs::read_to_string(machine.optionlist_path("default")).unwrap();
+        assert!(cuda.contains("--gpu-architecture sm_80") && cuda.contains("ARCHITECTURES = \"80\""), "{cuda}");
+        let cpu = fs::read_to_string(machine.optionlist_path("cpu")).unwrap();
+        assert!(cpu.starts_with("# generic optionlist (flavor \"cpu\")"), "{cpu}");
+        // Nothing to say about queued builds on a machine without a queue.
+        assert!(made.notes.iter().all(|n| !n.contains("default-action")), "{:?}", made.notes);
+    }
+
+    /// With no partitions known, jobs go to Slurm's default partition, and
+    /// with CUDA that one queue is where the GPUs are.
+    #[test]
+    fn a_slurm_machine_without_partitions_leaves_the_partition_to_slurm() {
+        let made = super::testing::machine_of_kinds("slurm,cuda", vec![], vec![90]);
+        let machine = &made.machine;
+        let meta = &machine.meta;
+        assert_eq!(meta.queues.keys().collect::<Vec<_>>(), ["default"]);
+        assert_eq!(meta.scheduler_queue_name("default").unwrap(), "", "no --partition");
+        assert!(meta.queues["default"].gpu);
+        every_queue_has_its_scripts(machine);
+        assert_eq!(
+            runs_on(machine),
+            [
+                ("cpu".into(), Vec::new(), false, None),
+                ("default".into(), strings(&["default"]), true, None),
+            ]
+        );
+        assert!(fs::read_to_string(machine.optionlist_path("default")).unwrap().contains("sm_90"));
+        // generic's hardware detection still applies to the empty slots.
+        assert!(!meta.hardware.autodetect);
+    }
+
+    /// A machine whose partitions all have GPUs leaves its CPU flavor free
+    /// to use any of them.
+    #[test]
+    fn a_slurm_machine_of_gpu_partitions_only() {
+        let site: Vec<_> = super::testing::site().into_iter().filter(|p| p.gpus > 0).collect();
+        let made = super::testing::machine_of_kinds("slurm", site, vec![]);
+        assert_eq!(made.machine.meta.default_queue(None), Some("gpu4"), "the first, with no default marked");
+        assert_eq!(made.machine.meta.hardware.max_gpus_per_node, Some(4));
+        assert_eq!(runs_on(&made.machine), [("default".into(), Vec::new(), false, None)]);
+    }
+
+    #[test]
+    fn a_kind_does_not_combine_with_a_base() {
+        let sb = sandbox();
+        let kinds = kind::parse(&["slurm".into()]).unwrap();
+        let err = create_machine_of(
+            &sb.db,
+            &sb.mdb,
+            Some("x".into()),
+            Some(Some("mike".into())),
+            &kinds,
+            &|_| unreachable!("refused before probing"),
+            true,
+            true,
+            Some("x.example.org"),
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "--kind cannot be combined with --from-existing");
+    }
+
+    /// The probe runs after the checks that refuse a name, and before the
+    /// first file is written: a failed probe leaves nothing behind.
+    #[test]
+    fn a_failed_probe_writes_nothing() {
+        let sb = sandbox();
+        let kinds = kind::parse(&["slurm".into()]).unwrap();
+        let err = create_machine_of(
+            &sb.db,
+            &sb.mdb,
+            Some("x".into()),
+            None,
+            &kinds,
+            &|_| bail!("Interrupted"),
+            true,
+            true,
+            Some("x.example.org"),
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "Interrupted");
+        assert!(sb.mdb.machine_dir("x").is_none());
+        let err = create_machine_of(&sb.db, &sb.mdb, Some(".x".into()), None, &kinds, &|_| unreachable!(), true, true, None)
+            .unwrap_err();
+        assert!(err.to_string().starts_with("A machine name may not start with '.'"), "{err}");
     }
 }

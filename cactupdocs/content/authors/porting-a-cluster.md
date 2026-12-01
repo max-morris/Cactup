@@ -28,6 +28,35 @@ If you're starting from scratch, use the generic machine:
 cactup machine create myclu --from-existing generic --silent
 ```
 
+A Slurm cluster, a GPU workstation, or both, can start from a *kind* of
+machine instead. A kind is `generic` with the parts for that kind of machine
+already filled in:
+
+```sh
+cactup machine create myclu --kind slurm --silent
+cactup machine create myclu --kind cuda,slurm --silent
+```
+
+| Kind      | What it sets up |
+|-----------|-----------------|
+| `generic` | No batch system: jobs run on this host. This is what you get without `--kind`. |
+| `slurm`   | Slurm's `sbatch`/`squeue`/`scancel`, and a queue for each partition that `sinfo` lists, with its node size, memory, GPUs and time limit. Python submit scripts and `srun` run scripts serve every queue; `cactup build submit` compiles on a node of the default CPU partition; a bare `cactup build` still compiles where you run it, unless you set `[build] default-action = "submit"`. |
+| `cuda`    | A CUDA optionlist (flavor `default`) built with `nvcc`, for the GPUs found by `nvidia-smi`, or named in the partitions' GRES types. `generic`'s optionlist stays as flavor `cpu`. |
+
+Kinds of different jobs combine: write them with commas (`--kind
+cuda,slurm`), with spaces (`--kind "cuda slurm"`), or repeat the flag.
+`generic` and `slurm` do not combine. A bare `--kind` lists the kinds.
+
+With `cuda,slurm`, the CUDA flavor runs on the GPU partitions and the `cpu`
+flavor on the others, each with a `default-queue` when the cluster's default
+partition is not one of its own. Where `sinfo` is not there (creating a
+machine for a cluster from your laptop, say), the machine gets one queue
+that leaves the partition to Slurm, and `machine create` says to list the
+partitions in `meta.toml`. Where no GPU says what it is, the CUDA flavor
+assumes `sm_80` (an A100), and `machine create` says so. Check both against
+the site's documentation either way: a kind fills in what can be found out,
+not the modules, the MPI or the account rules of the site.
+
 Or let cactup auto-detect your current machine and use it as a base:
 
 ```sh

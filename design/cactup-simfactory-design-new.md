@@ -1903,7 +1903,7 @@ Replaces simfactory's `sim setup`/`setup-silent` machine-creation path
 MDB** (§4.1) so it survives MDB updates and is auto-detected next time.
 
 ```
-cactup machine create [<name>] [--from-existing [<base>]] [--silent] [--no-discover]
+cactup machine create [<name>] [--from-existing [<base>] | --kind <kind>[,<kind>…]] [--silent] [--no-discover]
 cactup machine delete <name>
 ```
 
@@ -1912,6 +1912,44 @@ cactup machine delete <name>
   point, and `--from-existing` with **no argument** clones the currently-detected
   machine (§4.3). This is the coarse-override path (D2): the whole machine
   directory is copied.
+- **Kinds (`--kind`).** Instead of a base, `--kind` names kinds of machine
+  to layer over the copy of `generic`: `generic` itself (no batch system,
+  what a bare `create` makes), `slurm` and `cuda`. Each kind fills a
+  slot — `generic` and `slurm` how jobs run, `cuda` the build toolchain — and kinds of different
+  slots combine (`--kind cuda,slurm`, `--kind "cuda slurm"`, or the flag
+  repeated); two of one slot are refused, and `--kind` never combines with
+  `--from-existing`. A bare `--kind` lists the kinds. The templates are
+  embedded in the binary (`src/commands/machine/kind/`), not published in the
+  MDB, so they always match the generation that the overlay is stamped with.
+  - `slurm` replaces `[scheduler]` with Slurm's (sbatch/squeue/scancel, as on
+    `mike`), and asks `sinfo` for the partitions: one queue each, marked
+    `gpu` where its GRES names GPUs, with its time limit as `max-walltime`.
+    `[hardware]` describes the default partition's nodes; another partition
+    overrides `max-cpus-per-node`/`memory`/`max-gpus-per-node` where it
+    differs, and a GPU partition gets `default-cpus-per-task` = cores / GPUs
+    (one rank per GPU fills a node, as on `qbd`). A partition whose nodes
+    differ is described by its smallest one. The scripts — `.py` submit and
+    build-submit scripts (`--partition` and `--account` only when set,
+    `--gpus-per-task` only on a GPU run), `srun` run scripts — serve every
+    queue. A bare `build` still compiles on this host; `[build]` sizes a
+    `build submit` job as one whole node of the default CPU partition, and
+    `create` ends with one line saying how to make the queue the default
+    (`[build] default-action = "submit"`). With
+    no `sinfo` answer the machine gets one queue whose scheduler `name` is
+    empty, so jobs go to Slurm's default partition.
+  - `cuda` writes a CUDA optionlist as flavor `default` (nvcc as CUCC and LD,
+    relocatable device code, `DISABLE_INT16`/`DISABLE_REAL16`,
+    `AMREX_ENABLE_CUDA`, `-DSIMD_DISABLE`, as on `athena`/`qbd`), keeps
+    `generic`'s as flavor `cpu`, and sets the architecture from
+    `nvidia-smi --query-gpu=compute_cap`, else from the GPU types named in
+    the partitions' GRES, else `sm_80`. Alone, it marks the `local` queue
+    `gpu`; with `slurm`, its `runs-on` lists the GPU partitions and the `cpu`
+    flavor's the others, each with a `default-queue` when the machine's
+    default queue is not one of its own.
+  - The probes (`sinfo`, `nvidia-smi`) run before the first file is written
+    and are bounded (20 s each); a missing or failing tool is a printed
+    note and a placeholder, never an error. Ctrl-C stops `create` with
+    nothing written.
 - **Override provenance & staleness warning (D2).** When a machine is created
   with `--from-existing`, cactup records the source machine name and a
   content hash of the source machine dir at clone time in the new machine's

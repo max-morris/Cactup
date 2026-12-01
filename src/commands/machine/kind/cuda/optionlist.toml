@@ -1,0 +1,100 @@
+# CUDA optionlist (flavor "default"), written by
+# `cactup machine create --kind cuda`. It builds every C++ file with nvcc
+# for NVIDIA GPUs. It is this machine's own copy: edit it to suit the host.
+#
+# The flags under "CUDA" below are what a Cactus build with nvcc needs.
+# Change the GPU architecture where the GPUs differ from the ones named
+# there: sm_80 is an A100, sm_90 an H100, sm_86 an A40 or RTX 30x0, sm_89 an
+# L40 or RTX 40x0. `nvidia-smi --query-gpu=compute_cap --format=csv` prints
+# it on a node with the GPUs. Libraries that Cactus can build itself are set
+# to BUILD; point them at installed copies to save build time.
+#
+# Changing VERSION rebuilds every config made from this flavor.
+
+[cactup]
+default     = true
+description = "CUDA build with nvcc"
+
+[cactup.runs-on]
+gpu = true
+
+[options]
+VERSION = "cuda-2026-12-01"
+
+CPP = "cpp"
+FPP = "cpp"
+CC  = "gcc"
+CXX = "g++"
+F90 = "gfortran"
+
+FPPFLAGS = "-traditional"
+CFLAGS   = "-g -std=gnu99"
+CXXFLAGS = "-g -std=c++17 -D_GNU_SOURCE"
+F90FLAGS = "-g -fcray-pointer -ffixed-line-length-none"
+LDFLAGS  = "-rdynamic"
+
+LIBS = "stdc++fs gfortran cudart_static curand_static culibos dl rt pthread"
+
+C_LINE_DIRECTIVES = "yes"
+F_LINE_DIRECTIVES = "yes"
+
+DEBUG           = "no"
+CPP_DEBUG_FLAGS = "-DCARPET_DEBUG"
+FPP_DEBUG_FLAGS = "-DCARPET_DEBUG"
+C_DEBUG_FLAGS   = "-g3"
+CXX_DEBUG_FLAGS = "-g3"
+F90_DEBUG_FLAGS = "-g3"
+
+OPTIMISE           = "yes"
+C_OPTIMISE_FLAGS   = "-O2"
+CXX_OPTIMISE_FLAGS = "-O2"
+F90_OPTIMISE_FLAGS = "-O2"
+
+WARN           = "yes"
+CPP_WARN_FLAGS = "-Wall"
+C_WARN_FLAGS   = "-Wall"
+CXX_WARN_FLAGS = "-Wall"
+F90_WARN_FLAGS = "-Wall"
+
+OPENMP           = "yes"
+CPP_OPENMP_FLAGS = "-fopenmp"
+FPP_OPENMP_FLAGS = "-D_OPENMP"
+C_OPENMP_FLAGS   = "-fopenmp"
+CXX_OPENMP_FLAGS = "-fopenmp"
+F90_OPENMP_FLAGS = "-fopenmp"
+LD_OPENMP_FLAGS  = "-fopenmp"
+
+VECTORISE = "yes"
+
+# CUDA. nvcc compiles every C++ file and links the executable:
+#   --relocatable-device-code=true  device code that spans files (AMReX,
+#                                   CarpetX), which also needs nvcc as LD
+#   --objdir-as-tempdir             keeps nvcc's temporaries apart when
+#                                   make compiles in parallel
+#   --expt-relaxed-constexpr, --extended-lambda
+#                                   the constexpr and lambda use of AMReX
+#   --forward-unknown-to-host-compiler
+#                                   passes the gcc flags of the build through
+#   -DSIMD_DISABLE                  the SIMD vector types do not compile
+#                                   under nvcc
+# LD names the architecture too: a device link without it targets nvcc's
+# default architecture, not the GPUs.
+CUCC      = "nvcc"
+CUCCFLAGS = "--compiler-bindir g++ -x cu -g -std=c++17 --expt-relaxed-constexpr --extended-lambda --forward-unknown-to-host-compiler --relocatable-device-code=true --objdir-as-tempdir __CUDA_ARCH_FLAGS__ --diag-suppress=20012 -DSIMD_DISABLE"
+LD        = "nvcc --compiler-bindir g++ -g -fno-lto --forward-unknown-to-host-compiler --relocatable-device-code=true --objdir-as-tempdir __CUDA_ARCH_FLAGS__"
+CUCC_DEBUG_FLAGS    = "-g3"
+CUCC_OPTIMISE_FLAGS = "-O3"
+CUCC_WARN_FLAGS     = "-Xcompiler -Wall"
+CUCC_OPENMP_FLAGS   = "-Xcompiler -fopenmp"
+
+# nvcc has no 16-bit integer or real types for Cactus to use.
+DISABLE_INT16  = "yes"
+DISABLE_REAL16 = "yes"
+
+AMREX_DIR                      = "BUILD"
+AMREX_ENABLE_CUDA              = "yes"
+AMREX_ENABLE_HIP               = "no"
+AMREX_ENABLE_FORTRAN           = "OFF"
+AMREX_CMAKE_CUDA_ARCHITECTURES = "__CUDA_ARCHS__"
+
+PTHREADS_DIR = "NO_BUILD"

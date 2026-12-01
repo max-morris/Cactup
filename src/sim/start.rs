@@ -3116,6 +3116,57 @@ mod tests {
         assert!(directives > 25, "only {directives} account directives rendered");
     }
 
+    /// The scripts that `machine create --kind` writes, rendered on every
+    /// queue of the machine, as the MDB's own are above: no empty account
+    /// directive, GPUs asked for only where the queue has them, and the
+    /// partition left to Slurm where none is known.
+    #[test]
+    fn machine_kind_scripts_render_on_every_queue() {
+        use crate::commands::machine::testing::{machine_of_kinds, site};
+        let mut rendered = 0;
+        for (kinds, partitions) in [("slurm", site()), ("cuda,slurm", site()), ("slurm", vec![]), ("cuda", vec![])] {
+            let made = machine_of_kinds(kinds, partitions, vec![80]);
+            let machine = &made.machine;
+            for kind in [ScriptKind::Submit, ScriptKind::Run, ScriptKind::BuildSubmit] {
+                let phase = if kind == ScriptKind::Run { Phase::Run } else { Phase::Submit };
+                for (script, route) in &machine.meta.scripts(kind).routes {
+                    for queue in &route.queues {
+                        let gpu = machine.meta.queues[queue].gpu;
+                        for (label, db) in sweep_dbs() {
+                            let what = format!("--kind {kinds}: {} script {script} on {queue}, {label}", kind.dir_name());
+                            let mut v = sweep_vars(machine, queue, &db);
+                            v.set("GPU", gpu);
+                            v.set("GPUS_PER_TASK", u64::from(gpu));
+                            v.set("RUNDEBUG", false); // generic's runscript, kept by `cuda`
+                            let text = generate_script(machine, kind, script, &v, phase, None)
+                                .unwrap_or_else(|e| panic!("{what}: {e:#}"));
+                            rendered += 1;
+                            if !kinds.contains("slurm") {
+                                continue;
+                            }
+                            if kind == ScriptKind::Run {
+                                assert!(text.contains("srun -n "), "{what}:\n{text}");
+                                continue;
+                            }
+                            let accounts: Vec<_> = text.lines().filter_map(account_directive).collect();
+                            let want: &[&str] = if label == "no allocation" { &[] } else { &["acct_x"] };
+                            assert_eq!(accounts, want, "{what}:\n{text}");
+                            let partition = machine.meta.scheduler_queue_name(queue).unwrap();
+                            let directive = format!("#SBATCH --partition={partition}\n");
+                            assert_eq!(text.contains(&directive), !partition.is_empty(), "{what}:\n{text}");
+                            assert!(!text.contains("#SBATCH --partition=\n"), "{what}:\n{text}");
+                            let asks_gpus = text.contains("#SBATCH --gpus-per-task=1\n");
+                            assert_eq!(asks_gpus, gpu && kind == ScriptKind::Submit, "{what}:\n{text}");
+                            let reinvoked = text.lines().last().unwrap_or("");
+                            assert!(reinvoked.starts_with("exec <cactup> "), "{what}:\n{text}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(rendered > 100, "only {rendered} scripts rendered");
+    }
+
     /// A runscript that hands the allocation to `srun -A` (qbc, db1) runs
     /// inside the job, which already has an account: with none set the `-A`
     /// must vanish, not leave `srun -A -p …` taking `-p` as the account. The
