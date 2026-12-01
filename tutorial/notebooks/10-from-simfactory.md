@@ -259,10 +259,10 @@ cactup sim submit sf ~/sf.par -T 2 -c 2 -w 00:05:00 --overwrite
 ```
 
 SimFactory would have left an unknown variable in place, unreplaced, for
-Cactus to trip over; cactup refuses it before the job is queued. It names
-the first unknown variable that it meets, in its own copy of your file (the
-line number is the same in yours). It has made the simulation by then,
-though, so `--overwrite` replaces it, here and below. With cactup's names:
+Cactus to trip over; cactup refuses it before the job is queued, and
+leaves no simulation behind. It names the first unknown variable that it
+meets, in its own copy of your file (the line number is the same in yours).
+With cactup's names:
 
 ```{code-cell} ipython3
 %%shell

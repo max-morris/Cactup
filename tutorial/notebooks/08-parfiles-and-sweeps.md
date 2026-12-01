@@ -88,8 +88,8 @@ CarpetX::out_metadata    = no
 CarpetX::out_performance = no
 ```
 
-Submitted without a value for `cells`, it is refused (cactup has made the
-simulation by then, so `--overwrite` replaces it next time):
+Submitted without a value for `cells`, it is refused before any job is
+queued, and cactup leaves no simulation behind:
 
 ```{code-cell} ipython3
 %%shell --expect-fail

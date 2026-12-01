@@ -81,12 +81,11 @@ cactup sim submit shape-2x2 ~/Cactus/arrangements/CarpetX/WaveToyX/test/radiativ
 
 The machine's entry decides what makes sense here. This one is a single
 node, and its submit-script template (`default.py`, which the error names)
-refuses a run on more nodes before anything reaches SLURM. (cactup creates
-the simulation first, so try it with a throwaway name.)
+refuses a run on more nodes before anything reaches SLURM:
 
 ```{code-cell} ipython3
 %%shell --expect-fail
-cactup sim submit shape-2n ~/Cactus/arrangements/CarpetX/WaveToyX/test/radiative.par -n 2 -w 00:05:00 --overwrite
+cactup sim submit shape-2n ~/Cactus/arrangements/CarpetX/WaveToyX/test/radiative.par -n 2 -w 00:05:00
 ```
 
 A `-w` longer than the queue allows (`debug` allows 30 minutes) isn't an
@@ -104,17 +103,16 @@ cactup sim list
  grep -E 'MPI processes|OMP threads' shape-4x1/output-0000/shape-4x1.out shape-2x2/output-0000/shape-2x2.out)
 ```
 
-`sim list` shows both runs FINISHED, and `shape-2n` INACTIVE: cactup
-created it but never submitted it. (Simulations from earlier notebooks,
-such as notebook 2's `lw`, are listed too.)
+`sim list` shows both runs FINISHED, and no `shape-2n`: as in notebook 4b,
+a submit that fails leaves nothing behind. (Simulations from earlier
+notebooks, such as notebook 2's `lw`, are listed too.)
 
-Delete the three simulations:
+Delete the two simulations:
 
 ```{code-cell} ipython3
 %%shell
 cactup sim delete shape-4x1
 cactup sim delete shape-2x2
-cactup sim delete shape-2n
 ```
 
 ## Universes
