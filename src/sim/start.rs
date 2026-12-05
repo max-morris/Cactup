@@ -120,7 +120,7 @@ fn only_simulation(inst: &Installation) -> Res<String> {
 
 /// Whether `sim` has no restart yet and was created from exactly parfile
 /// `filename` holding `text`, for `config` (default: the active config).
-fn never_started_from(inst: &Installation, sim: &Simulation, filename: &str, text: &[u8], config: Option<&str>) -> Res<bool> {
+pub(crate) fn never_started_from(inst: &Installation, sim: &Simulation, filename: &str, text: &[u8], config: Option<&str>) -> Res<bool> {
     let config = match config {
         Some(c) => c.to_owned(),
         None => inst.meta()?.active_config()?.to_owned(),
@@ -1814,6 +1814,54 @@ mod tests {
         misplaced.parfile = None;
         let err = obtain_sim(&ctx, &machine, &inst, &misplaced).unwrap_err().to_string();
         assert!(err.contains("Name the simulation before the parfile"), "{err}");
+    }
+
+    /// The same import run again uses the simulation that it created while
+    /// that has never started, with the inputs given now. One that started,
+    /// or came from another parfile, stops it.
+    #[test]
+    fn an_import_run_again_uses_its_never_started_simulation() {
+        use cactup_ecosystem_common::sim::{Parfile, ParfileKind, SimFile, SimMeta, ThornlistText};
+        let tmp = tempfile::tempdir().unwrap();
+        let machine = fake_machine(&tmp.path().join("mdb-fake"));
+        let inst = fake_installation(&tmp.path().join("inst"));
+        let ctx = fake_ctx(&tmp.path().join("db"));
+        let sim_file = |par: &str| SimFile {
+            format: 1,
+            sim: SimMeta {
+                name: "bhns".into(),
+                summary: None,
+                description: None,
+                authors: vec![],
+                license: None,
+                contact: None,
+                cactarium: None,
+                root: "Cactus".into(),
+            },
+            thornlist: ThornlistText { filename: "bhns.th".into(), text: String::new(), untracked: vec![] },
+            parfile: Parfile { filename: "bhns.par".into(), kind: ParfileKind::Par, vars: vec![], text: par.into() },
+            inputs: vec![],
+            repos: vec![],
+            run: None,
+            provenance: None,
+        };
+        let again = |par: &str, knobs: &[(&str, &str)]| {
+            let knobs = knobs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            import::simulation_for(&ctx, &machine, &inst, &sim_file(par), knobs, "bhns", "sim")
+        };
+
+        let (first, created) = again("x\n", &[]).unwrap();
+        assert!(created);
+        let (second, created) = again("x\n", &[("eos-table", "/t")]).unwrap();
+        assert!(!created);
+        assert_eq!(second.dir, first.dir);
+        assert_eq!(Simulation::locate(&inst, "bhns").unwrap().meta.knobs.get("eos-table").map(String::as_str), Some("/t"));
+
+        let err = again("y\n", &[]).unwrap_err().to_string();
+        assert!(err.contains("Simulation bhns already exists"), "{err}");
+        fs::create_dir_all(restart::restart_dir(&first.dir, 0)).unwrap();
+        let err = again("x\n", &[]).unwrap_err().to_string();
+        assert!(err.contains("Simulation bhns already exists"), "{err}");
     }
 
     /// A `.sim` in place of the parfile: used when the config was built

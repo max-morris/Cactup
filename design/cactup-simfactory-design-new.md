@@ -3431,7 +3431,11 @@ build submit` force either explicitly. `build list`, `build show`, `build log`,
 `build stop`, and `build prune` monitor and manage the resulting **build
 attempts** the same way their `sim` equivalents (§8.6, §8.7) monitor a
 simulation — full command shapes are in §3. `<name>` defaults to the active
-config everywhere, matching `config show`/`config delta` (§3.3).
+config everywhere, matching `config show`/`config delta` (§3.3). A submit
+refused before its job is queued, by the build-submit script or by the
+scheduler (an account it does not take), removes the attempt that it staged,
+as `sim submit` removes its restart: it neither shows in `build list` nor
+takes the id, and the next submit goes ahead.
 
 **Blocking submission (`--block`).** `cactup build submit --block` (and a bare
 `cactup build` that auto-selects submit) waits for the queued build to finish
@@ -5014,6 +5018,39 @@ difference; without, cactup looks for one: first each installation's last
 fetch record (`fetch-state.toml`) must name every pinned commit, and only
 those are probed on disk, the active installation first. `--new-installation`
 skips the search.
+
+`--in-place` imports into an existing installation instead: the one named by
+`-I`, else the active one. One that has the file's code is used as it is;
+any other is refetched (§3.2) from the file's thornlist, pinned as `install
+--simfile` pins it and written to `<installation>/imports/<thornlist name>`,
+with `--replace-thornlist` (a hand-edited live list is kept in a snapshot, as
+a refetch keeps it) but never over local changes: the packages that `cactup
+add` put on it are composed onto the new base as usual, a repo with
+uncommitted changes is skipped, and the import then stops, naming each
+difference that remains and the refetch with `--overwrite-modified` that
+would remove it. The DB's `current_thornlist` names the written list; the
+install-time provenance is untouched. It conflicts with `--new-installation`,
+`--alias`, `--install-prefix` and `--no-symlink`.
+
+**The summary.** Whatever happens, `import` ends with what it changed, one
+line per step done: the installation (installed at its path, refetched to
+the commits pinned by the file, or used as it was), the config (built, or
+already built: its `build-id` unchanged), the simulation (created at its
+directory, or used as it was), and the start (each restart made, with its
+job, or run in the foreground, or not started). A finished import ends with
+the submit command when nothing was started. A failed one says at which step
+it stopped and lists what it did before that ("Nothing was changed." when
+nothing). Its error follows, and ends with the way on: the submit command
+again when the submit failed, or, when it stopped while fetching the
+sources, building or creating the simulation after something was done, the
+same import again once the cause is fixed.
+
+**Run again.** The same import, run again after one that stopped, goes on
+from where that one stopped: it finds the installation that it made (it has
+the file's code), builds the config unless it is built already, and uses the
+simulation that it created while that has never started (the same parfile,
+for the same config), setting the inputs given now. A simulation of that
+name made otherwise, or started, stops it; `--sim` names a new one.
 
 `cactup sim unpack <file.sim> [--dir D] [-f]` goes the other way, for whoever
 works with loose files: it writes the thornlist and the parfile under the

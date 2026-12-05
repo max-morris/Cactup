@@ -1443,8 +1443,16 @@ pub(crate) struct ImportArgs {
     #[clap(short, long)]
     pub alias: Option<String>,
     /// Install new sources even if an installation already matches the pins.
-    #[clap(long)]
+    #[clap(long, conflicts_with = "in_place")]
     pub new_installation: bool,
+    /// Import into an existing installation instead of a new one
+    ///
+    /// The installation named by -I, else the active one. Unless it has the
+    /// file's code already, it is refetched to the commits pinned by the file. Packages
+    /// added with `cactup add` stay. Repos with uncommitted changes are left
+    /// as they are and stop the import.
+    #[clap(long, conflicts_with_all = ["alias", "install_prefix", "no_symlink"])]
+    pub in_place: bool,
     /// Name of the config to build (default: the .sim's name).
     #[clap(long, value_name = "NAME")]
     pub config: Option<String>,
