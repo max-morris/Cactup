@@ -1721,8 +1721,8 @@ pub(crate) enum SimCommand {
 /// Shared surface of `sim submit` and `sim run`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct SimStartArgs {
-    /// The simulation name.
-    pub sim: String,
+    /// The simulation name (default: the only simulation of the active config).
+    pub sim: Option<String>,
     // §8.3
     /// Parfile (creates the simulation if it does not exist).
     pub parfile: Option<PathBuf>,

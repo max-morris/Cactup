@@ -29,28 +29,30 @@ use std::process::{Command, Stdio};
 /// A simulation created here is kept whatever happens next: a submit that
 /// fails leaves it, to be submitted again. The flag says it was created.
 fn obtain_sim(ctx: &Ctx, machine: &Machine, inst: &Installation, args: &SimStartArgs) -> Res<(Simulation, bool)> {
-    let exists = inst.simulations()?.simulations.contains_key(&args.sim);
+    let name = match &args.sim {
+        Some(name) => name.clone(),
+        None => only_simulation(inst)?,
+    };
+    let exists = inst.simulations()?.simulations.contains_key(&name);
     let force = match (&args.parfile, exists) {
-        (None, true) => return Ok((Simulation::locate(inst, &args.sim)?, false)),
-        // §8.3
-        (None, false) => bail!(
-            "No simulation named \"{}\"; pass a parfile to create it",
-            args.sim
+        (None, true) => return Ok((Simulation::locate(inst, &name)?, false)),
+        // A parfile typed where the name goes.
+        (None, false) if [".par", ".py", ".sim"].iter().any(|x| name.ends_with(x)) && Path::new(&name).is_file() => bail!(
+            "No simulation named \"{name}\"\nName the simulation before the parfile: `<sim> {name}`."
         ),
+        // §8.3
+        (None, false) => bail!("No simulation named \"{name}\"; pass a parfile to create it"),
         (Some(_), false) => false,
         (Some(par), true) => {
             if !(args.overwrite || args.force) {
                 // The same command again, after a submit that failed: the
                 // simulation it created is used as it is.
-                let existing = Simulation::locate(inst, &args.sim)?;
+                let existing = Simulation::locate(inst, &name)?;
                 if never_started_from(inst, &existing, par, args.config.as_deref())? {
                     println!("Using simulation {}, created from this parfile and never started.", existing.name.bold());
                     return Ok((existing, false));
                 }
-                bail!(
-                    "Simulation \"{}\" already exists; pass --overwrite or -f to replace it",
-                    args.sim
-                );
+                bail!("Simulation \"{name}\" already exists; pass --overwrite or -f to replace it");
             }
             true
         }
@@ -63,13 +65,32 @@ fn obtain_sim(ctx: &Ctx, machine: &Machine, inst: &Installation, args: &SimStart
         &crate::sim::CreateRequest {
             force,
             ignore_machine: args.start_flags.ignore_machine || args.force,
-            name: &args.sim,
+            name: &name,
             parfile: par,
             config: args.config.as_deref(),
             sim_dir: None,
         },
     )?;
     Ok((sim, true))
+}
+
+/// The name of the one simulation of the installation's active config, for
+/// a `sim submit`/`sim run` that names none.
+fn only_simulation(inst: &Installation) -> Res<String> {
+    let meta = inst.meta()?;
+    let config = meta.active_config()?;
+    let registry = inst.simulations()?;
+    let names: Vec<&String> =
+        registry.simulations.iter().filter(|(_, e)| e.config == config).map(|(name, _)| name).collect();
+    match names.as_slice() {
+        [name] => Ok((*name).clone()),
+        [] => bail!("Config {config} has no simulation\nName one, with a parfile to create it."),
+        names => bail!(
+            "Config {config} has {} simulations: {}\nName the one to start.",
+            names.len(),
+            names.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")
+        ),
+    }
 }
 
 /// Whether `sim` has no restart yet and was created from exactly `parfile`
@@ -871,7 +892,8 @@ fn run_interactive(
 /// `--sim-dir`/`--restart-id` and its on-disk metadata; never touch the
 /// global DB, the registry, the MDB, or knobs (D11).
 fn run_compute(args: &SimRunArgs, sim_dir: &Path, id: u32) -> Res<()> {
-    let sim = Simulation::open(&args.start.sim, sim_dir)?;
+    let name = args.start.sim.as_deref().ok_or_else(|| anyhow!("--sim-dir needs the simulation name"))?;
+    let sim = Simulation::open(name, sim_dir)?;
 
     // Chain handoff (§8.3.2), under the per-simulation lock — waiting for the
     // submitter to let go of it if the job started that quickly. The restart
@@ -1290,7 +1312,7 @@ mod tests {
     fn start_args(sim: &str, wall: &str) -> SimStartArgs {
         SimStartArgs {
             silent: false,
-            sim: sim.to_owned(),
+            sim: Some(sim.to_owned()),
             parfile: None,
             config: None,
             force: false,
@@ -1715,6 +1737,51 @@ mod tests {
         let args2 = start_args("ghost", "1:00:00");
         let err = obtain_sim(&ctx, &machine, &inst, &args2).unwrap_err().to_string();
         assert!(err.contains("parfile"), "{err}");
+    }
+
+    /// With no name, `sim submit`/`sim run` start the one simulation of
+    /// the active config; with none, or several, they say so.
+    #[test]
+    fn a_start_without_a_name_takes_the_only_simulation_of_the_active_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let machine = fake_machine(&tmp.path().join("mdb-fake"));
+        let inst = fake_installation(&tmp.path().join("inst"));
+        let ctx = fake_ctx(&tmp.path().join("db"));
+        let parfile = tmp.path().join("bbh.par");
+        fs::write(&parfile, "x\n").unwrap();
+        let mut unnamed = start_args("bbh", "1:00:00");
+        unnamed.sim = None;
+
+        let err = obtain_sim(&ctx, &machine, &inst, &unnamed).unwrap_err().to_string();
+        assert!(err.contains("Config sim has no simulation"), "{err}");
+
+        crate::sim::create(&ctx, &machine, &inst, &create_req(&parfile)).unwrap();
+        let (sim, created) = obtain_sim(&ctx, &machine, &inst, &unnamed).unwrap();
+        assert_eq!((sim.name.as_str(), created), ("bbh", false));
+
+        // A simulation of another config does not count…
+        let mut req = create_req(&parfile);
+        req.name = "elsewhere";
+        crate::sim::create(&ctx, &machine, &inst, &req).unwrap();
+        {
+            let locked = inst.locked().unwrap();
+            let mut registry = locked.simulations().unwrap();
+            registry.simulations.get_mut("elsewhere").unwrap().config = "other".to_owned();
+            locked.set_simulations(&registry).unwrap();
+        }
+        assert_eq!(obtain_sim(&ctx, &machine, &inst, &unnamed).unwrap().0.name, "bbh");
+
+        // …a second one of the active config does.
+        req.name = "second";
+        crate::sim::create(&ctx, &machine, &inst, &req).unwrap();
+        let err = obtain_sim(&ctx, &machine, &inst, &unnamed).unwrap_err().to_string();
+        assert!(err.contains("Config sim has 2 simulations: bbh, second"), "{err}");
+
+        // A parfile typed where the name goes is pointed out.
+        let mut misplaced = start_args(&parfile.display().to_string(), "1:00:00");
+        misplaced.parfile = None;
+        let err = obtain_sim(&ctx, &machine, &inst, &misplaced).unwrap_err().to_string();
+        assert!(err.contains("Name the simulation before the parfile"), "{err}");
     }
 
     /// What a sim-home holds beside its simulations: hidden entries left by

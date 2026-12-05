@@ -98,6 +98,12 @@ This implicitly creates the simulation and submits it in one command. If the sim
 cactup sim submit mysim
 ```
 
+When the active config has exactly one simulation, the name can be left out:
+
+```sh
+cactup sim submit
+```
+
 ## Implicit creation with submit/run
 
 Both `sim submit` and `sim run` can create the simulation if it doesn't exist:
