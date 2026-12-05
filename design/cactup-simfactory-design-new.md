@@ -1711,7 +1711,12 @@ word is retired for both.)
   machine has exactly one flavor, it is used implicitly. If it has more than
   one, the one whose `[cactup]` header says `default = true` is the implicit
   pick, and the user picks any other at `cactup build` time via `--flavor`;
-  with several flavors and none marked default, `--flavor` is required. The
+  with several flavors and none marked default, `--flavor` is required, and
+  the refusal lists each flavor with its description. A flavor is marked
+  default only when it suits nearly every build (a GPU build where every
+  queue has GPUs); a machine of CPU and GPU partitions marks none (`qbd`,
+  `rostam`, `athena`, `saturn`), so no build lands on the wrong hardware
+  unnoticed. The
   chosen flavor is recorded in the config metadata (§7.4) and is
   **sticky**: later rebuilds of that config reuse it without the flag, and
   `--flavor` is repeated only to switch flavors, or to move a config back off a
@@ -1957,9 +1962,11 @@ cactup machine delete <name>
     and a note says so.
   - `cpu` keeps `generic`'s optionlist as the one flavor (`default`), its
     `runs-on` opened to every queue (`queues` absent, `gpu = false`).
-  - `cuda` writes two flavors. `cpu` is `generic`'s optionlist, marked
-    `default = true`: it builds without nvcc and runs on every queue, GPU
-    partitions included. `cuda` is the CUDA optionlist (nvcc as CUCC and LD,
+  - `cuda` writes two flavors. `cpu` is `generic`'s optionlist: it builds
+    without nvcc and runs on every queue, GPU partitions included. Neither
+    is marked default, so every build names its flavor; only where every
+    queue runs `cuda` (a workstation, or NVIDIA partitions only, the
+    partitions known from `sinfo`) is `cuda` marked `default = true`. `cuda` is the CUDA optionlist (nvcc as CUCC and LD,
     relocatable device code, `DISABLE_INT16`/`DISABLE_REAL16`,
     `AMREX_ENABLE_CUDA`, `-DSIMD_DISABLE`, as on `athena`/`qbd`), with
     `runs-on` listing the partitions of NVIDIA (or unknown) GPUs and `gpu =

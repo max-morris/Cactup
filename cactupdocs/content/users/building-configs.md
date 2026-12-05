@@ -384,7 +384,7 @@ Build with a specific flavor:
 cactup build myconfig --flavor cuda
 ```
 
-If your machine has multiple flavors, you must choose one explicitly (unless one is marked default). Each flavor can have different compiler flags and its own rules for where the binary may run (GPU support and the queues that its simulations may be submitted to).
+If your machine has multiple flavors, you usually must choose one explicitly: a machine with CPU and GPU partitions marks no flavor as the default, so that nobody builds for the CPUs while meaning the GPUs. The refusal lists the flavors, each with its description. Each flavor can have different compiler flags and its own rules for where the binary may run (GPU support and the queues that its simulations may be submitted to).
 
 The choice sticks. Once a config is built with `--flavor cuda`, later rebuilds
 keep using `cuda` without the flag; you pass `--flavor` again only to switch it
@@ -840,7 +840,7 @@ installation rather than a job.
 
 ## Troubleshooting
 
-**"has several optionlist flavors (…) and none is marked default = true; pick one with --flavor"**: Your machine has multiple optionlist flavors and none is the default. Use `cactup machine show --flavors` to list them, then `--flavor <name>`.
+**"has several optionlist flavors and no default"**: Your machine has multiple optionlist flavors and none is the default. Pick one of those listed below the message with `--flavor <name>`; `cactup machine show --flavors` says more about each.
 
 **"No optionlist flavor named \<name\> (known: …)"**: Check the spelling against the list in the message, or `cactup machine show --flavors`.
 

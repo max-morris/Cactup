@@ -592,9 +592,11 @@ pub fn apply(kinds: &[&Kind], facts: &mut Facts, target: &Path, table: &mut toml
     let optionlists = target.join("optionlists");
     let generic = optionlists.join("default.toml");
     let cpu_path = if cuda {
-        apply_cuda(facts, target, table, &mut queues)?;
-        // generic's optionlist becomes the flavor `cpu`, and the default:
-        // it builds for every queue, and needs no nvcc.
+        apply_cuda(facts, slurm, target, table, &mut queues)?;
+        // generic's optionlist becomes the flavor `cpu`. It is never the
+        // default beside `cuda`: a build names its flavor (or gets `cuda`
+        // where every queue has NVIDIA GPUs), so nobody builds for the CPUs
+        // while meaning the GPUs.
         let path = optionlists.join("cpu.toml");
         let text = fs::read_to_string(&generic).with_context(|| format!("Failed to read '{}'", generic.display()))?;
         write_file(&path, &text.replacen("(flavor \"default\")", "(flavor \"cpu\")", 1))?;
@@ -605,8 +607,8 @@ pub fn apply(kinds: &[&Kind], facts: &mut Facts, target: &Path, table: &mut toml
     };
     // The CPU build runs on every queue, and without -q on a CPU queue.
     let cpu_default = queues.default_among(&queues.cpu);
-    let header = Header { default: cuda.then_some(true), description: cuda.then_some("CPU build") };
-    edit_header(&cpu_path, &header, &[], false, cpu_default.as_deref())?;
+    let description = cuda.then_some("CPU build");
+    edit_header(&cpu_path, false, description, &[], false, cpu_default.as_deref())?;
     if slurm {
         facts.notes.push(format!(
             "To build in the queue by default, set [build] default-action = \"submit\" in '{}'.",
@@ -765,7 +767,7 @@ fn apply_slurm(facts: &mut Facts, target: &Path, table: &mut toml::Table) -> Res
 }
 
 /// Write the flavor `cuda`, for the queues whose GPUs can run it.
-fn apply_cuda(facts: &mut Facts, target: &Path, table: &mut toml::Table, queues: &mut Queues) -> Res<()> {
+fn apply_cuda(facts: &mut Facts, slurm: bool, target: &Path, table: &mut toml::Table, queues: &mut Queues) -> Res<()> {
     let meta = target.join("meta.toml");
     if queues.cuda.is_empty() {
         if facts.partitions.is_empty() {
@@ -818,8 +820,20 @@ fn apply_cuda(facts: &mut Facts, target: &Path, table: &mut toml::Table, queues:
     }
     write_file(&path, &cuda_optionlist(&archs))?;
     let cuda_default = queues.default_among(&queues.cuda);
-    edit_header(&path, &Header::default(), &queues.cuda, true, cuda_default.as_deref())?;
-    facts.notes.push("Build for the GPUs with --flavor cuda.".into());
+    // The one case for a default flavor: every queue has NVIDIA GPUs. The
+    // partitions of a Slurm machine must be known for that: a placeholder
+    // queue says nothing of them.
+    let only_cuda = queues.cpu.is_empty()
+        && queues.other_gpu.is_empty()
+        && !queues.cuda.is_empty()
+        && (!slurm || !facts.partitions.is_empty());
+    edit_header(&path, only_cuda, None, &queues.cuda, true, cuda_default.as_deref())?;
+    if only_cuda {
+        facts.notes.push("Every queue has NVIDIA GPUs: flavor cuda is the default.".into());
+        facts.notes.push("Build for the CPUs with --flavor cpu.".into());
+    } else {
+        facts.notes.push("Build with --flavor cpu or --flavor cuda.".into());
+    }
     Ok(())
 }
 
@@ -835,18 +849,11 @@ fn cuda_optionlist(archs: &[u32]) -> String {
         .replace("__CUDA_ARCHS__", &cmake)
 }
 
-/// The `[cactup]` keys that [`edit_header`] sets when given.
-#[derive(Default)]
-struct Header {
-    default: Option<bool>,
-    description: Option<&'static str>,
-}
-
-/// Set an optionlist's `[cactup]` header, keeping its comments: the keys
-/// of `header` that are given, and `[cactup.runs-on]`: `queues` (removed
+/// Set an optionlist's `[cactup]` header, keeping its comments: `default`
+/// when `default` holds, its `description` when given, and `[cactup.runs-on]`: `queues` (removed
 /// when empty, which means any queue), `gpu`, and `default-queue` (removed
 /// when `None`).
-fn edit_header(path: &Path, header: &Header, queues: &[String], gpu: bool, default_queue: Option<&str>) -> Res<()> {
+fn edit_header(path: &Path, default: bool, description: Option<&str>, queues: &[String], gpu: bool, default_queue: Option<&str>) -> Res<()> {
     let text = fs::read_to_string(path).with_context(|| format!("Failed to read '{}'", path.display()))?;
     let mut doc: toml_edit::DocumentMut = text.parse().with_context(|| format!("Failed to parse '{}'", path.display()))?;
     let cactup = doc
@@ -854,7 +861,7 @@ fn edit_header(path: &Path, header: &Header, queues: &[String], gpu: bool, defau
         .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
         .as_table_mut()
         .context("[cactup] is not a table")?;
-    if (header.default.is_some() || header.description.is_some()) && cactup.is_implicit() {
+    if (default || description.is_some()) && cactup.is_implicit() {
         // An implicit [cactup] has no header line of its own: the one that
         // it gains goes where [cactup.runs-on] was, with the comment above.
         cactup.set_implicit(false);
@@ -870,10 +877,10 @@ fn edit_header(path: &Path, header: &Header, queues: &[String], gpu: bool, defau
             }
         }
     }
-    if let Some(default) = header.default {
-        cactup["default"] = toml_edit::value(default);
+    if default {
+        cactup["default"] = toml_edit::value(true);
     }
-    if let Some(description) = header.description {
+    if let Some(description) = description {
         cactup["description"] = toml_edit::value(description);
     }
     let runs_on = cactup

@@ -48,7 +48,7 @@ does. The last one copies `generic` as it is, whatever the host.
 | `generic` | No batch system: jobs run on this host. |
 | `slurm`   | Slurm's `sbatch`/`squeue`/`scancel`, and a queue for each partition that `sinfo` lists, with its node size, memory, GPUs and time limit. Python submit scripts and `srun` run scripts serve every queue; `cactup build submit` compiles on a node of the default CPU partition; a bare `cactup build` still compiles where you run it, unless you set `[build] default-action = "submit"`. |
 | `cpu`     | `generic`'s optionlist alone, as flavor `default`: a CPU build that runs on every queue. |
-| `cuda`    | Two flavors: `cpu`, which is `generic`'s optionlist and the default, and `cuda`, built with `nvcc` for the GPUs named in the partitions' GRES types or node features, or else found by `nvidia-smi`. |
+| `cuda`    | Two flavors: `cpu`, which is `generic`'s optionlist, and `cuda`, built with `nvcc` for the GPUs named in the partitions' GRES types or node features, or else found by `nvidia-smi`. |
 
 Each kind sets either how jobs run (`generic` or `slurm`) or what the build
 targets (`cpu` or `cuda`). Kinds that set different things combine: write
@@ -63,8 +63,11 @@ for NVIDIA's, and `machine create` says so. Without `-q`, a sim of the
 `cpu` flavor goes to the default partition, or to the first CPU partition
 when the default one has GPUs; a sim of the `cuda` flavor goes to the default
 partition when it has NVIDIA GPUs, and else to the first one that does (the
-`default-queue` in each flavor's `[cactup.runs-on]`). Build with `--flavor
-cuda` for the GPUs.
+`default-queue` in each flavor's `[cactup.runs-on]`). Neither flavor is the
+default, so every build names one: `--flavor cpu` or `--flavor cuda`. The
+one exception is a machine whose every queue has NVIDIA GPUs (a GPU
+workstation, or a cluster of NVIDIA partitions only): there `cuda` is the
+default.
 
 Where `sinfo` is not there (creating a machine for a cluster from your
 laptop, with `--kind slurm`), the machine gets one queue that leaves the

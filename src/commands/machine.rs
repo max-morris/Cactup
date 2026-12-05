@@ -1462,7 +1462,7 @@ mod tests {
         );
         assert_eq!(
             headers(machine),
-            [("cpu".into(), true, Some("CPU build".into())), ("cuda".into(), false, Some("CUDA build with nvcc".into()))]
+            [("cpu".into(), false, Some("CPU build".into())), ("cuda".into(), false, Some("CUDA build with nvcc".into()))]
         );
         assert!(made.mdb.machine_dir("mine").unwrap().0.join("optionlists/cpu.toml").is_file());
         assert!(!made.mdb.machine_dir("mine").unwrap().0.join("optionlists/default.toml").exists());
@@ -1477,7 +1477,10 @@ mod tests {
         optionlist::Optionlist::load(&machine.optionlist_path("cpu")).unwrap();
         assert_eq!(machine.meta.machine.description.as_deref(), Some("Slurm cluster, CUDA build"));
         assert!(made.notes.contains(&"CUDA architecture: sm_80.".to_owned()), "{:?}", made.notes);
-        assert!(made.notes.contains(&"Build for the GPUs with --flavor cuda.".to_owned()), "{:?}", made.notes);
+        assert!(made.notes.contains(&"Build with --flavor cpu or --flavor cuda.".to_owned()), "{:?}", made.notes);
+        // Neither flavor is the default: a build must name one.
+        let err = format!("{:#}", machine.select_optionlist(None).unwrap_err());
+        assert!(err.contains("  cpu   CPU build\n  cuda  CUDA build with nvcc\nPick one with --flavor."), "{err}");
     }
 
     /// Without --kind, a cluster whose partitions have NVIDIA GPUs is made
@@ -1541,6 +1544,8 @@ mod tests {
         assert!(cuda.contains("-gencode=arch=compute_70,code=sm_70 -gencode=arch=compute_80,code=sm_80"), "{cuda}");
         // Builds go to the CPU partition.
         assert_eq!(machine.meta.build.queue.as_deref(), Some("medusa"));
+        // A CPU partition, and one of AMD GPUs: no default flavor.
+        assert!(machine.select_optionlist(None).is_err());
         for note in [
             "Found NVIDIA GPUs on cuda-A100, cuda-V100, bare: kind cuda.",
             "Took the unnamed GPUs on bare for NVIDIA's.",
@@ -1570,6 +1575,9 @@ mod tests {
         assert!(cpu.starts_with("# generic optionlist (flavor \"cpu\")"), "{cpu}");
         // Nothing to say about queued builds on a machine without a queue.
         assert!(made.notes.iter().all(|n| !n.contains("default-action")), "{:?}", made.notes);
+        // Its one queue has the GPU: cuda is the default.
+        assert_eq!(machine.select_optionlist(None).unwrap(), "cuda");
+        assert!(made.notes.contains(&"Build for the CPUs with --flavor cpu.".to_owned()), "{:?}", made.notes);
 
         // Inferred from this host's GPU, whose architecture it takes.
         let made = super::testing::machine_of_kinds("", vec![], vec![89]);
@@ -1593,12 +1601,15 @@ mod tests {
             [("cpu".into(), Vec::new(), false, None), ("cuda".into(), strings(&["default"]), true, None)]
         );
         assert!(fs::read_to_string(machine.optionlist_path("cuda")).unwrap().contains("sm_90"));
+        // The placeholder queue says nothing of the partitions: no default.
+        assert!(machine.select_optionlist(None).is_err());
         // generic's hardware detection still applies to the empty slots.
         assert!(!meta.hardware.autodetect);
         assert_eq!(made.notes[0], "sinfo is not installed here.");
     }
 
-    /// A machine whose partitions all have GPUs, built for the CPUs alone.
+    /// A machine whose partitions all have GPUs, built for the CPUs alone,
+    /// and then with CUDA too.
     #[test]
     fn a_slurm_machine_of_gpu_partitions_only() {
         let site: Vec<_> = super::testing::site().into_iter().filter(|p| p.gpus > 0).collect();
@@ -1606,6 +1617,16 @@ mod tests {
         assert_eq!(made.machine.meta.default_queue(None), Some("gpu4"), "the first, with no default marked");
         assert_eq!(made.machine.meta.hardware.max_gpus_per_node, Some(4));
         assert_eq!(runs_on(&made.machine), [("default".into(), Vec::new(), false, None)]);
+
+        // With CUDA, every queue runs the cuda flavor: it is the default.
+        let site: Vec<_> = super::testing::site().into_iter().filter(|p| p.gpus > 0).collect();
+        let made = super::testing::machine_of_kinds("", site, vec![]);
+        assert_eq!(made.machine.select_optionlist(None).unwrap(), "cuda");
+        assert!(
+            made.notes.contains(&"Every queue has NVIDIA GPUs: flavor cuda is the default.".to_owned()),
+            "{:?}",
+            made.notes
+        );
     }
 
     #[test]

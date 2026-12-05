@@ -39,7 +39,7 @@
 # as a TOML string so the render is faithful.
 
 [cactup]
-default           = true      # `cpu` is the other flavor; this one stays the implicit choice
+# No default: `cpu` is the other flavor, and every build names its flavor.
 
 [cactup.runs-on]
 queues = ["local"]

@@ -549,20 +549,35 @@ impl Machine {
             return Ok(single.clone());
         }
         let mut defaults = Vec::new();
+        let mut descriptions = Vec::new();
         for flavor in &listed {
-            if optionlist::load_header(&self.optionlist_path(flavor))?.default {
+            let header = optionlist::load_header(&self.optionlist_path(flavor))?;
+            if header.default {
                 defaults.push(flavor);
             }
+            descriptions.push(header.description);
         }
         match defaults.as_slice() {
             [single] => Ok((*single).clone()),
             [] if listed.is_empty() => bail!("Machine \"{}\" has no optionlist flavor", self.name),
-            [] => bail!(
-                "Machine \"{}\" has several optionlist flavors ({}) and none is marked \
-                 default = true; pick one with --flavor", // §4.4
-                self.name,
-                listed.join(", ")
-            ),
+            // No default: every build names its flavor (§4.4). The list says
+            // what each one is, so the choice is made knowingly.
+            [] => {
+                let width = listed.iter().map(String::len).max().unwrap_or(0);
+                let lines: Vec<String> = listed
+                    .iter()
+                    .zip(&descriptions)
+                    .map(|(flavor, description)| match description {
+                        Some(d) => format!("  {flavor:width$}  {d}"),
+                        None => format!("  {flavor}"),
+                    })
+                    .collect();
+                bail!(
+                    "Machine \"{}\" has several optionlist flavors and no default.\n{}\nPick one with --flavor.",
+                    self.name,
+                    lines.join("\n")
+                )
+            }
             several => bail!(
                 "Machine \"{}\" marks several optionlist flavors default = true ({}); \
                  pick one with --flavor", // §4.4
@@ -606,6 +621,26 @@ mod tests {
         }
         assert!(!machines.keys().any(|n| n.contains("pycache")));
         assert!(machines.values().all(|l| *l == Layer::System));
+    }
+
+    /// A GPU flavor is the default only on a machine whose every queue has
+    /// GPUs. Where CPU queues sit beside the GPU ones, every build names
+    /// its flavor, so nobody builds for the GPUs while meaning the CPUs.
+    #[test]
+    fn a_gpu_flavor_is_the_default_only_where_every_queue_has_gpus() {
+        let mdb = dev_mdb();
+        for (name, _layer) in mdb.machines().unwrap() {
+            let machine = mdb.load(&name).unwrap();
+            if machine.flavors().unwrap().len() < 2 {
+                continue;
+            }
+            let Ok(flavor) = machine.select_optionlist(None) else { continue };
+            let header = optionlist::load_header(&machine.optionlist_path(&flavor)).unwrap();
+            if header.runs_on.gpu {
+                let cpu: Vec<&String> = machine.meta.queues.iter().filter(|(_, q)| !q.gpu).map(|(n, _)| n).collect();
+                assert!(cpu.is_empty(), "machine {name}: default flavor {flavor} is a GPU build, beside CPU queues {cpu:?}");
+            }
+        }
     }
 
     /// Sweep the whole dev MDB (the simfactory2 port): every machine must
@@ -782,7 +817,8 @@ mod tests {
         // flavors are named <ISA>-<accelerator>-<how built>, and each queue's
         // build-universes keeps a binary off the nodes it cannot run on.
         let rostam = mdb.load("rostam").unwrap();
-        assert_eq!(rostam.select_optionlist(None).unwrap(), "x86-cuda-image");
+        // CPU partitions beside the GPU ones: every build names its flavor.
+        assert!(rostam.select_optionlist(None).is_err());
         assert_eq!(
             rostam.flavors().unwrap(),
             ["arm-cuda-native", "x86-cpu-image", "x86-cuda-image", "x86-cuda-native"]
@@ -1100,7 +1136,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         write_minimal_machine(root.path(), "box", "");
         let ol = root.path().join("box/optionlists");
-        fs::write(ol.join("cuda.toml"), "[options]\nVERSION = \"1\"\n").unwrap();
+        fs::write(ol.join("cuda.toml"), "[cactup]\ndescription = \"GPU build\"\n[options]\nVERSION = \"1\"\n").unwrap();
         fs::write(ol.join("notes.md"), "not a flavor").unwrap();
         fs::write(ol.join(".scratch.toml"), "[options]\n").unwrap();
         fs::create_dir_all(ol.join("old.toml")).unwrap();
@@ -1108,7 +1144,12 @@ mod tests {
         let machine = mdb.load("box").unwrap();
         assert_eq!(machine.flavors().unwrap(), ["cuda", "default"]);
         let err = format!("{:#}", machine.select_optionlist(None).unwrap_err());
-        assert!(err.contains("several optionlist flavors (cuda, default)"), "{err}");
+        // No default: the refusal lists each flavor, with its description.
+        assert_eq!(
+            err,
+            "Machine \"box\" has several optionlist flavors and no default.\n  \
+             cuda     GPU build\n  default\nPick one with --flavor."
+        );
         assert_eq!(machine.select_optionlist(Some("cuda")).unwrap(), "cuda");
     }
 
