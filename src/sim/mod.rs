@@ -312,17 +312,12 @@ pub fn create(
     Ok(sim)
 }
 
-/// A simulation made by [`create_provisional`] and not kept yet. The
-/// implicit create of `sim submit`/`sim run NAME PARFILE` (§8.3) holds one
-/// until its job is queued or its run starts, and undoes it when the command
-/// fails first: a refused submit leaves nothing behind, and a simulation
-/// that it was to replace (`-f`/`--overwrite`) is put back as it was.
+/// A simulation made by [`create_provisional`] and not kept yet: [`create`]
+/// keeps it at once. What it replaced (`-f`/`--overwrite`) is set aside, not
+/// removed, until then, so a create that fails part way puts it back.
 #[derive(Debug)]
-#[must_use = "keep or undo the simulation"]
-pub struct Provisional {
-    name: String,
-    dir: PathBuf,
-    sim_home: PathBuf,
+#[must_use = "keep the simulation"]
+struct Provisional {
     replaced: Replaced,
 }
 
@@ -377,7 +372,7 @@ fn put_back(
 
 impl Provisional {
     /// Keep the simulation: remove what it replaced, and say that it exists.
-    pub fn keep(self, sim: &Simulation) {
+    fn keep(self, sim: &Simulation) {
         for (_, aside) in &self.replaced.aside {
             if let Err(e) = fs::remove_dir_all(aside) {
                 eprintln!("{} cannot remove the replaced '{}': {e}", "warning:".yellow(), aside.display());
@@ -390,24 +385,11 @@ impl Provisional {
             sim.meta.configuration.bold()
         );
     }
-
-    /// Remove the simulation again, and put back what it replaced.
-    pub fn undo(self, inst: &Installation) -> Res<()> {
-        let locked = inst.locked()?;
-        let mut registry = locked.simulations()?;
-        put_back(&mut registry.simulations, &self.name, Some(&self.dir), &self.replaced)?;
-        locked.set_simulations(&registry)?;
-        drop(locked);
-        // Its link into the executable cache is gone: reap what that orphaned
-        // (best effort, as at create).
-        let _ = cache::gc(&self.sim_home, None);
-        Ok(())
-    }
 }
 
 /// [`create`], up to keeping the simulation: see [`Provisional`]. A create
 /// that fails part way through is undone here.
-pub fn create_provisional(
+fn create_provisional(
     ctx: &Ctx,
     machine: &Machine,
     inst: &Installation,
@@ -603,7 +585,7 @@ pub fn create_provisional(
     drop(locked);
 
     sim.log("create", &format!("created simulation (config {config}, build-id {})", sim.meta.build_id));
-    let made = Provisional { name: name.to_owned(), dir, sim_home, replaced };
+    let made = Provisional { replaced };
     Ok((sim, made))
 }
 
