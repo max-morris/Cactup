@@ -12,7 +12,7 @@ use crate::lock::{LinkLock, HEARTBEAT_SECS};
 use crate::mdb::{discover, Machine, Phase, ScriptKind, Universe, WrappedCommand, HOST_UNIVERSE};
 use crate::scheduler::Scheduler;
 use crate::sim::restart::{self, Restart, RestartMeta, UniverseSpec, NO_JOB_ID};
-use crate::sim::{vars, Provisional, Simulation};
+use crate::sim::{vars, Simulation};
 use crate::template::{Syntax, VarSet};
 use crate::Res;
 use anyhow::{anyhow, bail, Context};
@@ -26,74 +26,65 @@ use std::process::{Command, Stdio};
 /// Locate `<sim>`, or create it when a parfile makes that meaningful — the
 /// `create-submit` fusion (§8.3). An existing sim + a parfile is an error
 /// unless `--overwrite`/`-f` (never silently ignore a contradicting parfile).
-/// A simulation created here comes with its [`Provisional`]: the caller
-/// keeps it once the job is queued or the run starts, and undoes it if the
-/// command fails before that.
-fn obtain_sim(
-    ctx: &Ctx,
-    machine: &Machine,
-    inst: &Installation,
-    args: &SimStartArgs,
-) -> Res<(Simulation, Option<Provisional>)> {
+/// A simulation created here is kept whatever happens next: a submit that
+/// fails leaves it, to be submitted again. The flag says it was created.
+fn obtain_sim(ctx: &Ctx, machine: &Machine, inst: &Installation, args: &SimStartArgs) -> Res<(Simulation, bool)> {
     let exists = inst.simulations()?.simulations.contains_key(&args.sim);
-    let made = match (&args.parfile, exists) {
-        (None, true) => return Ok((Simulation::locate(inst, &args.sim)?, None)),
+    let force = match (&args.parfile, exists) {
+        (None, true) => return Ok((Simulation::locate(inst, &args.sim)?, false)),
         // §8.3
         (None, false) => bail!(
             "No simulation named \"{}\"; pass a parfile to create it",
             args.sim
         ),
-        (Some(par), false) => crate::sim::create_provisional(
-            ctx,
-            machine,
-            inst,
-            &crate::sim::CreateRequest {
-                force: false,
-                ignore_machine: args.start_flags.ignore_machine || args.force,
-                name: &args.sim,
-                parfile: par,
-                config: args.config.as_deref(),
-                sim_dir: None,
-            },
-        ),
+        (Some(_), false) => false,
         (Some(par), true) => {
             if !(args.overwrite || args.force) {
+                // The same command again, after a submit that failed: the
+                // simulation it created is used as it is.
+                let existing = Simulation::locate(inst, &args.sim)?;
+                if never_started_from(inst, &existing, par, args.config.as_deref())? {
+                    println!("Using simulation {}, created from this parfile and never started.", existing.name.bold());
+                    return Ok((existing, false));
+                }
                 bail!(
                     "Simulation \"{}\" already exists; pass --overwrite or -f to replace it",
                     args.sim
                 );
             }
-            crate::sim::create_provisional(
-                ctx,
-                machine,
-                inst,
-                &crate::sim::CreateRequest {
-                    force: true,
-                    ignore_machine: args.start_flags.ignore_machine || args.force,
-                    name: &args.sim,
-                    parfile: par,
-                    config: args.config.as_deref(),
-                    sim_dir: None,
-                },
-            )
+            true
         }
     };
-    made.map(|(sim, made)| (sim, Some(made)))
+    let par = args.parfile.as_deref().expect("matched above");
+    let sim = crate::sim::create(
+        ctx,
+        machine,
+        inst,
+        &crate::sim::CreateRequest {
+            force,
+            ignore_machine: args.start_flags.ignore_machine || args.force,
+            name: &args.sim,
+            parfile: par,
+            config: args.config.as_deref(),
+            sim_dir: None,
+        },
+    )?;
+    Ok((sim, true))
 }
 
-/// End a command that may have created its simulation: keep it after
-/// `done` succeeded without keeping it itself, or undo it after a failure.
-/// The command's own error stands; an undo that fails is only reported.
-fn settle(inst: &Installation, sim: &Simulation, made: Option<Provisional>, done: &Res<()>) {
-    let Some(made) = made else { return };
-    match done {
-        Ok(()) => made.keep(sim),
-        Err(_) => {
-            if let Err(e) = made.undo(inst) {
-                eprintln!("{} cannot remove simulation {} again: {e:#}", "warning:".yellow(), sim.name);
-            }
-        }
+/// Whether `sim` has no restart yet and was created from exactly `parfile`
+/// (same name, same bytes) for `config` (default: the active config).
+fn never_started_from(inst: &Installation, sim: &Simulation, parfile: &Path, config: Option<&str>) -> Res<bool> {
+    let config = match config {
+        Some(c) => c.to_owned(),
+        None => inst.meta()?.active_config()?.to_owned(),
+    };
+    let same_name = parfile.file_name().is_some_and(|n| *n == *sim.meta.parfile);
+    if config != sim.meta.configuration || !same_name || !restart::list_ids(&sim.dir)?.is_empty() {
+        return Ok(false);
     }
+    let given = fs::read(parfile).with_context(|| format!("Failed to read '{}'", parfile.display()))?;
+    Ok(fs::read(sim.cactup_dir().join("par").join(&sim.meta.parfile)).is_ok_and(|kept| kept == given))
 }
 
 /// Resolve the RUN universe per the §4.8 precedence:
@@ -293,48 +284,28 @@ pub fn submit(ctx: &Ctx, args: SimStartArgs) -> Res<()> {
     submit_obtained(ctx, &machine, &inst, &db, &args)
 }
 
-/// `sim submit` once the machine, installation and database are resolved:
-/// a simulation that it creates is kept only once its first job is queued.
+/// `sim submit` once the machine, installation and database are resolved.
 fn submit_obtained(ctx: &Ctx, machine: &Machine, inst: &Installation, db: &Database, args: &SimStartArgs) -> Res<()> {
-    let (sim, mut made) = obtain_sim(ctx, machine, inst, args)?;
-    let done = submit_keeping(
-        inst,
-        machine,
-        db,
-        &sim,
-        args,
-        &mut made,
-        ctx.globals.verbose,
-        ctx.globals.hostname.as_deref(),
-    );
-    settle(inst, &sim, made, &done);
-    done
+    let (sim, created) = obtain_sim(ctx, machine, inst, args)?;
+    let done = submit_impl(inst, machine, db, &sim, args, ctx.globals.verbose, ctx.globals.hostname.as_deref());
+    match done {
+        // The simulation stays (§8.3): say so, and how to try again.
+        Err(e) if created => Err(anyhow!(
+            "{e:#}\nSimulation {} was created.\nSubmit it again with `cactup sim submit {}`.",
+            sim.name,
+            sim.name
+        )),
+        done => done,
+    }
 }
 
-/// [`submit_keeping`] for a simulation that exists already.
-#[cfg(test)]
+/// The submission itself, to simulation `sim`, which exists.
 fn submit_impl(
     inst: &Installation,
     machine: &Machine,
     db: &Database,
     sim: &Simulation,
     args: &SimStartArgs,
-    verbose: bool,
-    hostname_override: Option<&str>,
-) -> Res<()> {
-    submit_keeping(inst, machine, db, sim, args, &mut None, verbose, hostname_override)
-}
-
-/// The submission itself. `made`, the simulation if this command created
-/// it, is kept the moment its first job is queued.
-#[allow(clippy::too_many_arguments)]
-fn submit_keeping(
-    inst: &Installation,
-    machine: &Machine,
-    db: &Database,
-    sim: &Simulation,
-    args: &SimStartArgs,
-    made: &mut Option<Provisional>,
     verbose: bool,
     hostname_override: Option<&str>,
 ) -> Res<()> {
@@ -636,10 +607,6 @@ fn submit_keeping(
                 return Err(e);
             }
         };
-        // Its first job queued, a simulation made by this command is kept.
-        if let Some(made) = made.take() {
-            made.keep(sim);
-        }
         r.meta.set_job(&submitted);
         let job_id = submitted.id;
         r.meta.status = None;
@@ -733,19 +700,8 @@ pub fn run(ctx: &Ctx, args: SimRunArgs) -> Res<()> {
     let machine = crate::commands::machine::resolve(ctx)?;
     let inst = Installation::resolve(ctx)?;
     let db = ctx.db.read()?;
-    let (sim, mut made) = obtain_sim(ctx, &machine, &inst, &args.start)?;
-    let done = run_interactive(
-        &inst,
-        &machine,
-        &db,
-        &sim,
-        &args,
-        &mut made,
-        ctx.globals.verbose,
-        ctx.globals.hostname.as_deref(),
-    );
-    settle(&inst, &sim, made, &done);
-    done
+    let (sim, _) = obtain_sim(ctx, &machine, &inst, &args.start)?;
+    run_interactive(&inst, &machine, &db, &sim, &args, ctx.globals.verbose, ctx.globals.hostname.as_deref())
 }
 
 /// The interactive foreground path (§8.4): fresh restart, run universe
@@ -757,17 +713,12 @@ fn check_sim_machine(machine: &Machine, sim: &Simulation, cfg: &ConfigMeta, igno
     crate::commands::delta::check_machine(machine, &sim.meta.machine, &format!("simulation \"{}\"", sim.name), ignore)
 }
 
-/// `made`, the simulation if this command created it, is kept just before
-/// the run starts: a failure before that undoes it (§8.3), one of the run
-/// itself does not.
-#[allow(clippy::too_many_arguments)]
 fn run_interactive(
     inst: &Installation,
     machine: &Machine,
     db: &Database,
     sim: &Simulation,
     args: &SimRunArgs,
-    made: &mut Option<Provisional>,
     verbose: bool,
     hostname_override: Option<&str>,
 ) -> Res<()> {
@@ -911,9 +862,6 @@ fn run_interactive(
     r.touch_heartbeat();
     drop(lock);
 
-    if let Some(made) = made.take() {
-        made.keep(sim);
-    }
     sim.log("run", &format!("running {} in the foreground", restart::dir_name(id)));
     println!("Running {} restart {}", sim.name.bold(), restart::dir_name(id));
     execute_restart(sim, &mut r, true)
@@ -1753,15 +1701,16 @@ mod tests {
         fs::write(&parfile, "x\n").unwrap();
         crate::sim::create(&ctx, &machine, &inst, &create_req(&parfile)).unwrap();
 
-        // Existing sim + parfile → error without --overwrite (§8.3)…
+        // Existing sim + another parfile → error without --overwrite (§8.3)…
+        fs::write(&parfile, "changed\n").unwrap();
         let mut args = start_args("bbh", "1:00:00");
         args.parfile = Some(parfile.clone());
         let err = obtain_sim(&ctx, &machine, &inst, &args).unwrap_err().to_string();
         assert!(err.contains("--overwrite"), "{err}");
         // …and recreates with it.
         args.overwrite = true;
-        let (sim, made) = obtain_sim(&ctx, &machine, &inst, &args).unwrap();
-        made.expect("a simulation made anew").keep(&sim);
+        let (_, created) = obtain_sim(&ctx, &machine, &inst, &args).unwrap();
+        assert!(created, "a simulation made anew");
         // No sim and no parfile → guidance.
         let args2 = start_args("ghost", "1:00:00");
         let err = obtain_sim(&ctx, &machine, &inst, &args2).unwrap_err().to_string();
@@ -1782,9 +1731,10 @@ mod tests {
     }
 
     /// A submit refused by cactup itself, before any job (here, a queue
-    /// the machine lacks), leaves no simulation behind (§8.3).
+    /// the machine lacks), keeps the simulation that it created (§8.3) and
+    /// says how to submit it again. The same command again uses it.
     #[test]
-    fn a_submit_refused_before_the_scheduler_leaves_no_simulation() {
+    fn a_refused_submit_keeps_the_simulation_it_created() {
         let tmp = tempfile::tempdir().unwrap();
         let machine = fake_machine(&tmp.path().join("mdb-fake"));
         let inst = fake_installation(&tmp.path().join("inst"));
@@ -1796,22 +1746,38 @@ mod tests {
         let mut args = start_args("bbh", "1:00:00");
         args.parfile = Some(parfile.clone());
         args.topology.queue = Some("nosuch".to_owned());
-        submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err();
-        assert!(!inst.simulations().unwrap().simulations.contains_key("bbh"), "not registered");
-        assert!(!tmp.path().join("inst/simhome/sim/bbh").exists(), "no directory");
+        let err = format!("{:#}", submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err());
+        assert!(err.contains("Simulation bbh was created."), "{err}");
+        assert!(err.contains("`cactup sim submit bbh`"), "{err}");
+        assert!(inst.simulations().unwrap().simulations.contains_key("bbh"), "registered");
+        let sim = Simulation::locate(&inst, "bbh").unwrap();
+        assert!(restart::list_ids(&sim.dir).unwrap().is_empty(), "no restart");
 
-        // The same command with the queue put right creates it.
+        // The same command with the queue put right submits it, with no
+        // --overwrite: it was made from this parfile and never started.
         args.topology.queue = None;
         submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap();
-        let sim = Simulation::locate(&inst, "bbh").unwrap();
         assert_eq!(restart::list_ids(&sim.dir).unwrap(), vec![0]);
+
+        // Started, it is no longer taken as it is.
+        let err = submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err().to_string();
+        assert!(err.contains("--overwrite"), "{err}");
+        // Nor is another parfile of the same name.
+        let mut other = start_args("fresh", "1:00:00");
+        other.parfile = Some(parfile.clone());
+        other.topology.queue = Some("nosuch".to_owned());
+        submit_obtained(&ctx, &machine, &inst, &db, &other).unwrap_err();
+        fs::write(&parfile, "y\n").unwrap();
+        other.topology.queue = None;
+        let err = submit_obtained(&ctx, &machine, &inst, &db, &other).unwrap_err().to_string();
+        assert!(err.contains("--overwrite"), "{err}");
     }
 
-    /// A job refused by the scheduler leaves neither the simulation made
-    /// for it nor, in a simulation that existed, the restart made for it:
-    /// active with no job, that restart refused every later submit.
+    /// A job refused by the scheduler keeps the simulation made for it, but
+    /// not the restart made for it: active with no job, that restart would
+    /// refuse every later submit.
     #[test]
-    fn a_job_refused_by_the_scheduler_leaves_no_simulation_and_no_restart() {
+    fn a_job_refused_by_the_scheduler_keeps_the_simulation_but_no_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let mut machine = fake_machine(&tmp.path().join("mdb-fake"));
         let accepts = machine.meta.scheduler.submit.clone();
@@ -1827,15 +1793,16 @@ mod tests {
         let err = format!("{:#}", submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err());
         assert!(err.contains("Submitting restart output-0000"), "{err}");
         assert!(err.contains("sbatch: error: refused"), "{err}");
-        assert!(!inst.simulations().unwrap().simulations.contains_key("bbh"), "not registered");
-        assert!(!tmp.path().join("inst/simhome/sim/bbh").exists(), "no directory");
-
-        // An existing simulation keeps no restart of the refused job.
-        let sim = crate::sim::create(&ctx, &machine, &inst, &create_req(&parfile)).unwrap();
-        let args = start_args("bbh", "1:00:00");
-        submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err();
+        assert!(err.contains("Simulation bbh was created."), "{err}");
+        let sim = Simulation::locate(&inst, "bbh").unwrap();
         assert!(restart::list_ids(&sim.dir).unwrap().is_empty(), "no restart left");
         assert_eq!(restart::active_id(&sim.dir).unwrap(), None, "nothing active");
+
+        // Refused again, by name: still no restart, and no word of a create.
+        let args = start_args("bbh", "1:00:00");
+        let err = format!("{:#}", submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err());
+        assert!(!err.contains("was created"), "{err}");
+        assert!(restart::list_ids(&sim.dir).unwrap().is_empty(), "no restart left");
 
         // Once the scheduler accepts, the next submit goes through, as
         // restart output-0000.
@@ -1845,14 +1812,12 @@ mod tests {
         assert_eq!(restart::active_id(&sim.dir).unwrap(), Some(0));
     }
 
-    /// `--overwrite` sets the old simulation aside: a submit that fails puts
-    /// it back as it was, registry entry and all, and one that succeeds
-    /// removes it.
+    /// `--overwrite` replaces the old simulation when the new one is
+    /// created, whatever its submit does next; nothing set aside stays.
     #[test]
-    fn a_failed_overwrite_puts_the_old_simulation_back() {
+    fn an_overwrite_replaces_the_old_simulation_even_when_its_submit_fails() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut machine = fake_machine(&tmp.path().join("mdb-fake"));
-        let accepts = machine.meta.scheduler.submit.clone();
+        let machine = fake_machine(&tmp.path().join("mdb-fake"));
         let inst = fake_installation(&tmp.path().join("inst"));
         let ctx = fake_ctx(&tmp.path().join("db"));
         let db = ctx.db.read().unwrap();
@@ -1861,13 +1826,8 @@ mod tests {
         let mut args = start_args("bbh", "1:00:00");
         args.parfile = Some(old_par.clone());
         submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap();
-        // Another simulation after it, so that its place in the registry shows.
-        let mut other = start_args("other", "1:00:00");
-        other.parfile = Some(old_par.clone());
-        submit_obtained(&ctx, &machine, &inst, &db, &other).unwrap();
         let sim = Simulation::locate(&inst, "bbh").unwrap();
         fs::write(sim.dir.join("notes.txt"), "mine\n").unwrap();
-        let before = inst.simulations().unwrap().simulations;
         let sims = tmp.path().join("inst/simhome/sim");
 
         let new_par = tmp.path().join("new").join("bbh.par");
@@ -1876,36 +1836,14 @@ mod tests {
         let mut args = start_args("bbh", "1:00:00");
         args.parfile = Some(new_par.clone());
         args.overwrite = true;
-        let check_put_back = |why: &str| {
-            let after = inst.simulations().unwrap().simulations;
-            let keys = |m: &indexmap::IndexMap<String, crate::installation::SimEntry>| m.keys().cloned().collect::<Vec<_>>();
-            assert_eq!(keys(&after), keys(&before), "{why}: registry order");
-            assert_eq!(after["bbh"].created, before["bbh"].created, "{why}: the old entry");
-            assert_eq!(fs::read_to_string(sim.dir.join("notes.txt")).unwrap(), "mine\n", "{why}");
-            assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bbh.par")).unwrap(), "old\n", "{why}");
-            assert_eq!(restart::list_ids(&sim.dir).unwrap(), vec![0], "{why}");
-            assert!(set_aside_in(&sims).is_empty(), "{why}: {:?}", set_aside_in(&sims));
-        };
-
-        // Refused by cactup…
         args.topology.queue = Some("nosuch".to_owned());
         submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err();
-        check_put_back("a queue refused");
-        // …and by the scheduler, after the new simulation took the old one's
-        // directory.
-        args.topology.queue = None;
-        machine.meta.scheduler.submit = Some("echo 'sbatch: error: refused' >&2; exit 1".to_owned());
-        submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err();
-        check_put_back("a job refused");
-
-        // Accepted, the new one replaces it, and nothing set aside stays.
-        machine.meta.scheduler.submit = accepts;
-        submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap();
         assert!(!sim.dir.join("notes.txt").exists());
         assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bbh.par")).unwrap(), "new\n");
+        assert!(restart::list_ids(&sim.dir).unwrap().is_empty());
         assert!(set_aside_in(&sims).is_empty(), "{:?}", set_aside_in(&sims));
 
-        // `sim create -f` replaces at once, as before.
+        // `sim create -f` replaces at once too.
         fs::write(sim.dir.join("notes.txt"), "again\n").unwrap();
         let mut req = create_req(&old_par);
         req.force = true;
