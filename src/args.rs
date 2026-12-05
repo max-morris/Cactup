@@ -1460,7 +1460,7 @@ pub(crate) struct ImportArgs {
     /// Import into an existing installation instead of a new one
     ///
     /// The installation named by -I, else the active one. Unless it has the
-    /// file's code already, it is refetched to the file's pins. Packages
+    /// file's code already, it is refetched to the commits pinned by the file. Packages
     /// added with `cactup add` stay. Repos with uncommitted changes are left
     /// as they are and stop the import.
     #[clap(long, conflicts_with_all = ["alias", "install_prefix", "no_symlink"])]
