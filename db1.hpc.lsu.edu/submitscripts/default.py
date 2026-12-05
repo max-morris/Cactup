@@ -4,7 +4,7 @@
 # .py script (design §6.1): the old script used simfactory's ternary
 # expression @("@CHAINED_JOB_ID@" != "" ? "-d afterany:@CHAINED_JOB_ID@" : "")@
 # — cactup's @NAME@ engine is literal-only (D7), so the conditional moves into
-# Python, alongside the computed --gres directive and the `if EMAIL:` mail
+# Python, alongside the computed --gres directive and the `if mail:` mail
 # guard below.
 #
 # Calling convention: cactup binds every §6.3 variable as a module global and
@@ -14,7 +14,7 @@
 #   @NUM_PROCS@/@NUM_THREADS@ -> TASKS/CPUS_PER_TASK
 #   -o/-e use STDOUT_FILE/STDERR_FILE (same @RUNDIR@/@SIMULATION_NAME@.{out,err}
 #     defaults, but they honor cactup's -o/-e flags)
-#   mail directives guarded by `if EMAIL:` (the old script emitted them always)
+#   mail directives guarded by `if mail:` (the old script emitted them always)
 #   @SIMFACTORY@ run --basedir=… -> @CACTUP@ sim run --installation/--sim-dir/
 #     --machine (the compute-node re-invocation locator)
 #   --gpus-per-task takes the §8.5 GPUS_PER_TASK topology variable instead of a
@@ -43,9 +43,10 @@ lines.append("#SBATCH --gres=gpu:{0}".format(typed["TASKS_PER_NODE"] * typed["GP
 if CHAINED_JOB_ID:
     lines.append("#SBATCH -d afterany:{0}".format(CHAINED_JOB_ID))
 lines.append("#SBATCH -J {0}".format(SHORT_SIMULATION_NAME))
-if EMAIL:
-    lines.append("#SBATCH --mail-type=ALL")
-    lines.append("#SBATCH --mail-user={0}".format(EMAIL))
+mail = knob("mail", "")
+if mail:
+    lines.append("#SBATCH --mail-type={0}".format(knob("mail-type", "ALL")))
+    lines.append("#SBATCH --mail-user={0}".format(mail))
 lines.append("#SBATCH -o {0}".format(STDOUT_FILE))
 lines.append("#SBATCH -e {0}".format(STDERR_FILE))
 
