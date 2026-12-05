@@ -243,6 +243,17 @@ installation do not matter. Name the installation with `-I` to insist on it
 (the import then stops if it differs, saying how), or pass
 `--new-installation` to install a fresh copy anyway.
 
+To import into an installation that you already have, even one at other
+commits, pass `--in-place`: the installation named with `-I` (else the
+active one) is refetched to the file's pins, keeping the packages that you
+added to it. A repository with uncommitted changes is never overwritten:
+the import stops and says which, and how to refetch over them.
+
+Whether it finishes or not, `import` ends with a summary of what it changed:
+the installation that it made, refetched or used, the config that it built,
+the simulation that it created, and what it started. A failed import says
+at which step it stopped; what it lists was done before that.
+
 You can also just install the sources:
 
 ```sh
