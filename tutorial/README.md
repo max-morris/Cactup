@@ -173,12 +173,13 @@ Constraints the notebooks must respect (each found by reading the code):
   `default-queue`, so the GPU config's submit without `-q` goes there (not
   `--force-queue`, whatever cactup's refusal of `-q debug` suggests), which
   `sinfo` shows inactive without a GPU: the submit is then refused by SLURM
-  ("Required partition not available (inactive or drain)"), and the refused
-  simulation stays listed as ACTIVE with no job, so the cell uses a
-  throwaway simulation name and deletes it afterward. The same goes for the
-  cell showing cactup's own refusal to put the GPU config on a CPU queue:
-  cactup creates the simulation before it refuses, and running the cell again
-  would otherwise fail with "already exists". The release's CarpetX doesn't
+  ("Required partition not available (inactive or drain)"). Both refusals
+  keep the simulation: cactup's own refusal to put the GPU config on a CPU
+  queue creates `gpu-try` before it refuses, the SLURM submit names the same
+  parameter file and so uses that never-started simulation instead of
+  failing with "already exists", and SLURM's refusal takes back only the
+  restart. `sim list` then shows `gpu-try` INACTIVE, and the cell deletes
+  it, so the notebook runs again as it ran the first time. The release's CarpetX doesn't
   compile with CUDA 13's nvcc (three static_asserts in `boundaries_impl.hxx`
   trip over CUDA's global legacy `all(bool)`/`any(bool)`, and nvcc doesn't
   find Arith's hidden-friend overloads there; CUDA 12.x can't be used
@@ -249,9 +250,9 @@ Constraints the notebooks must respect (each found by reading the code):
   long` submits pass `--force-queue`. Its
   discovery exercise gives `mylab` a `hostname.regexp`, then a `discover.py`,
   for another host name, and tries them with `--hostname`, so `mylab` never
-  claims this host. Every submit uses a fresh simulation name (or
-  `--overwrite`) and `--block`, so a cell leaves no job behind for the next
-  one to meet.
+  claims this host. Every submit uses a fresh simulation name, `--overwrite`,
+  or the simulation that a refused submit kept, and `--block`, so a cell
+  leaves no job behind for the next one to meet.
 
   `mylab` lives from the start of 6a to the end of 6b: `machine create`
   refuses an existing name, so catch-up 6a moves a leftover `mylab` to

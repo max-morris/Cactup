@@ -100,11 +100,12 @@ cactup sim submit q1 ~/Cactus/arrangements/CarpetX/WaveToyX/test/radiative.par -
 The `tutorial` config was built from an optionlist whose header lists the
 queues that its executables suit (`[cactup.runs-on]`, notebook 4b), and the
 config recorded that list when it was built. A queue added since is not on
-it. `--force-queue` overrides the check:
+it. `--force-queue` overrides the check. The refused submit made `q1` and
+kept it, as its error says, so this time no parameter file:
 
 ```{code-cell} ipython3
 %%shell
-cactup sim submit q1 ~/Cactus/arrangements/CarpetX/WaveToyX/test/radiative.par --machine mylab --ignore-machine --force-queue -T 1 -c 2 -w 00:05:00 -q long --overwrite --block
+cactup sim submit q1 --machine mylab --ignore-machine --force-queue -T 1 -c 2 -w 00:05:00 -q long --block
 grep -E '^(queue|QUEUE) ' ~/.cactup/simulations/MyCactus/tutorial/q1/output-0000/.cactup/restart.toml
 ```
 
@@ -369,7 +370,7 @@ they go first.
 
 ```{code-cell} ipython3
 %%shell
-for sim in q1 q2 k1 k2 u1; do cactup sim delete $sim; done
+for sim in q1 q2 q3 k1 k2 u1; do cactup sim delete $sim; done
 cactup machine delete mylab
 cactup machine forget
 cactup machine show | sed -n '1,2p'

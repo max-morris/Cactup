@@ -89,7 +89,7 @@ CarpetX::out_performance = no
 ```
 
 Submitted without a value for `cells`, it is refused before any job is
-queued, and cactup leaves no simulation behind:
+queued. cactup has made the simulation by then, and keeps it:
 
 ```{code-cell} ipython3
 %%shell --expect-fail
@@ -97,11 +97,12 @@ cactup sim submit standing-16 ~/standing.par -T 1 -c 1 -w 00:05:00 --overwrite
 ```
 
 `-K cells=16` gives it one, for this command (notebook 6b): one process,
-one thread, a few seconds.
+one thread, a few seconds. The same parameter file again, so cactup uses
+the simulation that the refused submit made, which never started.
 
 ```{code-cell} ipython3
 %%shell
-cactup sim submit standing-16 ~/standing.par -K cells=16 -T 1 -c 1 -w 00:05:00 --overwrite --block
+cactup sim submit standing-16 ~/standing.par -K cells=16 -T 1 -c 1 -w 00:05:00 --block
 grep -E 'run_title|ncells_x' ~/.cactup/simulations/MyCactus/tutorial/standing-16/output-0000/standing.par
 ```
 

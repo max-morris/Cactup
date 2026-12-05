@@ -103,16 +103,18 @@ cactup sim list
  grep -E 'MPI processes|OMP threads' shape-4x1/output-0000/shape-4x1.out shape-2x2/output-0000/shape-2x2.out)
 ```
 
-`sim list` shows both runs FINISHED, and no `shape-2n`: as in notebook 4b,
-a submit that fails leaves nothing behind. (Simulations from earlier
+`sim list` shows both runs FINISHED, and `shape-2n` INACTIVE: as in
+notebook 4b, the refused submit made the simulation and kept it, so the
+same command works once you fix what was wrong. (Simulations from earlier
 notebooks, such as notebook 2's `lw`, are listed too.)
 
-Delete the two simulations:
+Delete the three simulations:
 
 ```{code-cell} ipython3
 %%shell
 cactup sim delete shape-4x1
 cactup sim delete shape-2x2
+cactup sim delete shape-2n
 ```
 
 ## Universes

@@ -78,9 +78,12 @@ EXPECT = {
         r"Built config tutorial-gpu",
         r"runs on: gpu +gpu: true",
         r"only compatible with queue\(s\) gpu",
+        r"Simulation gpu-try was created\.",
         r"gpu +inact",
+        r"Using simulation gpu-try, created from the same parfile and never started\.",
         r"Required partition not available",
-        r"No simulations \(create one",
+        r"gpu-try\s+INACTIVE",
+        r"Moved simulation gpu-try to",
         r"Built config tutorial-debug",
         r"flags: debug=true",
         r"Config tutorial-debug is now active",
@@ -96,7 +99,7 @@ EXPECT = {
         r"shape-4x1\.out:OMP initialized with 1 OMP threads",
         r"shape-2x2\.out:MPI initialized with 2 MPI processes",
         r"shape-2x2\.out:OMP initialized with 2 OMP threads",
-        r"Moved simulation shape-2x2 to",
+        r"Moved simulation shape-2n to",
         r"universes: taskset",
         r"Built config tutorial-taskset",
         r"universe: taskset \(coerce-run-universe: true\)",
@@ -183,6 +186,8 @@ EXPECT = {
     "08": [
         r"(Over)?[Ww]rote ~/standing.par",
         r"@KNOB\(cells\)@: knob cells is unset or empty",
+        r"Simulation standing-16 was created\.",
+        r"Using simulation standing-16, created from the same parfile and never started\.",
         r"Cactus::cctk_run_title = \"standing-16: 16 cells, restart 0\"\nCarpetX::ncells_x = 16",
         r"# Generated for computed, restart 0, on 1 process\(es\)\.",
         r"Cactus::cctk_final_time = 1\.154701",
@@ -268,8 +273,9 @@ RERUN = {
     "04b": [
         r"already exists",
         r"tutorial-gpu is up to date",
+        r"Using simulation gpu-try, created from the same parfile and never started\.",
         r"Required partition not available",
-        r"No simulations \(create one",
+        r"Moved simulation gpu-try to",
         r"Built config tutorial-debug",
     ],
     "05": [
@@ -281,7 +287,7 @@ RERUN = {
         r"shape-4x1\.out:OMP initialized with 1 OMP threads",
         r"shape-2x2\.out:MPI initialized with 2 MPI processes",
         r"shape-2x2\.out:OMP initialized with 2 OMP threads",
-        r"Moved simulation shape-2x2 to",
+        r"Moved simulation shape-2n to",
         r"universes: taskset",
         # Up to date, or restored from its bake: notebooks 5 and 9 put the files
         # they edit back with git, which gives them new mtimes, and cactup's
@@ -374,6 +380,8 @@ RERUN = {
     "08": [
         r"(Over)?[Ww]rote ~/standing.par",
         r"@KNOB\(cells\)@: knob cells is unset or empty",
+        r"Simulation standing-16 was created\.",
+        r"Using simulation standing-16, created from the same parfile and never started\.",
         r"Cactus::cctk_run_title = \"standing-16: 16 cells, restart 0\"\nCarpetX::ncells_x = 16",
         r"# Generated for computed, restart 0, on 1 process\(es\)\.",
         r"Cactus::cctk_final_time = 1\.154701",
