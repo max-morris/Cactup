@@ -1,6 +1,6 @@
-# athena optionlist (flavor "default"): native CUDA build for CarpetX/AMReX
+# athena optionlist (flavor "cuda"): native CUDA build for CarpetX/AMReX
 # on the node's four A100s. Written 2026-09-29, modeled on
-# mdb/qbd/optionlists/default.toml (QB4 is also A100, so the device flags
+# mdb/qbd/optionlists/cuda.toml (QB4 is also A100, so the device flags
 # carry over unchanged). Measured facts it depends on:
 #   - GPU: NVIDIA A100-SXM4-40GB -> sm_80 / CMake CUDA architecture 80.
 #   - CUDA 13.3.1 (nvcc 13.3.73), /packages/cuda/13.3.1 (env-setup in
@@ -40,6 +40,8 @@
 
 [cactup]
 # No default: `cpu` is the other flavor, and every build names its flavor.
+# Named "default" until December 2026: configs built under that name
+# follow the rename, and their next build records "cuda".
 
 [cactup.runs-on]
 queues = ["local"]
