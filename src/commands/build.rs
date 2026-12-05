@@ -607,11 +607,11 @@ fn submit_impl(
     let staged = (|| -> Res<_> {
         // §3: the build submit variable set — topology/walltime on top of what
         // `prepare` already froze (MAKEJOBS, USER, SOURCEDIR, CONFIGURATION,
-        // SCRATCH_HOME, ALLOCATION, CACTUP, STDOUT_FILE, STDERR_FILE), plus the
+        // SCRATCH_HOME, CACTUP, STDOUT_FILE, STDERR_FILE), plus the
         // submit-only identity and script-plumbing names. Deliberately NOT
         // `sim::vars::assemble` — that sets simulation-only names a build script
         // must never see (§9.3's no-leak rule, mirrored here).
-        let identity = Identity::resolve(db, hostname_override);
+        let identity = Identity::resolve(hostname_override);
         let build_universe = attempt.meta.universe.as_ref().map(|u| u.name.as_str());
         let mut vset = thaw_vars(&attempt.meta.vars, &attempt.meta.knobs)?;
         set_topology_vars(&mut vset, &topo, &format!("build-{name}"));
@@ -623,7 +623,6 @@ fn submit_impl(
         vset.set("MACHINE", machine.name.as_str());
         vset.set("HOSTNAME", identity.hostname.as_str());
         vset.set("USER", identity.user.as_str());
-        vset.set("EMAIL", identity.email.as_str());
         vset.set("JOB_ID", "");
         set_machine_vars(&mut vset, machine, &topo.queue, build_universe)?;
 

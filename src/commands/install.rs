@@ -265,22 +265,6 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         false => "".to_owned()
     };
 
-    // We can seed the user knob from the machine's user in basically any case.
-    {
-        let snapshot = ctx.db.read()?;
-
-        if snapshot.knob("user").is_none() && let Some(user) = snapshot.knob_or_default("user") {
-            ctx.db.update(|db| {
-                // Re-checked under the lock: a derived default must never
-                // overwrite a value set since the snapshot was taken.
-                if db.knob("user").is_none() {
-                    db.set_knob("user", user);
-                }
-                Ok(())
-            })?;
-        }
-    }
-
     // Prompt for knobs if they haven't been set yet. A blank answer is
     // stored blank (empty reads as unset everywhere), so it is not asked
     // again on the next install.
@@ -289,11 +273,10 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
 
         let mut answers = Vec::new();
         for (knob, question) in [
-            ("user", "Your username on this machine?"),
-            ("email", "Your email (for job notifications)?"),
+            ("mail", "Your email (for job notifications)?"),
             ("allocation", "Your default allocation/account (empty for none)?"),
         ] {
-            if snapshot.knob(knob).is_none() {
+            if !snapshot.knob_answered(knob) {
                 let default = snapshot.knob_or_default(knob).unwrap_or_default();
                 answers.push((knob, prompt_with_default(question, &default)?));
             }

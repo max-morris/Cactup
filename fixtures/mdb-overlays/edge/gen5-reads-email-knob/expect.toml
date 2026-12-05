@@ -1,0 +1,5 @@
+# Generation 5, a .sh submit script reading the email knob, which generation
+# 6 retired: it would quietly expand empty, so the 5->6 step refuses.
+result-generation = 5
+outcome = "refused"
+findings = ["files-untouched", "changed-knob:reads the email knob"]

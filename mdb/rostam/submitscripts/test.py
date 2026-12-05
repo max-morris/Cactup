@@ -19,9 +19,10 @@ if typed["GPU"]:
     lines.append("#SBATCH --gres=gpu:{0}".format(
         typed["TASKS_PER_NODE"] * typed["GPUS_PER_TASK"]))
 lines.append("#SBATCH -J {0}".format(TEST_NAME))
-if EMAIL:
-    lines.append("#SBATCH --mail-type=ALL")
-    lines.append("#SBATCH --mail-user={0}".format(EMAIL))
+mail = knob("mail", "")
+if mail:
+    lines.append("#SBATCH --mail-type={0}".format(knob("mail-type", "ALL")))
+    lines.append("#SBATCH --mail-user={0}".format(mail))
 lines.append("#SBATCH -o {0}".format(STDOUT_FILE))
 lines.append("#SBATCH -e {0}".format(STDERR_FILE))
 

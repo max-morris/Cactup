@@ -33,9 +33,9 @@ pub struct Topology {
     /// cactup-internal (script selection, walltime ceilings, records) keys
     /// on `queue`.
     pub scheduler_queue: String,
+    /// The effective allocation knob, for the records (§5.1); scripts read
+    /// the knob itself.
     pub allocation: Option<String>,
-    pub mail: Option<String>,
-    pub mail_type: String,
     pub job_name: Option<String>,
     /// The TOTAL wall the user wants for the whole simulation (§8.5); split
     /// into per-job segments by chaining (§8.8).
@@ -233,20 +233,27 @@ pub fn resolve_topology(
 ) -> Res<Topology> {
     let m = &machine.name;
 
-    // `-a` is shorthand for `-K allocation=` (§5.1): `main` lays it into the
-    // knob overlay every snapshot carries, which is what the allocation is
-    // read from below. A flag the overlay never saw (a path that bypassed
-    // `Args::knob_overlay`) would be silently dropped, so it is refused.
-    let knob_allocation = db.knob("allocation").filter(|a| !a.is_empty());
-    if let Some(flag) = flags.allocation.as_deref().filter(|a| !a.is_empty())
-        && knob_allocation != Some(flag)
-    {
-        bail!(
-            "Internal error: --allocation {flag} did not reach the allocation knob for this command ({}); \
-             pass -K allocation={flag} instead",
-            knob_allocation.unwrap_or("unset")
-        );
+    // `-a`, `--mail` and `-M` are shorthand for `-K allocation=`, `-K mail=`
+    // and `-K mail-type=` (§5.1): `main` lays them into the knob overlay
+    // every snapshot carries, which is where scripts read them. A flag the
+    // overlay never saw (a path that bypassed `Args::knob_overlay`) would be
+    // silently dropped, so it is refused.
+    for (option, knob, flag) in [
+        ("allocation", "allocation", &flags.allocation),
+        ("mail", "mail", &flags.mail),
+        ("mail-type", "mail-type", &flags.mail_type),
+    ] {
+        if let Some(flag) = flag.as_deref()
+            && db.knob(knob) != Some(flag)
+        {
+            bail!(
+                "Internal error: --{option} {flag} did not reach the {knob} knob for this command ({})\n\
+                 Pass -K {knob}={flag} instead.",
+                db.knob(knob).unwrap_or("unset")
+            );
+        }
     }
+    let knob_allocation = db.knob("allocation").filter(|a| !a.is_empty());
 
     // The config's build universe gates which queues (and scripts) are
     // reachable (§4.4); configs recording none run in the implicit host.
@@ -334,16 +341,9 @@ pub fn resolve_topology(
         scheduler_queue: machine.meta.scheduler_queue_name(&queue)?.to_owned(),
         queue,
         // `-a` reaches here through the knob overlay it is shorthand for
-        // (`Args::knob_overlay`, §5.1), never as a flag of its own, so
-        // @ALLOCATION@ and @KNOB(allocation)@ can never disagree. A
+        // (`Args::knob_overlay`, §5.1), never as a flag of its own. A
         // simulation's own knob is laid over this by `sim::start`.
         allocation: knob_allocation.map(str::to_owned),
-        mail: flags.mail.clone().or_else(|| db.knob("mail").map(str::to_owned)),
-        mail_type: flags
-            .mail_type
-            .clone()
-            .or_else(|| db.knob_or_default("mail-type"))
-            .unwrap_or_else(|| "all".to_owned()),
         job_name: flags.job_name.clone(),
         total_wall,
         out: flags.out.clone(),
@@ -767,7 +767,6 @@ pub struct RestartVarsInput<'a> {
     pub chained_job_id: &'a str,
     pub hostname: &'a str,
     pub user: &'a str,
-    pub email: &'a str,
     /// The resolved RUN universe name: its env keys override the machine's
     /// for the run-phase `ENV_SETUP` (§6.1); `None` = bare / implicit host.
     pub run_universe: Option<&'a str>,
@@ -787,10 +786,7 @@ pub fn set_topology_vars(v: &mut VarSet, topo: &Topology, default_job_name: &str
     v.set("CPUS_PER_TASK", topo.cpus as u64);
     v.set("GPU", topo.gpu);
     v.set("GPUS_PER_TASK", topo.gpus_per_task as u64);
-    v.set("ALLOCATION", topo.allocation.as_deref().unwrap_or(""));
     v.set("QUEUE", topo.scheduler_queue.as_str());
-    v.set("MAIL", topo.mail.as_deref().unwrap_or(""));
-    v.set("MAIL_TYPE", topo.mail_type.as_str());
     v.set("JOB_NAME", topo.job_name.clone().unwrap_or_else(|| default_job_name.to_owned()));
 }
 
@@ -881,7 +877,6 @@ pub fn assemble(input: &RestartVarsInput) -> Res<VarSet> {
     v.set("MACHINE", machine.name.as_str());
     v.set("HOSTNAME", input.hostname);
     v.set("USER", input.user);
-    v.set("EMAIL", input.email);
     v.set("EXECHOST", "");
     v.set("JOB_ID", "");
     v.set("CHAINED_JOB_ID", input.chained_job_id);
@@ -1139,7 +1134,6 @@ mod tests {
         // 16: tpn = floor(32/4) = 8; tasks = 4 nodes * 8.
         assert_eq!((topo.tpn, topo.tasks), (8, 32));
         assert_eq!(topo.allocation.as_deref(), Some("hpc_alloc"));
-        assert_eq!(topo.mail_type, "all");
     }
 
     #[test]
@@ -1522,7 +1516,6 @@ mod tests {
             chained_job_id: "1234",
             hostname: "host.example",
             user: "alice",
-            email: "a@example.org",
             run_universe: None,
             debug: false,
             scratch_home: "/scratch/alice",
@@ -2143,15 +2136,12 @@ mod tests {
                 chained_job_id: "",
                 hostname: "qbd1",
                 user: "u",
-                email: "",
                 run_universe: None,
                 debug: false,
                 scratch_home: "",
             })
             .unwrap();
-            // qbd requires an allocation, read from the knob (ALLOCATION is
-            // its legacy alias).
-            vars.set("ALLOCATION", "alloc");
+            // qbd requires an allocation, read from the knob.
             vars.set_knobs([("allocation".to_owned(), "alloc".to_owned())].into_iter().collect());
             let script = crate::sim::start::generate_script(
                 &machine,
@@ -2317,11 +2307,16 @@ mod tests {
                     )
                     .unwrap();
                     set_topology_vars(&mut v, &topo, "job");
-                    // A script's set always carries the knob snapshot.
-                    v.set_knobs(Default::default());
+                    // A script's set always carries the knob snapshot; a
+                    // machine that requires an allocation reads it.
+                    v.set_knobs([("allocation".to_owned(), "acct".to_owned())].into_iter().collect());
                     for token in body.split('@').skip(1).step_by(2) {
                         // Fill everything this template names that isn't ours,
                         // so the assertion is about GPUS_PER_TASK alone.
+                        let token = token
+                            .strip_prefix("VAR-OR-DROP-LINE(")
+                            .and_then(|t| t.strip_suffix(')'))
+                            .unwrap_or(token);
                         if v.get(token).is_none() {
                             v.set(token, "x");
                         }

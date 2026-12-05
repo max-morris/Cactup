@@ -1,0 +1,6 @@
+# Generation 5, a meta.toml string using @EMAIL@, a variable removed by
+# generation 6 and spelled exactly by no knob (the mail knob also falls back
+# to git's address): the 5->6 step refuses.
+result-generation = 5
+outcome = "refused"
+findings = ["files-untouched", "removed-variable:uses @EMAIL@"]

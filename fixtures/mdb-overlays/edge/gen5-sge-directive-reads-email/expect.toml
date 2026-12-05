@@ -1,0 +1,6 @@
+# Generation 5, an SGE `#$` directive reading the email knob. The engine
+# substitutes a `#$` line (it is no comment), and generation 6 retired the
+# knob, so the line would quietly drop: the 5->6 step refuses.
+result-generation = 5
+outcome = "refused"
+findings = ["files-untouched", "changed-knob:reads the email knob"]

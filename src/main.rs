@@ -150,9 +150,10 @@ fn run() -> Res<()> {
     }
     let args = Args::parse_from(argv);
     shell::set_trace(args.globals.trace);
-    // The `-K` overlay (§5.1), `-a` included: every DB snapshot this command
-    // reads carries these values, nothing persists them. A `-a`/`-K
-    // allocation=` disagreement stops the command here, before anything runs.
+    // The `-K` overlay (§5.1), `-a`/`--mail`/`-M` included: every DB
+    // snapshot this command reads carries these values, nothing persists
+    // them. A disagreement with `-K` stops the command here, before anything
+    // runs.
     database::set_knob_overrides(args.knob_overlay()?);
 
     let ctx = Ctx {

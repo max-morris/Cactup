@@ -389,3 +389,129 @@ directive (`#SBATCH -A ` with no allocation set):
 5. An `-A` in the middle of a command line (`srun -A @ALLOCATION@ …`) can't
    use a drop-line token. Bind it to a shell variable first,
    `alloc='@KNOB-OPTIONAL(allocation)@'`, and pass `${alloc:+-A "$alloc"}`.
+
+## Generation 6
+
+Generation 6 draws one line through the template tokens. A **variable**
+(`@NAME@`) is a fact of one invocation, worked out by cactup: the topology,
+the walltime, this simulation's paths, the job to chain to, who runs it. A
+**knob** (`@KNOB(name)@`) is the user's choice, kept across invocations. An
+**environment variable** (`@ENV(NAME)@`) is whatever the rendering process
+has in its environment. Four things changed with it.
+
+**A variable's drop-line form.** `@VAR-OR-DROP-LINE(NAME)@` is replaced
+exactly as `@NAME@` would be; with an empty string, the number 0 or false,
+the whole line holding it is removed, newline included, under the same rules
+as `@KNOB-OR-DROP-LINE(name)@` (generation 5): one empty drop token on a line
+drops it, a drop token in a comment does nothing, and it is an error in a
+single command, in `[paths]` values and `wrapper-argv` words, and on a line
+tied to the next or the one before it.
+
+**Variables that only copied a knob are gone:** `ALLOCATION` (the
+`allocation` knob), `EMAIL` (the `email` knob), `MAIL` and `MAIL_TYPE` (the
+`mail` and `mail-type` knobs). Read the knob instead. `-a`, `--mail` and
+`--mail-type` are shorthand for `-K allocation=`, `-K mail=` and
+`-K mail-type=`, so the flags reach the knob.
+
+**The mail knobs.** `mail` is the one notification address. With none set,
+it falls back to a stored `email` (the knob of earlier releases), then to
+`git config user.email`, as `email` did; a stored `mail` outranks a stored
+`email`. `mail-type` has no default of its own any more: its values are the
+scheduler's words, passed through as written, so each script names its
+scheduler's default (`@KNOB-OPTIONAL(mail-type, ALL)@` for Slurm,
+`@KNOB-OPTIONAL(mail-type, abe)@` for PBS). Every in-repo script hard-coded
+its type before (`ALL`, or `abe` on PBS); each reads the knob now. So a
+`mail-type` stored for an earlier release takes effect: it must be in the
+scheduler's words (`END,FAIL` for Slurm, `ae` for PBS). A script with no
+address line (fuchs, tianhe1a, crux, qb, smic, golub) has the scheduler mail
+the submitting user whatever `mail` says; `mail-type` `NONE` (`n` on PBS)
+stops that.
+
+**`user` is no knob.** `@USER@` is the login name of whoever runs cactup, in
+scripts as it already was in `[paths]`, even where a `user` knob said
+otherwise. The `email` and `user` knobs are retired: a stored value stays on
+disk, unread except as `mail`'s fallback.
+
+Together these are what most `.py` submit scripts were for:
+
+```sh
+#SBATCH -d afterany:@VAR-OR-DROP-LINE(CHAINED_JOB_ID)@
+#SBATCH --gpus-per-task=@VAR-OR-DROP-LINE(GPUS_PER_TASK)@
+#SBATCH --mail-type=@KNOB-OPTIONAL(mail-type, ALL)@ --mail-user=@KNOB-OR-DROP-LINE(mail)@
+```
+
+The first line goes when there is no job to chain to, the second when the
+job uses no GPU, the third when no address is set (both mail options share
+the line, so they go together).
+
+The in-repo machines use them: 41 `.py` scripts whose only logic was such a
+line, a refusal without an account (now `@KNOB(allocation)@`), or none at
+all, are `.sh` scripts now. With no `mail-type` stored they
+render the same text (frontier's default submit script drops a disabled
+`##SBATCH` line that sbatch never read). The `.py` scripts that remain compute something: a
+`--gres` count, a memory size, a queue name split in two, a refusal for a
+layout the site rejects. thornyflat's keep their `#PBS -M` and `#PBS -m`
+directives on two lines, which one token cannot drop together. db1's and
+qbc's build universes pass `-A @KNOB-OPTIONAL(allocation)@` to `srun`, as
+`-A @ALLOCATION@` did.
+
+Automatically: cactup raises `mdb-generation`. In `meta.toml` and the
+optionlists it spells `@ALLOCATION@` as `@KNOB-OPTIONAL(allocation)@` and
+`@MAIL_TYPE@` as `@KNOB-OPTIONAL(mail-type, all)@`, which render what the
+variables did, and says so. Scripts are never edited: one that still names a
+removed variable is noted (step 2), and fails loudly when it is rendered,
+before anything is queued, with an unknown `@NAME@` or a Python `NameError`.
+The step stops where a machine could change without a word: on `@EMAIL@` or
+`@MAIL@` in `meta.toml` or an optionlist, which no knob spells exactly
+(step 2); on a `.py` script that reads a removed variable by name
+(`globals().get("EMAIL")`), which would come back empty (step 2); and on a
+read of the `email`, `user`, `mail` or `mail-type` knob anywhere (step 3): a
+mail line dropped, or written where it was not.
+
+To bring an overlay machine forward:
+
+1. Set `mdb-generation = 6` under `[cactup]` in `meta.toml`.
+2. Replace the removed variables, in scripts and in `meta.toml` (a universe
+   wrapper, a scheduler command):
+   - `@ALLOCATION@` becomes `@KNOB(allocation)@` where an account is
+     required, `@KNOB-OR-DROP-LINE(allocation)@` for a directive on a line of
+     its own, or `@KNOB-OPTIONAL(allocation)@` mid-line (empty when unset,
+     as `@ALLOCATION@` was).
+   - `@EMAIL@` and `@MAIL@` become `@KNOB-OR-DROP-LINE(mail)@` on a mail
+     directive, else `@KNOB-OPTIONAL(mail)@`. `@MAIL@` had no default:
+     `mail` now falls back to the git identity, so a script that used
+     `@MAIL@` writes a mail line where it wrote none, unless `mail` is set
+     blank.
+   - `@MAIL_TYPE@` becomes `@KNOB-OPTIONAL(mail-type, ALL)@`, with your
+     scheduler's default in place of `ALL`. A hard-coded `--mail-type=ALL`
+     can take the same token, so the user's choice reaches the scheduler.
+   - In a `.py` script: `ALLOCATION` becomes `knob("allocation", "")`,
+     `EMAIL` and `MAIL` become `knob("mail", "")`, and `MAIL_TYPE` becomes
+     `knob("mail-type", "ALL")`, again with your scheduler's default. A read
+     by name (`globals().get("EMAIL")`) becomes the same call.
+3. Replace reads of the changed knobs:
+   - `email` becomes `mail`: `@KNOB-OR-DROP-LINE(email)@` is
+     `@KNOB-OR-DROP-LINE(mail)@`, `knob("email", …)` is `knob("mail", …)`.
+     Note that `mail` now has the git identity as its default, as the
+     `EMAIL` variable had.
+   - `user` becomes `@USER@` (`USER` in a `.py` script).
+   - A read of `mail` gets the git identity where it got nothing before;
+     drop the read, or keep it if that is what you want.
+   - A read of `mail-type` with no default of its own
+     (`@KNOB-OPTIONAL(mail-type)@`, `knob("mail-type", "")`) gets nothing
+     where it got `all`; name your scheduler's default in it. The required
+     `@KNOB(mail-type)@` now fails when the knob is unset.
+
+Optionally:
+
+4. A `.py` script whose only logic is a line written when a variable or a
+   knob is set can become a `.sh` script with the same name. Write each
+   `lines.append` as a line of the script, a variable as `@NAME@`, a knob as
+   `@KNOB(name)@`, and a guarded line with `@VAR-OR-DROP-LINE(NAME)@` or
+   `@KNOB-OR-DROP-LINE(name)@`. The variable form drops where `if NAME:`
+   was false: an empty string, the number 0, false. Put several guarded
+   directives on one line, so the token drops them all. Leave out
+   `lines.append(ENV_SETUP)`: a `.sh` submit script gets the environment
+   setup inserted after its leading block of comments and directives, a
+   runscript right after its `#!` line. Then delete the `.py` file; a script
+   may not exist as both.
