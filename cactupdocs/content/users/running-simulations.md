@@ -112,7 +112,7 @@ This creates `mysim` and submits it in one step. Use `--overwrite` to replace an
 cactup sim submit mysim mysim.par --overwrite
 ```
 
-A submit that fails before its job is queued leaves nothing behind, whether cactup refused the request (a queue that the config can't use, a topology that doesn't fit, a parfile that doesn't substitute) or the scheduler refused the job. A simulation that it was to create is removed again, and one that `--overwrite` was to replace stays as it was, so fix the command and run it again. The same holds for `sim run` up to the moment that the run starts, and for a submit to an existing simulation: a refused job leaves no restart behind.
+A simulation that `sim submit` creates stays even when its submit fails, whether cactup refused the request (a queue that the config can't use, a topology that doesn't fit, a parfile that doesn't substitute) or the scheduler refused the job. Only the restart made for the refused job is taken back. Fix what was wrong and submit it again by name (`cactup sim submit mysim`); the same command with the same parfile works too, as long as the simulation has never started. With `--overwrite`, the old simulation is replaced as soon as the new one is created.
 
 ## Topology and resource control
 
