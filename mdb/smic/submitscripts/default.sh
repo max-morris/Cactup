@@ -1,0 +1,33 @@
+#! /bin/bash
+# smic submitscript (script "default"), ported from simfactory2
+# mdb/submitscripts/smic.sub (PBS/Torque).
+#
+# The old script's chained-job ternary
+# @('@CHAINED_JOB_ID@' != '' ? '-W depend=afterany:@CHAINED_JOB_ID@' : '')@
+# is @CHAINED_JOB_ID-OR-DROP-LINE@ here (design §6.1): with no job to chain to,
+# the dependency line is dropped.
+#
+# Changes vs. simfactory (design §6.3, §8.3.1):
+#   -o/-e use STDOUT_FILE/STDERR_FILE (same @RUNDIR@/@SIMULATION_NAME@.{out,err}
+#     defaults, but they honor cactup's -o/-e flags)
+#   @SIMFACTORY@ run --basedir=… -> @CACTUP@ sim run --installation/--sim-dir/
+#     --machine (the compute-node re-invocation locator)
+# The old `#PBS -m abe` had no -M address line; kept verbatim (PBS mails the
+# submitting user).
+#
+# Account required: LSU/LONI clusters reject a job without an allocation. The
+# allocation knob, which -a sets for one command; with none, cactup refuses
+# before submitting, naming both.
+#PBS -A @KNOB(allocation)@
+#PBS -q @QUEUE@
+#PBS -r n
+#PBS -l walltime=@WALLTIME@
+#PBS -l nodes=@NODES@:ppn=@MAX_CPUS_PER_NODE@
+#PBS -W depend=afterany:@CHAINED_JOB_ID-OR-DROP-LINE@
+#PBS -V
+#PBS -N @SHORT_SIMULATION_NAME@
+#PBS -m abe
+#PBS -o @STDOUT_FILE@
+#PBS -e @STDERR_FILE@
+cd @SOURCEDIR@
+exec @CACTUP@ sim run @SIMULATION_NAME@ --installation=@ALIAS@ --sim-dir=@SIMULATION_DIR@ --machine=@MACHINE@ --restart-id=@RESTART_ID@

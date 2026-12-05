@@ -389,3 +389,55 @@ directive (`#SBATCH -A ` with no allocation set):
 5. An `-A` in the middle of a command line (`srun -A @ALLOCATION@ …`) can't
    use a drop-line token. Bind it to a shell variable first,
    `alloc='@KNOB-OPTIONAL(allocation)@'`, and pass `${alloc:+-A "$alloc"}`.
+
+## Generation 6
+
+Templates gain a variable's drop-line form, `@NAME-OR-DROP-LINE@`, for any
+variable `NAME`. With a value it is replaced exactly as `@NAME@` would be.
+With an empty string, the number 0 or false, the whole line holding it is
+removed, newline included, under the same rules as
+`@KNOB-OR-DROP-LINE(name)@` (generation 5): one empty drop token on a line
+drops it, a drop token in a comment does nothing, and it is an error in a
+single command, in `[paths]` values and `wrapper-argv` words, and on a line
+tied to the next or the one before it. It is what most `.py` submit scripts
+were for:
+
+```sh
+#SBATCH -d afterany:@CHAINED_JOB_ID-OR-DROP-LINE@
+#SBATCH --mail-type=ALL --mail-user=@EMAIL-OR-DROP-LINE@
+#SBATCH --gpus-per-task=@GPUS_PER_TASK-OR-DROP-LINE@
+```
+
+The first line goes when there is no job to chain to, the second when no
+email is set (both mail options share the line, so they go together), the
+third when the job uses no GPU.
+
+The in-repo machines use it: 41 `.py` scripts whose only logic was such a
+line, or none at all, are `.sh` scripts now, and render the same text
+(frontier's default submit script drops a disabled `##SBATCH` line that
+sbatch never read). The `.py` scripts that remain compute something: a
+`--gres` count, a memory size, a queue name split in two, a refusal for a
+layout the site rejects. thornyflat's keep their `#PBS -M` and `#PBS -m`
+directives on two lines, which one token cannot drop together.
+
+Nothing else changed: a generation-5 machine is a valid generation-6 machine
+once its `mdb-generation` says 6. No generation-5 script can hold the new
+token, since generation 5 reads it as a stray `@`.
+
+Automatically: cactup only raises `mdb-generation`. Scripts are not edited;
+step 2 is optional and never made for you. This step never stops.
+
+To bring an overlay machine forward:
+
+1. Set `mdb-generation = 6` under `[cactup]` in `meta.toml`.
+
+Optionally:
+
+2. A `.py` script whose only logic is a line written when a variable is set
+   can become a `.sh` script with the same name. Write each `lines.append`
+   as a line of the script, a variable as `@NAME@`, and a guarded line with
+   the variable as `@NAME-OR-DROP-LINE@`. Put several guarded directives on
+   one line, so the token drops them all. Leave out
+   `lines.append(ENV_SETUP)`: a `.sh` script gets the environment setup
+   inserted after its leading block of comments and directives. Then delete
+   the `.py` file; a script may not exist as both.

@@ -65,7 +65,7 @@ memory                = 191000   # MB per node (`scontrol show node`: RealMemory
 
 [build]
 make      = "make -j@MAKEJOBS@"
-# A build goes to a compute node (buildsubmitscripts/default.py, §7.9), for
+# A build goes to a compute node (buildsubmitscripts/default.sh, §7.9), for
 # every flavor: the auto-choice picks `submit` because this machine can submit
 # builds. There it has a whole node's 48 cores. `cactup build run` still builds on the login
 # node; pass -j there to stay polite on a shared login node.
