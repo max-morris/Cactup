@@ -1720,15 +1720,10 @@ word is retired for both.)
   chosen flavor is recorded in the config metadata (§7.4) and is
   **sticky**: later rebuilds of that config reuse it without the flag, and
   `--flavor` is repeated only to switch flavors, or to move a config back off a
-  `--optionlist` file (§7.8). A recorded flavor that the MDB has renamed is
-  followed through the binary's rename table (`FLAVOR_RENAMES` in
-  `src/mdb/mod.rs`: `qbd`, `athena` and `saturn` renamed `default` to `cuda`
-  in December 2026); the next build records the new name, and a sim reads the
-  renamed flavor's `default-queue`. Renaming a flavor needs an entry there
-  and no generation bump: a binary without the entry refuses to rebuild such
-  a config and lists the flavors for `--flavor`. A recorded flavor the
-  machine has since dropped is a hard error naming it, never a silent
-  fallback.
+  `--optionlist` file (§7.8). A recorded flavor the machine has since renamed
+  or dropped is a hard error naming it, never a silent fallback: the error
+  lists the flavors for `--flavor`, and naming the one that it became builds
+  nothing when its options are the same.
   `cactup build --optionlist PATH` displaces this selection entirely, building
   from a file outside the MDB — an MDB-shaped `.toml`, an `[options]`-only
   `.toml`, or a native Cactus `.cfg`. It is mutually exclusive with `--flavor`,

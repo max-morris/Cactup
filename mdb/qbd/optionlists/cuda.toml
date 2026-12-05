@@ -12,8 +12,6 @@
 
 [cactup]
 # No default: `cpu` is the other flavor, and every build names its flavor.
-# Named "default" until December 2026: configs built under that name
-# follow the rename, and their next build records "cuda".
 
 [cactup.runs-on]
 queues = ["gpu2", "gpu4"]

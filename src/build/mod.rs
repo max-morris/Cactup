@@ -1485,9 +1485,6 @@ pub struct ResolvedOptionlist {
     /// Set when the `--optionlist` file this config records was unreadable and
     /// its snapshot stood in for it.
     pub from_snapshot: bool,
-    /// The flavor that this config recorded, when the machine has renamed it
-    /// since: `source` names the new one.
-    pub renamed_from: Option<String>,
 }
 
 /// Resolve the optionlist for a build (§4.4, §7.8):
@@ -1537,7 +1534,6 @@ pub fn resolve_optionlist(
             source: OptionlistSource::Optionlist(recorded.display().to_string()),
             optionlist,
             from_snapshot: false,
-            renamed_from: None,
         });
     }
 
@@ -1550,18 +1546,15 @@ pub fn resolve_optionlist(
     {
         match &stored.optionlist_source {
             OptionlistSource::Flavor(recorded) => {
-                // A flavor renamed since is followed, and the new name recorded.
-                if let Some(flavor) = machine.recorded_flavor(recorded)? {
-                    let optionlist = Optionlist::load(&machine.optionlist_path(&flavor))?;
-                    let renamed_from = (flavor != *recorded).then(|| recorded.clone());
+                let listed = machine.flavors()?;
+                if listed.contains(recorded) {
+                    let optionlist = Optionlist::load(&machine.optionlist_path(recorded))?;
                     return Ok(ResolvedOptionlist {
-                        source: OptionlistSource::Flavor(flavor),
+                        source: stored.optionlist_source.clone(),
                         optionlist,
                         from_snapshot: false,
-                        renamed_from,
                     });
                 }
-                let listed = machine.flavors()?;
                 // Renamed or dropped from the mdb since this config was built.
                 // Unlike a vanished `--optionlist` file there is nothing to
                 // fall back on — the config's snapshot is the *rendered*
@@ -1588,7 +1581,6 @@ pub fn resolve_optionlist(
                         source: stored.optionlist_source.clone(),
                         optionlist,
                         from_snapshot: false,
-                        renamed_from: None,
                     });
                 }
                 let snapshot = config_file(cactus_root, name, OPTIONLIST_SNAPSHOT);
@@ -1613,7 +1605,6 @@ pub fn resolve_optionlist(
                     source: stored.optionlist_source.clone(),
                     optionlist,
                     from_snapshot: true,
-                    renamed_from: None,
                 });
             }
         }
@@ -1625,7 +1616,6 @@ pub fn resolve_optionlist(
         source: OptionlistSource::Flavor(flavor),
         optionlist,
         from_snapshot: false,
-        renamed_from: None,
     })
 }
 
@@ -1855,9 +1845,6 @@ fn prepare_with_cache(
     // Selection & inputs (§4.4, §7.8).
     let resolved = resolve_optionlist(&cactus_root, name, machine, stored_meta.as_ref(), opts)?;
     let ResolvedOptionlist { source: optionlist_source, optionlist, .. } = &resolved;
-    if let Some(old) = &resolved.renamed_from {
-        println!("Flavor \"{old}\" of machine \"{}\" is now named \"{optionlist_source}\".", machine.name);
-    }
     if resolved.from_snapshot {
         println!(
             "{} optionlist '{optionlist_source}' is unreadable; building from the config's snapshot.",
@@ -4205,39 +4192,6 @@ mod tests {
             build(&inst, &machine, "sim", &to_default).unwrap().meta.optionlist_source,
             OptionlistSource::Flavor("default".to_owned())
         );
-    }
-
-    /// A flavor renamed in the mdb is followed: a bare rebuild of a config
-    /// built under the old name builds nothing (the options are the same),
-    /// and records the new name.
-    #[test]
-    fn a_renamed_flavor_is_followed_and_recorded() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let cactus = root.join("inst/Cactus");
-        let (mdb, _machine, inst, _opts) = fake_tree(
-            root,
-            &format!(
-                "sim-config) cd {c}/configs/sim/config-data && touch cctk_Config.h ;;\n\
-                 sim) mkdir -p {c}/exe && touch {c}/exe/cactus_sim ;;",
-                c = cactus.display()
-            ),
-        );
-        let optionlists = root.join("mdb/fake/optionlists");
-        let text = "[cactup.runs-on]\nqueues = [\"local\"]\ngpu = false\n[options]\nVERSION = \"1\"\nCC = \"nvcc\"\n";
-        fs::write(optionlists.join("renamed.toml"), text).unwrap();
-        let mut opts = BuildOpts::default_for_tests();
-        opts.flavor = Some("renamed".to_owned());
-        assert!(build(&inst, &mdb.load("fake").unwrap(), "sim", &opts).unwrap().rebuilt);
-
-        // The mdb renames the flavor (the table in `mdb` knows of it).
-        fs::rename(optionlists.join("renamed.toml"), optionlists.join("cuda.toml")).unwrap();
-        let machine = mdb.load("fake").unwrap();
-        let again = build(&inst, &machine, "sim", &BuildOpts::default_for_tests()).unwrap();
-        assert!(!again.rebuilt, "the same options build nothing");
-        assert_eq!(again.meta.optionlist_source, OptionlistSource::Flavor("cuda".to_owned()));
-        let stored = ConfigMeta::load(&cactus, "sim").unwrap().unwrap();
-        assert_eq!(stored.optionlist_source, OptionlistSource::Flavor("cuda".to_owned()), "recorded");
     }
 
     /// `BuildOpts` is not `Clone` (it is a clap struct built once per run), so

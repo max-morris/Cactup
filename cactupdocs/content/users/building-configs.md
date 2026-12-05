@@ -844,7 +844,7 @@ installation rather than a job.
 
 **"No flavor named \<name\> (known: …)"**: Check the spelling against the list in the message, or `cactup machine show --flavors`.
 
-**"was built with flavor \<name\>, which machine \<m\> no longer has"**: this config records a flavor since dropped by the machine definition, so a rebuild has nothing to build. (A flavor that was renamed is followed, and the build says so, unless your cactup predates the rename: `cactup update` fixes that.) The message lists what the machine does offer now — pick one with `--flavor`, or build from your own file with `--optionlist`.
+**"was built with flavor \<name\>, which machine \<m\> no longer has"**: this config records a flavor since renamed or dropped by the machine definition, so a rebuild has nothing to build. The message lists what the machine does offer now — pick one with `--flavor`, or build from your own file with `--optionlist`.
 
 **"Optionlist mixes TOML and native-Cactus values"**: an `--optionlist` file has to be written in one of the three accepted formats, not a blend of two. Either quote every string (the TOML forms) or quote none of them (the native `.cfg` form) — the message names the two lines that disagree.
 

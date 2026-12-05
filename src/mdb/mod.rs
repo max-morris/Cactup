@@ -532,24 +532,6 @@ impl Machine {
         Ok(flavors)
     }
 
-    /// The flavor that a config recorded as `recorded` is now: `recorded`
-    /// itself while this machine has it, else the flavor that it was renamed
-    /// to ([`FLAVOR_RENAMES`]). `None` when the machine has neither.
-    pub fn recorded_flavor(&self, recorded: &str) -> Res<Option<String>> {
-        let listed = self.flavors()?;
-        if listed.iter().any(|f| f == recorded) {
-            return Ok(Some(recorded.to_owned()));
-        }
-        // Tests rename a flavor of their own machine, `fake`.
-        let test: &[(&str, &str, &str)] = if cfg!(test) { &[("fake", "renamed", "cuda")] } else { &[] };
-        Ok(FLAVOR_RENAMES
-            .iter()
-            .chain(test)
-            .find(|(machine, old, _)| *machine == self.name && *old == recorded)
-            .map(|(_, _, new)| (*new).to_owned())
-            .filter(|new| listed.contains(new)))
-    }
-
     /// Select the flavor for a build (§4.4): explicit `--flavor`
     /// if given; else the sole flavor; else the sole `default = true` one.
     pub fn select_optionlist(&self, explicit: Option<&str>) -> Res<String> {
@@ -605,20 +587,6 @@ impl Machine {
         }
     }
 }
-
-/// Flavors renamed in the MDB, as `(machine, old name, new name)`. A config
-/// records the name of its flavor, so one built before a rename follows it
-/// ([`Machine::recorded_flavor`]), and its next build records the new name.
-/// No migration step is needed: a binary that predates an entry refuses to
-/// rebuild such a config and names the flavors to pass to `--flavor`
-/// instead. Entries stay forever: a config may sit unbuilt for years.
-const FLAVOR_RENAMES: &[(&str, &str, &str)] = &[
-    // December 2026: a CUDA flavor named "default" read as the default,
-    // which it stopped being beside the `cpu` flavor (§4.4).
-    ("qbd", "default", "cuda"),
-    ("athena", "default", "cuda"),
-    ("saturn", "default", "cuda"),
-];
 
 /// A resolved script file.
 #[derive(Debug, Clone)]
@@ -1158,26 +1126,6 @@ mod tests {
         fs::write(dir.join("optionlists/default.toml"), "[options]\nVERSION = \"1\"\n").unwrap();
         fs::write(dir.join("runscripts/default.sh"), "#!/bin/sh\n").unwrap();
         fs::write(dir.join("submitscripts/default.sh"), "#!/bin/sh\n").unwrap();
-    }
-
-    /// A config built from a flavor renamed since follows the rename; a
-    /// flavor that the machine still has is itself, and one that it lost is
-    /// nothing.
-    #[test]
-    fn a_recorded_flavor_follows_its_rename() {
-        let mdb = dev_mdb();
-        for name in ["qbd", "athena", "saturn"] {
-            let machine = mdb.load(name).unwrap();
-            assert_eq!(machine.flavors().unwrap(), ["cpu", "cuda"], "{name}");
-            assert_eq!(machine.recorded_flavor("default").unwrap().as_deref(), Some("cuda"), "{name}");
-            assert_eq!(machine.recorded_flavor("cpu").unwrap().as_deref(), Some("cpu"), "{name}");
-            assert_eq!(machine.recorded_flavor("gone").unwrap(), None, "{name}");
-        }
-        // Only on the machines that renamed it.
-        let mel5 = mdb.load("mel5").unwrap();
-        assert_eq!(mel5.recorded_flavor("default").unwrap().as_deref(), Some("default"));
-        let rostam = mdb.load("rostam").unwrap();
-        assert_eq!(rostam.recorded_flavor("default").unwrap(), None);
     }
 
     /// A machine's flavors are its `optionlists/*.toml` files, sorted — no
