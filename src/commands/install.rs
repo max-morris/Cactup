@@ -583,9 +583,7 @@ fn sim_install_source(path: &Path) -> Res<InstallSource<'static>> {
     let expanded = PathBuf::from(shell::expand_path(&p2s(path.to_owned())?));
     let text = fs::read_to_string(&expanded).with_context(|| format!("Failed to read '{}'", expanded.display()))?;
     let sim = SimFile::from_toml(&text).map_err(|e| anyhow!("'{}': {e}", expanded.display()))?;
-    let pin_failed = || format!("Failed to pin the thornlist in '{}'", expanded.display());
-    let (pins, unchecked) = crate::thornlist::recorded_pins(&sim.thornlist.text, &sim.repos).with_context(pin_failed)?;
-    let content = crate::thornlist::pin_text(&sim.thornlist.text, &pins).with_context(pin_failed)?;
+    let (content, unchecked) = pinned_thornlist(&sim, &expanded)?;
     let names = |pred: &dyn Fn(&cactup_ecosystem_common::sim::RepoPin) -> bool| -> Vec<&str> {
         sim.repos.iter().filter(|r| pred(r)).map(|r| r.name.as_str()).collect()
     };
@@ -609,6 +607,17 @@ fn sim_install_source(path: &Path) -> Res<InstallSource<'static>> {
     }
     let resolved = fs::canonicalize(&expanded).unwrap_or(expanded);
     Ok(InstallSource::SimFile { path: resolved, sim: Box::new(sim), content })
+}
+
+/// The thornlist of `.sim` `sim`, read from `file`, pinned by `!REPO_COMMIT`
+/// to every commit that it records and by `!CHECKSUM_SHA256` to every
+/// download hash; and the repos whose hash names no single file, left
+/// unchecked.
+pub(crate) fn pinned_thornlist(sim: &cactup_ecosystem_common::sim::SimFile, file: &Path) -> Res<(String, Vec<String>)> {
+    let pin_failed = || format!("Failed to pin the thornlist in '{}'", file.display());
+    let (pins, unchecked) = crate::thornlist::recorded_pins(&sim.thornlist.text, &sim.repos).with_context(pin_failed)?;
+    let content = crate::thornlist::pin_text(&sim.thornlist.text, &pins).with_context(pin_failed)?;
+    Ok((content, unchecked))
 }
 
 #[cfg(test)]
