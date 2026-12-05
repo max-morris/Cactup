@@ -1544,7 +1544,7 @@ mod tests {
         for note in [
             "Found NVIDIA GPUs on cuda-A100, cuda-V100, bare: kind cuda.",
             "Took the unnamed GPUs on bare for NVIDIA's.",
-            "Only flavor cpu runs on mi100: their GPUs are not NVIDIA's.",
+            "Only flavor cpu runs on mi100, whose GPUs are not NVIDIA's.",
             "CUDA architecture: sm_70, sm_80.",
         ] {
             assert!(made.notes.contains(&note.to_owned()), "{note}: {:?}", made.notes);

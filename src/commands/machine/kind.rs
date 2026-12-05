@@ -792,7 +792,7 @@ fn apply_cuda(facts: &mut Facts, target: &Path, table: &mut toml::Table, queues:
         facts.notes.push(format!("Took the unnamed GPUs on {} for NVIDIA's.", unnamed.join(", ")));
     }
     if !queues.other_gpu.is_empty() {
-        facts.notes.push(format!("Only flavor cpu runs on {}: their GPUs are not NVIDIA's.", queues.other_gpu.join(", ")));
+        facts.notes.push(format!("Only flavor cpu runs on {}, whose GPUs are not NVIDIA's.", queues.other_gpu.join(", ")));
     }
 
     // The GPUs on the partitions describe the nodes that run the build; a
