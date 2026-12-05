@@ -614,7 +614,7 @@ command.
 
 **"Config not found"**: Build the config first with `cactup build myconfig`.
 
-**"config \<c\> is only compatible with queue(s) …"** or **"was built with GPU support but this run is non-GPU"**: the config's binary may not run on the chosen queue — its optionlist flavor says where it may run. `cactup config show` prints the config's `runs on:` line, and `cactup machine show --flavors` shows each flavor's queues and GPU flag. Pick a listed queue, rebuild with a different `--flavor`, or use `--force-queue` to override (use carefully).
+**"config \<c\> is only compatible with queue(s) …"** or **"was built with GPU support but this run is non-GPU"**: the config's binary may not run on the chosen queue — its flavor says where it may run. `cactup config show` prints the config's `runs on:` line, and `cactup machine show --flavors` shows each flavor's queues and GPU flag. Pick a listed queue, rebuild with a different `--flavor`, or use `--force-queue` to override (use carefully).
 
 **"Queue not found"**: Check available queues with `cactup machine show` and pick a valid `-q` name.
 

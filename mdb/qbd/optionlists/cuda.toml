@@ -1,4 +1,4 @@
-# qbd optionlist (flavor "default"), ported from simfactory2
+# qbd optionlist (flavor "cuda"), ported from simfactory2
 # mdb/optionlists/qbd.cfg — regenerated upstream by simfactory-configure.py on
 # 2026-07-07 (native CUDA build: nvcc CUCC/LD, AMREX_ENABLE_CUDA = yes, built
 # against the prebuilt externals under /ddnB/project/sbrandt/externals-qbd).
@@ -11,7 +11,7 @@
 # as a TOML string so the render is faithful to the original.
 
 [cactup]
-default           = true      # `cpu` is the other flavor; this one stays the implicit choice
+# No default: `cpu` is the other flavor, and every build names its flavor.
 
 [cactup.runs-on]
 queues = ["gpu2", "gpu4"]

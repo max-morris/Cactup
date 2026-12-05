@@ -32,7 +32,7 @@ These were settled during design review and are treated as fixed below.
 | D9 | Optionlist on-disk format | **TOML + render step.** Optionlists are authored as TOML; cactup renders them to the native Cactus `NAME = value` optionlist before `make`. Render rules, the `VERSION` semantics, and ordering are specified in §7.8. |
 | D10 | Pre-existing simfactory simulation dirs | **Greenfield / ignore.** cactup manages only simulations it created. A directory is recognized as a cactup simulation **iff** it contains `.cactup/simulation.toml`. cactup neither reads nor migrates legacy `SIMFACTORY/` simulations. |
 | D11 | Global-DB locking | **Brief lock around DB access only.** The exclusive lock is held only while reading/mutating/persisting the database — never across a compile or a simulation run. Per-simulation coordination uses the simulation's own on-disk state, not the global lock (see §2.3). |
-| D12 | Optionlist flavor ↔ queue compatibility | **The optionlist flavor declares where its binary may run** (`[cactup.runs-on]`: `queues` and `gpu`). `sim submit`/`sim run` and `test run`/`test submit` enforce it; a `build submit` job's queue is never checked against it, since that job runs `make`, not the binary (see §4.4, §7.4, §7.9). |
+| D12 | Build flavor ↔ queue compatibility | **The flavor declares where its binary may run** (`[cactup.runs-on]`: `queues` and `gpu`). `sim submit`/`sim run` and `test run`/`test submit` enforce it; a `build submit` job's queue is never checked against it, since that job runs `make`, not the binary (see §4.4, §7.4, §7.9). |
 | D13 | Linking & system libraries | **Fully static MUSL binary.** cactup deploys to clusters as a single copyable binary: the release artifact targets `x86_64-unknown-linux-musl` and must stay fully statically linked (`ldd`: "statically linked"). No crate that binds a system shared library (no openssl/native-tls — reqwest uses rustls; no libgit2 — git is pure-Rust gix; no pkg-config'd C deps); C code a dependency compiles in statically at cargo-build time is fine. Our own code never uses the `libc` crate directly — OS facts come from `/proc` or std (e.g. §2.3's pid probing). What neither offers, the build cache's compiler wrapper (§18.4) gets from `rustix`: sending a signal to another process and waiting on it by pid (`kill(2)`, `waitpid(2)`). `rustix` makes Linux system calls itself, without libc, so the binary stays static: the point is not to depend on the system's C library, not to avoid system calls std happens not to wrap. |
 | D14 | Distribution, self-update & MDB generations | **CI builds, publishes and deploys; installed binaries keep themselves current.** Every passing `master` push builds static musl binaries for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (reused unchanged when no build input changed), publishes `mdb/` as the `mdb` git branch, and deploys docs + binaries + `cactup-init.sh` + `latest.json` to GitHub Pages. A binary is a **dist** build iff CI stamped it (`CACTUP_DIST=1`, build id, date); any local cargo build is a **dev** build (repo `mdb/`, no sync, no self-update). Dist builds clone the MDB into `~/.cactup/mdb`, sync the newest commit of their own **MDB generation** (warning loudly when a newer generation exists), and update themselves per the `autoupdate` knob (`auto`/`notify`/`off`). Each build lives at `~/.cactup/bin/cactup-<build>` behind a `bin/cactup` symlink and substitutes that path for `@CACTUP@`, so a job runs the exact build it was submitted with. The published MDB is the one on-disk artifact with a compatibility promise, and the generation is its only mechanism (§17). |
 | D15 | Shared build cache | **A compiler wrapper inside cactup, over an instance-wide store.** Objects one installation or configuration of an instance built are reused by the others whenever, and only when, compiling afresh would produce the same bytes. No existing compiler cache fits (none handles Fortran module files, and none shares a directory between hosts over NFS without POSIX locks), so cactup is its own: it stands in front of Cactus's object compiles, injected by a makefile fragment that leaves the optionlist and `config-data` untouched. The cache may only ever cost a miss: anything it does not fully understand compiles as if it were not there. Objects will be keyed by the cactup machine and by the host that compiles them, so that one filesystem spanning several architectures never mixes them, and nothing will be evicted automatically. On by default (knob `build-cache`, `serve`; decision 34); §18 says what it caches and how. |
@@ -813,7 +813,7 @@ links to its paths (a chain). `installation reify` ends the dependence.
 | `sync`, `--remote`, `login`, `execute` | *dropped* (D1) | |
 | `checkout` | `cactup installation refetch` | Native CRL fetcher (§3.2); the Perl `GetComponents` is no longer downloaded or invoked anywhere. `install` uses the same fetch path. |
 | `get-archived-simulation`, `list-archived-simulations` | *dropped* (D2) | |
-| `setup` / `setup-silent` | `cactup machine create [--silent]` (§4.7); `install` calls the silent form on an unrecognized host | Creates a local machine in the user MDB from `generic` with autodetected hardware. No per-tree `defs.local.ini`. |
+| `setup` / `setup-silent` | `cactup machine create [--silent]` (§4.7); `install` calls the silent form on an unrecognized host | Creates a local machine in the user MDB from `generic` with autodetected hardware, made into the kinds of machine inferred for the host (Slurm, CUDA). No per-tree `defs.local.ini`. |
 | `remove-submitscript` | *dropped* | Submit/run scripts are resolved at submit time from the MDB, not baked into the config (§7.6), so there is nothing to remove. |
 
 ### 3.2 `installation refetch` and the native fetcher
@@ -1711,12 +1711,19 @@ word is retired for both.)
   machine has exactly one flavor, it is used implicitly. If it has more than
   one, the one whose `[cactup]` header says `default = true` is the implicit
   pick, and the user picks any other at `cactup build` time via `--flavor`;
-  with several flavors and none marked default, `--flavor` is required. The
+  with several flavors and none marked default, `--flavor` is required, and
+  the refusal lists each flavor with its description. A flavor is marked
+  default only when it suits nearly every build (a GPU build where every
+  queue has GPUs); a machine of CPU and GPU partitions marks none (`qbd`,
+  `rostam`, `athena`, `saturn`), so no build lands on the wrong hardware
+  unnoticed. The
   chosen flavor is recorded in the config metadata (§7.4) and is
   **sticky**: later rebuilds of that config reuse it without the flag, and
   `--flavor` is repeated only to switch flavors, or to move a config back off a
-  `--optionlist` file (§7.8). A recorded flavor the machine has since dropped is
-  a hard error naming it, never a silent fallback.
+  `--optionlist` file (§7.8). A recorded flavor the machine has since renamed
+  or dropped is a hard error naming it, never a silent fallback: the error
+  lists the flavors for `--flavor`, and naming the one that it became builds
+  nothing when its options are the same.
   `cactup build --optionlist PATH` displaces this selection entirely, building
   from a file outside the MDB — an MDB-shaped `.toml`, an `[options]`-only
   `.toml`, or a native Cactus `.cfg`. It is mutually exclusive with `--flavor`,
@@ -1903,15 +1910,83 @@ Replaces simfactory's `sim setup`/`setup-silent` machine-creation path
 MDB** (§4.1) so it survives MDB updates and is auto-detected next time.
 
 ```
-cactup machine create [<name>] [--from-existing [<base>]] [--silent] [--no-discover]
+cactup machine create [<name>] [--from-existing [<base>] | --kind <kind>[,<kind>…]] [--silent] [--no-discover]
 cactup machine delete <name>
 ```
 
-- Copies a base machine into `~/.cactup/machines/<name>/`. The base is `generic`
-  by default; `--from-existing <base>` clones the named machine as a starting
-  point, and `--from-existing` with **no argument** clones the currently-detected
-  machine (§4.3). This is the coarse-override path (D2): the whole machine
-  directory is copied.
+- Copies a base machine into `~/.cactup/machines/<name>/`. Without
+  `--from-existing`, the base is `generic`, made into the kinds of machine
+  given or inferred (below); `--from-existing <base>` clones the named machine
+  as it is, and `--from-existing` with **no argument** clones the
+  currently-detected machine (§4.3). This is the coarse-override path (D2):
+  the whole machine directory is copied.
+- **Kinds (`--kind`).** Without a base, the copy of `generic` is made into
+  kinds of machine. Each kind fills a slot: how jobs run (`generic`, no batch
+  system, or `slurm`) and what the build targets (`cpu` or `cuda`). `--kind`
+  names kinds; kinds of different slots combine (`--kind slurm,cuda`,
+  `--kind "slurm cuda"`, or the flag repeated); two of one slot are refused,
+  and `--kind` never combines with `--from-existing`. A bare `--kind` lists
+  the kinds. **A slot that `--kind` leaves open is inferred**: `slurm` when
+  `sinfo` answers (an installed `sinfo` that fails is a note, and `generic`);
+  `cuda` when a partition has NVIDIA GPUs, or, on a machine without Slurm,
+  when `nvidia-smi` lists a GPU on this host. A GPU on a Slurm login node
+  never implies `cuda`: the partitions describe the nodes. An inferred
+  `slurm` or `cuda` is said in a note. `generic` with `cpu` (nothing found)
+  leaves the copy of `generic` as it is, which is what a bare `create` made
+  before kinds. The same inference serves the machine created for an
+  unrecognized host at install (§4.7 install integration). The templates
+  are embedded in the binary (`src/commands/machine/kind/`), not published
+  in the MDB, so they always match the generation that the overlay is
+  stamped with.
+  - `slurm` replaces `[scheduler]` with Slurm's (sbatch/squeue/scancel, as on
+    `mike`), and asks `sinfo` for the partitions: one queue each, marked
+    `gpu` where its GRES names GPUs, with its time limit as `max-walltime`.
+    `[hardware]` describes the default partition's nodes; another partition
+    overrides `max-cpus-per-node`/`memory`/`max-gpus-per-node` where it
+    differs, and a GPU partition gets `default-cpus-per-task` = cores / GPUs
+    (one rank per GPU fills a node, as on `qbd`). A partition whose nodes
+    differ is described by its smallest one. The scripts — `.py` submit and
+    build-submit scripts (`--partition` and `--account` only when set,
+    `--gpus-per-task` only on a GPU run), `srun` run scripts — serve every
+    queue. A bare `build` still compiles on this host; `[build]` sizes a
+    `build submit` job as one whole node of the default CPU partition, and
+    `create` ends with one line saying how to make the queue the default
+    (`[build] default-action = "submit"`). With
+    no `sinfo` answer the machine gets one queue whose scheduler `name` is
+    empty, so jobs go to Slurm's default partition.
+  - **GPU vendors.** A GPU partition's vendor comes from the words of its
+    GRES types and node features (`sinfo %f`): NVIDIA where one is
+    `nvidia`, `tesla`, `cuda` or a known NVIDIA GPU (`a100`, `h100_80gb`,
+    `nvidia_a100-sxm4-80gb`), checked first, since `amd` or `intel` in the
+    features usually names the CPUs; another vendor's where one is an AMD or
+    Intel GPU (`mi250x`, `gfx90a`, `radeon`, `pvc`, `max1550`); unknown
+    otherwise. Unknown GPUs are taken for NVIDIA's (most Slurm GPUs are),
+    and a note says so.
+  - `cpu` keeps `generic`'s optionlist as the one flavor (`default`), its
+    `runs-on` opened to every queue (`queues` absent, `gpu = false`).
+  - `cuda` writes two flavors. `cpu` is `generic`'s optionlist: it builds
+    without nvcc and runs on every queue, GPU partitions included. Neither
+    is marked default, so every build names its flavor; only where every
+    queue runs `cuda` (a workstation, or NVIDIA partitions only, the
+    partitions known from `sinfo`) is `cuda` marked `default = true`. `cuda` is the CUDA optionlist (nvcc as CUCC and LD,
+    relocatable device code, `DISABLE_INT16`/`DISABLE_REAL16`,
+    `AMREX_ENABLE_CUDA`, `-DSIMD_DISABLE`, as on `athena`/`qbd`), with
+    `runs-on` listing the partitions of NVIDIA (or unknown) GPUs and `gpu =
+    true`; a partition of another vendor's GPUs gets only `cpu`. Alone (no
+    Slurm), `cuda` marks the `local` queue `gpu` and lists it. The
+    architecture comes from the GPU names of its partitions, else from
+    `nvidia-smi --query-gpu=compute_cap`, else `sm_80`; several become
+    `-gencode` pairs.
+  - **Default queues.** A flavor gets a `runs-on.default-queue` only when
+    the machine's default queue is not among its preferred ones: the CPU
+    build (`cpu`, or kind `cpu`'s lone `default`) the first partition
+    without GPUs, `cuda` the first of its own. So without `-q` a CPU build lands on a CPU partition
+    even where Slurm's default partition has GPUs.
+  - The probes (`sinfo`, `nvidia-smi`) run before the first file is written
+    and are bounded (20 s each); `sinfo` is skipped for `--kind generic` and
+    `nvidia-smi` for `--kind cpu`. A missing or failing tool is a printed
+    note and a fallback, never an error. Ctrl-C stops `create` with nothing
+    written.
 - **Override provenance & staleness warning (D2).** When a machine is created
   with `--from-existing`, cactup records the source machine name and a
   content hash of the source machine dir at clone time in the new machine's
@@ -2798,7 +2873,7 @@ cactup config delta [<name>]       # divergence from the last build (§3.3)
   subcommand. `--thornlist` defaults to the thornlist the config was last
   built from (§7.5), falling back to
   `<Cactus root>/thornlists/installation-default.th` for a fresh config.
-  `--flavor` selects the optionlist flavor (required iff the machine has >1
+  `--flavor` selects the flavor (required iff the machine has >1
   flavor and none is marked default — §4.4).
   `--universe <U>` runs the build inside a declared universe (e.g. an Apptainer
   image), `--no-universe` forces the host context; both override the
@@ -2863,10 +2938,10 @@ locate the right attempt automatically; there is nothing to `tail` by hand.
 - **Submit/Run scripts are no longer baked into the config** at build time.
   simfactory copied a `SubmitScript`/`RunScript` into `configs/<name>/`; cactup
   routes the correct *script* at submit/run time based on the chosen queue
-  (§4.4). The config only owns the **optionlist flavor** (which genuinely
+  (§4.4). The config only owns the **flavor** (which genuinely
   affects the binary). This removes `remove-submitscript` and the
   `--no-submitscript` dance.
-- The optionlist flavor is chosen via `--flavor` and recorded in metadata.
+- The flavor is chosen via `--flavor` and recorded in metadata.
 
 ### 7.4 Config metadata (per-installation on-disk TOML — D6)
 
@@ -3050,7 +3125,7 @@ thorn (an uncommented thorn line — a line the list already carries as
 `#DISABLED` is not a conflict) that a `disabled-thorns` array then switches
 back off, `build prepare` prints a loud yellow warning naming each such thorn,
 the `disabled-thorns` entry that matched it, and which layer that entry came
-from: the machine (§7.5) or the selected optionlist flavor (§7.8). Without it
+from: the machine (§7.5) or the selected flavor (§7.8). Without it
 the drop is completely silent — the user asked for the thorn, the processed
 list quietly omits it, and the absence only surfaces much later as a missing
 thorn at runtime. The warning is informational; it never fails the build.
@@ -3280,7 +3355,7 @@ which ones are. The resolution order is:
    - a **flavor**, when the machine still has it. When the machine has since
      renamed or dropped it, this is a **hard error** naming the missing flavor
      and listing what the machine now offers ("config \"c\" was built with
-     optionlist flavor \"X\", which machine \"m\" no longer has (it now offers:
+     flavor \"X\", which machine \"m\" no longer has (it now offers:
      …) — pass --flavor to pick one of those, or --optionlist to build from a
      file") — there is nothing to fall back on, because a snapshot records the
      text one build used, not a standing definition of a flavor.
@@ -3539,7 +3614,7 @@ queues it.
 work splits into two phases with different privileges (D11):
 
 - **`prepare`** — everything that needs the MDB, the installation's git repos,
-  or the knobs: resolving the optionlist flavor and universe, resolving the
+  or the knobs: resolving the flavor and universe, resolving the
   thornlist and its machine/flavor thorn toggles, making the rebuild decision
   (§7.8), and staging the rendered optionlist, processed thornlist, and
   assembled `make` step list. This runs **only on the login node**, whether the
@@ -6419,7 +6494,7 @@ layout (§7.2), the make flow, the optionlist render (§7.8), and the metadata
 
 If you want the testsuite to run against a DEBUG binary (assertions / bounds
 checking, to surface errors the tests exist to catch), build the config with a
-DEBUG optionlist flavor: `cactup build <name> --flavor <debug>` (§4.4).
+DEBUG flavor: `cactup build <name> --flavor <debug>` (§4.4).
 mel5, for example, ships `default` (OPTIMISE, the implicit pick) and `debug`
 (DEBUG + OPTIMISE); the latter is just a normal flavor reached with
 `--flavor debug`.
