@@ -50,6 +50,9 @@ struct Fake {
     providers: String,
     lookup: bool,
     providers_endpoint: bool,
+    /// `/providers` knows `include` (a Cactarium from before header
+    /// providers answers 400 to one).
+    include_providers: bool,
     /// Reads at a commit no version froze so far: the real server reads the
     /// package now (a fetch of its repository), at most 12 in a window that
     /// opens at the first counted read, then answers 429 (refused reads do
@@ -156,6 +159,7 @@ impl Fake {
             providers: r#"{"providers":[]}"#.to_owned(),
             lookup: true,
             providers_endpoint: true,
+            include_providers: true,
             unfrozen_reads: 0,
             in_window: 0,
             window_start: None,
@@ -284,6 +288,11 @@ impl Fake {
             return ok(format!(r#"{{"pins":[{}]}}"#, pins.join(",")));
         }
         if path.starts_with("/providers?") {
+            if self.providers_endpoint && !self.include_providers && path.contains("include=") {
+                let message = "give exactly one of implements, capability, function or thorn";
+                let body = serde_json::json!({"error": {"code": "bad-request", "message": message}}).to_string();
+                return ("400 Bad Request", "api-generation: 1\r\n".to_owned(), body.into_bytes());
+            }
             return if self.providers_endpoint { ok(self.providers.clone()) } else { no_route() };
         }
         if path == "/packages/read" {
@@ -2664,6 +2673,44 @@ fn a_restore_with_no_branch_is_refused_before_the_prompt() {
     assert!(matches!(skipped.reason, crate::fetch::git::DirtyReason::DetachedHead(_)), "{:?}", skipped.reason);
 }
 
+/// A clone being restored whose branch only its remote can tell, when the remote cannot be
+/// asked, is refused before the prompt: the fetch would only fail after the confirmation (the
+/// recorded label of a pinned fetch is no branch to follow), and the package would stay added
+/// anyway. Nothing changes, and the refusal says to run the command again.
+#[test]
+fn a_restore_whose_remote_cannot_be_asked_is_refused_before_the_prompt() {
+    // 2.0.0 frozen from a tag: the replacement's fetch is pinned, with the tag as its label.
+    let (s, fake) = replaced_base(false, true, Some("v2.0.0"));
+    {
+        let mut f = fake.lock().unwrap();
+        let needs = depends("et/carpet", ">=1.0.0", &["Carpet"]);
+        let ef = &mut f.packages.iter_mut().find(|(p, _)| p == "et/f").unwrap().1[0];
+        *ef = ef.replace(&format!("[{needs}]"), "[]");
+        for (_, _, x) in f.snapshots.iter_mut().filter(|(p, _, _)| p == "et/x") {
+            *x = x.replace(&format!("[{needs}]"), "[]");
+        }
+    }
+    s.add(&["et/carpet@=2.0.0"], AddFlags { upgrade: true, yes: true, ..AddFlags::default() }).unwrap();
+    let clone = s.inst.root.join("Cactus/repos/carpet");
+    let before = crate::fetch::git::head_of(&clone).unwrap();
+    // The clone knows no remote branch; its record keeps the label of its pinned fetch.
+    let git_dir = gix::open(&clone).unwrap().git_dir().to_owned();
+    let _ = std::fs::remove_dir_all(git_dir.join("refs/remotes"));
+    let _ = std::fs::remove_file(git_dir.join("packed-refs"));
+    assert_eq!(crate::fetch::git::default_branch(&clone), None);
+    let state = std::fs::read_to_string(s.inst.root.join(".cactup/fetch-state.toml")).unwrap();
+    assert!(state.contains("branch = \"v2.0.0\""), "{state}");
+    std::fs::remove_dir_all(s.inst.root.parent().unwrap().join("up/carpet")).unwrap();
+    for dry_run in [true, false] {
+        let err = format!("{:#}", s.remove(&["et/carpet"], RemoveFlags { dry_run, ..remove_yes() }).unwrap_err());
+        assert!(err.starts_with("Repo carpet cannot go back to a branch.\nIts remote "), "{err}");
+        assert!(err.contains("et/carpet is still added.\nRun the command again once the remote answers."), "{err}");
+        assert!(!err.contains("Refetch"), "{err}");
+    }
+    assert_eq!(crate::fetch::git::head_of(&clone).unwrap(), before, "the clone is as it was");
+    assert!(s.meta().added.iter().any(|a| a.package == "et/carpet"));
+}
+
 /// Only what a removal can bring back is asked for: the bases of the
 /// targets and of what may be swept with them, never of a package the
 /// user named that stays. And an interrupt is never a reading, even with
@@ -3813,6 +3860,45 @@ fn check_says_when_cactarium_cannot_list_providers() {
         lines(&s),
         ["Plain (max/plain@1.0.0) inherits or befriends grid; no installed thorn provides it. Cactarium cannot list providers."]
     );
+}
+
+/// A header that an enabled thorn includes, served with the needs found by Cactarium in its sources
+/// (the tree is read for its CCL alone), provided by a thorn of the package that is not enabled:
+/// the line names that thorn. Once the CCL no longer uses the header, it is no need. A Cactarium
+/// from before header providers (a 400 to the query) cannot list them, and the line says so.
+#[test]
+fn check_names_the_provider_of_a_header() {
+    let (s, fake) = overridable_with_fake(false);
+    s.add(&["max/plain"], yes()).unwrap();
+    let ccl = s.inst.root.join("Cactus/repos/plain/Plain/interface.ccl");
+    std::fs::write(&ccl, "IMPLEMENTS: plain\nUSES INCLUDE: Plain_Guts.h\n").unwrap();
+    {
+        let mut f = fake.lock().unwrap();
+        let plain = ThornFacts {
+            implements: Some("plain".into()),
+            uses_includes: vec!["Plain_Guts.h".into()],
+            needs_includes: vec!["Plain_Guts.h".into()],
+            ..ThornFacts::default()
+        };
+        let guts = ThornFacts { implements: Some("guts".into()), provides_includes: vec!["Plain_Guts.h".into()], ..ThornFacts::default() };
+        let (_, versions) = f.packages.iter_mut().find(|(p, _)| p == "max/plain").unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&versions[0]).unwrap();
+        v["thorns"] = serde_json::from_str(&format!("[{},{}]", thorn("Plain", "Plain", &plain), thorn("Plain", "Guts", &guts))).unwrap();
+        versions[0] = v.to_string();
+        f.providers = r#"{"providers":[{"package":"max/plain","version":"1.0.0","arrangement":"Plain","thorn":"Guts"}]}"#.into();
+    }
+    let lines = |s: &Setup| crate::commands::claims::problems(&s.ctx, &s.inst, &s.meta()).unwrap().lines;
+    assert_eq!(
+        lines(&s),
+        ["Plain (max/plain@1.0.0) includes the header Plain_Guts.h; no installed thorn provides it. Run `cactup add max/plain/Guts`."]
+    );
+    fake.lock().unwrap().include_providers = false;
+    assert_eq!(
+        lines(&s),
+        ["Plain (max/plain@1.0.0) includes the header Plain_Guts.h; no installed thorn provides it. Cactarium cannot list providers."]
+    );
+    std::fs::write(&ccl, "IMPLEMENTS: plain\n").unwrap();
+    assert!(lines(&s).is_empty());
 }
 
 /// `claims list` marks an override that does not read or names a repo the base lacks, and the

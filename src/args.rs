@@ -1610,7 +1610,11 @@ pub(crate) enum SimCommand {
         /// The simulation name.
         sim: String,
         // §6.2
-        /// The parfile (.par, or computed .py).
+        /// The parfile (.par, or computed .py), or a .sim file
+        ///
+        /// A .sim must match the config: the thorns that it builds, from
+        /// the same repositories, built at the commits that it pins. Its
+        /// inputs are set on the simulation.
         parfile: PathBuf,
         /// Config to attach (default: active config).
         #[clap(long, value_name = "CONFIG")]
@@ -1711,12 +1715,17 @@ pub(crate) enum SimCommand {
 
 // §3, §8.3, §8.8
 /// Shared surface of `sim submit` and `sim run`.
-#[derive(clap::Args, Debug)]
+#[derive(clap::Args, Debug, Clone)]
 pub(crate) struct SimStartArgs {
-    /// The simulation name.
-    pub sim: String,
+    /// The simulation name (default: the only simulation of the active config).
+    pub sim: Option<String>,
     // §8.3
-    /// Parfile (creates the simulation if it does not exist).
+    /// Parfile or .sim file (creates the simulation if it does not exist)
+    ///
+    /// A .sim must match the config: the thorns that it builds, from the
+    /// same repositories, built at the commits that it pins. Its inputs
+    /// are set on the simulation, and its suggested tasks, CPUs and GPUs
+    /// per task, and walltime fill in the options not given.
     pub parfile: Option<PathBuf>,
     /// Config for the implicit create (default: active config).
     #[clap(long, value_name = "CONFIG")]

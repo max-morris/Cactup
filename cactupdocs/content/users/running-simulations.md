@@ -98,6 +98,12 @@ This implicitly creates the simulation and submits it in one command. If the sim
 cactup sim submit mysim
 ```
 
+When the active config has exactly one simulation, the name can be left out:
+
+```sh
+cactup sim submit
+```
+
 ### Waiting for the jobs: `--block`
 
 `sim submit` returns as soon as the jobs are queued. With `--block` it waits
@@ -127,6 +133,8 @@ This creates `mysim` and submits it in one step. Use `--overwrite` to replace an
 ```sh
 cactup sim submit mysim mysim.par --overwrite
 ```
+
+A simulation that `sim submit` creates stays even when its submit fails, whether cactup refused the request (a queue that the config can't use, a topology that doesn't fit, a parfile that doesn't substitute) or the scheduler refused the job. Only the restart made for the refused job is taken back. Fix what was wrong and submit it again by name (`cactup sim submit mysim`); the same command with the same parfile works too, as long as the simulation has never started. With `--overwrite`, the old simulation is replaced as soon as the new one is created.
 
 ## Topology and resource control
 
