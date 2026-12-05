@@ -1114,5 +1114,12 @@ junk line
         assert!(two.contains("AMREX_CMAKE_CUDA_ARCHITECTURES = \"70;80\""));
         assert!(!two.contains("__CUDA"), "every placeholder is filled");
         crate::mdb::optionlist::Optionlist::parse(&two).expect("the CUDA optionlist loads");
+        // `cactup build` sets the switches; the file only gives their flags.
+        let options = crate::mdb::optionlist::Optionlist::parse(&two).unwrap().render();
+        for line in ["DEBUG = ", "OPTIMISE = ", "PROFILE = "] {
+            assert!(!options.lines().any(|l| l.starts_with(line)), "{line}:\n{options}");
+        }
+        assert!(!options.contains("-march=native"), "builds run on other nodes than the binary");
+        assert!(options.contains("CXX_PROFILE_FLAGS = -pg"), "{options}");
     }
 }

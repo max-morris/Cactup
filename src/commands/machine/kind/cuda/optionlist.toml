@@ -38,20 +38,32 @@ LIBS = "stdc++fs gfortran cudart_static curand_static culibos dl rt pthread"
 C_LINE_DIRECTIVES = "yes"
 F_LINE_DIRECTIVES = "yes"
 
-DEBUG           = "no"
+# The debug, optimize and profile switches themselves are set by `cactup build`
+# (--debug, --profile; optimized by default), which overrides any value given
+# here. These blocks only supply the flags that each switch adds.
 CPP_DEBUG_FLAGS = "-DCARPET_DEBUG"
 FPP_DEBUG_FLAGS = "-DCARPET_DEBUG"
-C_DEBUG_FLAGS   = "-g3"
-CXX_DEBUG_FLAGS = "-g3"
-F90_DEBUG_FLAGS = "-g3"
+C_DEBUG_FLAGS   = "-O0"
+CXX_DEBUG_FLAGS = "-O0"
+F90_DEBUG_FLAGS = "-O0 -fcheck=bounds,do,mem,pointer,recursion"
 
-OPTIMISE           = "yes"
-C_OPTIMISE_FLAGS   = "-O2"
-CXX_OPTIMISE_FLAGS = "-O2"
-F90_OPTIMISE_FLAGS = "-O2"
+# No -march=native: builds run on a CPU node, the binary on the GPU nodes,
+# whose CPUs may differ.
+CPP_OPTIMISE_FLAGS = "" # -DCARPET_OPTIMISE -DNDEBUG
+FPP_OPTIMISE_FLAGS = "" # -DCARPET_OPTIMISE -DNDEBUG
+C_OPTIMISE_FLAGS   = "-O2 -fvect-cost-model=dynamic"
+CXX_OPTIMISE_FLAGS = "-O2 -fvect-cost-model=dynamic"
+F90_OPTIMISE_FLAGS = "-O2 -fvect-cost-model=dynamic"
+
+CPP_PROFILE_FLAGS = ""
+FPP_PROFILE_FLAGS = ""
+C_PROFILE_FLAGS   = "-pg"
+CXX_PROFILE_FLAGS = "-pg"
+F90_PROFILE_FLAGS = "-pg"
 
 WARN           = "yes"
 CPP_WARN_FLAGS = "-Wall"
+FPP_WARN_FLAGS = "-Wall"
 C_WARN_FLAGS   = "-Wall"
 CXX_WARN_FLAGS = "-Wall"
 F90_WARN_FLAGS = "-Wall"
@@ -82,8 +94,9 @@ VECTORISE = "yes"
 CUCC      = "nvcc"
 CUCCFLAGS = "--compiler-bindir g++ -x cu -g -std=c++17 --expt-relaxed-constexpr --extended-lambda --forward-unknown-to-host-compiler --relocatable-device-code=true --objdir-as-tempdir __CUDA_ARCH_FLAGS__ --diag-suppress=20012 -DSIMD_DISABLE"
 LD        = "nvcc --compiler-bindir g++ -g -fno-lto --forward-unknown-to-host-compiler --relocatable-device-code=true --objdir-as-tempdir __CUDA_ARCH_FLAGS__"
-CUCC_DEBUG_FLAGS    = "-g3"
+CUCC_DEBUG_FLAGS    = "-O0"
 CUCC_OPTIMISE_FLAGS = "-O3"
+CUCC_PROFILE_FLAGS  = "-pg"
 CUCC_WARN_FLAGS     = "-Xcompiler -Wall"
 CUCC_OPENMP_FLAGS   = "-Xcompiler -fopenmp"
 
