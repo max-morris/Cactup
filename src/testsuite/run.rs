@@ -117,7 +117,6 @@ fn assemble_test_vars(
     v.set("MACHINE", machine.name.as_str());
     v.set("HOSTNAME", identity.hostname.as_str());
     v.set("USER", identity.user.as_str());
-    v.set("EMAIL", identity.email.as_str());
     v.set("EXECHOST", "");
     v.set("JOB_ID", "");
 
@@ -310,7 +309,7 @@ fn start_impl(
     // re-runs reuse the dir and allocate new result sets (§11.5).
     let name = cfg_name.clone();
     let run_dir = test_home.join(&cfg_name).join(&name);
-    let identity = Identity::resolve(db, hostname_override);
+    let identity = Identity::resolve(hostname_override);
     let scratch_home = machine.meta.path_for(db, "scratch-home")?.unwrap_or_default();
     let overwrite = args.overwrite || args.force;
 
@@ -933,7 +932,7 @@ mod tests {
         let refusing = |on: bool| {
             if on {
                 fs::rename(scripts.join("test.sh"), scripts.join("test.sh.off")).unwrap();
-                fs::write(scripts.join("test.py"), "print(ALLOCATION or knob(\"allocation\"))\n").unwrap();
+                fs::write(scripts.join("test.py"), "print(knob(\"allocation\"))\n").unwrap();
             } else {
                 fs::remove_file(scripts.join("test.py")).unwrap();
                 fs::rename(scripts.join("test.sh.off"), scripts.join("test.sh")).unwrap();

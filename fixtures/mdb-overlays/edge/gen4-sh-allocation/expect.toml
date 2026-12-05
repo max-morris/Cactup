@@ -1,5 +1,6 @@
 # Generation 4, a .sh submit script with `#SBATCH -A @ALLOCATION@`: only the
-# number changes, the script is untouched.
+# number changes, the script is untouched. Generation 6 removed the variable,
+# which the 5->6 step notes.
 result-generation = "current"
 outcome = "migrated"
-findings = ["generation-number-only", "scripts-untouched"]
+findings = ["generation-number-only", "scripts-untouched", "removed-variable:submitscripts/default.sh (ALLOCATION)"]

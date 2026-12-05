@@ -75,6 +75,11 @@ pub static STEPS: &[Step] = &[
     // 4 → 5: scripts untouched: `@ALLOCATION@`/`ALLOCATION` still work, and
     // their new meaning comes from the binary, whatever the overlay says.
     Step { run: raise, optional: true },
+    // 5 → 6: the variables that only copied a knob are gone, and the mail
+    // knobs changed; `@VAR-OR-DROP-LINE(NAME)@` is new (a stray `@` in
+    // generation 5, so no overlay holds one). Rewriting a `.py` script as
+    // `.sh` is the optional step.
+    Step { run: generation_5_to_6, optional: true },
 ];
 
 /// Why the transaction did not finish: a step (or a file the steps need)
@@ -150,6 +155,169 @@ fn generation_2_to_3(overlay: &mut Overlay) -> Result<Vec<String>, Stop> {
         ));
     }
     Ok(notes)
+}
+
+/// The variables generation 6 removed: each only copied a knob.
+const REMOVED_VARIABLES: [&str; 4] = ["ALLOCATION", "EMAIL", "MAIL", "MAIL_TYPE"];
+
+/// Removed variables with an exact knob spelling: generation 5 bound
+/// `ALLOCATION` to the effective allocation knob, empty when unset, and
+/// `MAIL_TYPE` to the effective `mail-type` knob, `all` when unset (`-M`
+/// now reaches that knob through the overlay). `EMAIL` and `MAIL` have none:
+/// `mail` now outranks a stored `email` and falls back to git, which neither
+/// did.
+const KNOB_SPELLINGS: [(&str, &str); 2] =
+    [("@ALLOCATION@", "@KNOB-OPTIONAL(allocation)@"), ("@MAIL_TYPE@", "@KNOB-OPTIONAL(mail-type, all)@")];
+
+/// The knobs whose value generation 6 changed: `email` and `user` are
+/// retired, `mail` gained the git identity as its default, and `mail-type`
+/// lost `all` as its own.
+const CHANGED_KNOBS: [&str; 4] = ["email", "user", "mail", "mail-type"];
+
+/// 5 → 6. Scripts are never edited.
+/// - A read of a changed knob could quietly expand to something else (a
+///   mail line dropped, or written where it was not): the step stops.
+/// - A removed variable in a script fails loudly at submit, where every
+///   script is rendered (an unknown `@NAME@`, a NameError): it is noted.
+///   One that a `.py` script reads softly (`globals().get("EMAIL", "")`)
+///   would quietly come back empty: the step stops.
+/// - `meta.toml` and the optionlists are rendered later, a universe wrapper
+///   on the compute node of a queued build, so a removed variable there is
+///   rewritten to its exact knob spelling (`KNOB_SPELLINGS`), or the step
+///   stops where it has none.
+// Reads the files as generation 5 wrote them, leniently: string values of
+// the TOML files, and the scripts' text with whole-line comments skipped by
+// the engine's own rule (`#` then a letter, digit, `$` or `@` is a
+// directive, which is substituted). Text that only looks like a read costs
+// a hand edit; a read missed costs a quiet change.
+fn generation_5_to_6(overlay: &mut Overlay) -> Result<Vec<String>, Stop> {
+    let knob_names = CHANGED_KNOBS.join("|");
+    let removed_names = REMOVED_VARIABLES.join("|");
+    let token_read = regex::Regex::new(&format!(r"@KNOB(?:-OPTIONAL|-OR-DROP-LINE)?\(\s*({knob_names})\s*[,)]"))
+        .expect("valid pattern");
+    let py_read = regex::Regex::new(&format!(r#"\bknobs?\s*(?:\(|\.get\(|\[)\s*["']({knob_names})["']"#))
+        .expect("valid pattern");
+    let variable = regex::Regex::new(&format!("@({removed_names})@")).expect("valid pattern");
+    let py_variable = regex::Regex::new(&format!(r"\b({removed_names})\b")).expect("valid pattern");
+    let py_soft = regex::Regex::new(&format!(r#"["']({removed_names})["']"#)).expect("valid pattern");
+    let changed_knob = |rel: &str, knob: &str| {
+        Stop::Found(format!("{rel} reads the {knob} knob, whose value generation 6 changed"))
+    };
+
+    // Every TOML string value: a changed knob stops the step, a removed
+    // variable without a knob spelling too; the others are rewritten below.
+    for file in std::iter::once(&overlay.meta).chain(&overlay.optionlists) {
+        let table: toml::Table = file.doc.to_string().parse().unwrap_or_default();
+        let mut strings = Vec::new();
+        collect_strings(&toml::Value::Table(table), &mut strings);
+        let text = strings.join("\n");
+        if let Some(found) = token_read.captures(&text) {
+            return Err(changed_knob(&file.rel, &found[1]));
+        }
+        if let Some(found) = variable
+            .captures_iter(&text)
+            .find(|c| !KNOB_SPELLINGS.iter().any(|(token, _)| *token == &c[0]))
+        {
+            return Err(Stop::Found(format!(
+                "{} uses @{}@, which generation 6 removed and no knob spells exactly",
+                file.rel, &found[1]
+            )));
+        }
+    }
+
+    let mut removed = Vec::new();
+    for (rel, text) in &overlay.scripts {
+        let python = rel.ends_with(".py");
+        let code = text
+            .lines()
+            .filter(|line| {
+                let line = line.trim_start();
+                let comment = line.starts_with('#')
+                    && (python
+                        || line[1..].bytes().next().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == b'$' || c == b'@')));
+                !comment
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (reads, vars) = if python { (&py_read, &py_variable) } else { (&token_read, &variable) };
+        if let Some(found) = reads.captures(&code) {
+            return Err(changed_knob(rel, &found[1]));
+        }
+        if python && let Some(found) = py_soft.captures(&code) {
+            return Err(Stop::Found(format!(
+                "{rel} reads {} by name, which generation 6 removed, so it would come back empty",
+                &found[1]
+            )));
+        }
+        let mut names: Vec<&str> = vars.captures_iter(&code).map(|c| c.get(1).unwrap().as_str()).collect();
+        names.sort();
+        names.dedup();
+        if !names.is_empty() {
+            removed.push(format!("{rel} ({})", names.join(", ")));
+        }
+    }
+
+    let mut notes = Vec::new();
+    for file in std::iter::once(&mut overlay.meta).chain(overlay.optionlists.iter_mut()) {
+        let rewrite = |s: &str| {
+            let new = KNOB_SPELLINGS.iter().fold(s.to_owned(), |s, (token, knob)| s.replace(token, knob));
+            (new != s).then_some(new)
+        };
+        if rewrite_strings(file.doc.as_item_mut(), &rewrite) > 0 {
+            notes.push(format!(
+                "{}: @ALLOCATION@ and @MAIL_TYPE@, which generation 6 removed, are now spelled as their knobs",
+                file.rel
+            ));
+        }
+    }
+    if !removed.is_empty() {
+        notes.push(format!(
+            "variables that generation 6 removed, which fail at submit (generation 6, step 2): {}",
+            removed.join(", ")
+        ));
+    }
+    Ok(notes)
+}
+
+/// Every string value in `value`, depth first.
+fn collect_strings(value: &toml::Value, out: &mut Vec<String>) {
+    match value {
+        toml::Value::String(s) => out.push(s.clone()),
+        toml::Value::Array(items) => items.iter().for_each(|item| collect_strings(item, out)),
+        toml::Value::Table(table) => table.values().for_each(|item| collect_strings(item, out)),
+        _ => {}
+    }
+}
+
+/// Replace every string value under `item` for which `rewrite` gives a new
+/// one, in place, keeping its comments and spacing; how many it replaced.
+fn rewrite_strings(item: &mut toml_edit::Item, rewrite: &dyn Fn(&str) -> Option<String>) -> usize {
+    match item {
+        toml_edit::Item::Value(value) => rewrite_value(value, rewrite),
+        toml_edit::Item::Table(table) => table.iter_mut().map(|(_, item)| rewrite_strings(item, rewrite)).sum(),
+        toml_edit::Item::ArrayOfTables(tables) => tables
+            .iter_mut()
+            .flat_map(|table| table.iter_mut().map(|(_, item)| rewrite_strings(item, rewrite)).collect::<Vec<_>>())
+            .sum(),
+        toml_edit::Item::None => 0,
+    }
+}
+
+fn rewrite_value(value: &mut toml_edit::Value, rewrite: &dyn Fn(&str) -> Option<String>) -> usize {
+    match value {
+        toml_edit::Value::String(s) => match rewrite(s.value()) {
+            Some(new) => {
+                let decor = s.decor().clone();
+                *s = toml_edit::Formatted::new(new);
+                *s.decor_mut() = decor;
+                1
+            }
+            None => 0,
+        },
+        toml_edit::Value::Array(items) => items.iter_mut().map(|v| rewrite_value(v, rewrite)).sum(),
+        toml_edit::Value::InlineTable(table) => table.iter_mut().map(|(_, v)| rewrite_value(v, rewrite)).sum(),
+        _ => 0,
+    }
 }
 
 /// What in a setup looks like it makes or fetches something, which
@@ -2003,22 +2171,33 @@ pub(crate) mod tests {
                 if n == 2 {
                     assert_same_environment(&format!("gen-2/{name}"), &original, &home.mdb.load(&name).unwrap());
                 }
-                // Only the stamp changes, and from generation 2 the setup
-                // names, each in place.
+                // Only the stamp changes, from generation 2 the setup names,
+                // and the removed variables that have a knob spelling (5 → 6),
+                // each in place.
                 let renamed = |old: &str| {
-                    SETUP_RENAMES.iter().fold(old.to_owned(), |line, (from, to)| line.replacen(from, to, 1))
+                    let line = if n == 2 {
+                        SETUP_RENAMES.iter().fold(old.to_owned(), |line, (from, to)| line.replacen(from, to, 1))
+                    } else {
+                        old.to_owned()
+                    };
+                    KNOB_SPELLINGS.iter().fold(line, |line, (token, knob)| line.replace(token, knob))
                 };
                 for (path, bytes) in before {
                     let now = fs::read(&path).unwrap();
                     if path.ends_with("meta.toml") {
                         let (old, new) = (String::from_utf8(bytes).unwrap(), String::from_utf8(now).unwrap());
                         assert_eq!(old.lines().count(), new.lines().count(), "gen-{n}/{name}");
+                        // A wrapper word `@ALLOCATION@` (db1, qbc) is spelled as its knob.
+                        assert!(!new.contains("\"@ALLOCATION@\""), "gen-{n}/{name}: @ALLOCATION@ left in\n{new}");
+                        if old.contains("\"@ALLOCATION@\"") {
+                            assert!(new.contains("\"@KNOB-OPTIONAL(allocation)@\""), "gen-{n}/{name}");
+                        }
                         let differing: Vec<_> = old.lines().zip(new.lines()).filter(|(a, b)| a != b).collect();
                         let stamps = differing.iter().filter(|(_, b)| b.starts_with("mdb-generation")).count();
                         assert_eq!(stamps, 1, "gen-{n}/{name}: {differing:?}");
                         for (a, b) in &differing {
                             assert!(
-                                b.starts_with("mdb-generation") || (n == 2 && renamed(a) == *b),
+                                b.starts_with("mdb-generation") || renamed(a) == *b,
                                 "gen-{n}/{name}: {a:?} became {b:?}"
                             );
                         }

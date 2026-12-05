@@ -631,9 +631,18 @@ impl Source {
         match self {
             Source::Env => String::new(),
             Source::Knob => {
+                // A retired knob is set no longer: name what replaced it.
+                if let Some(instead) = crate::database::retired_knob(arg) {
+                    return format!("; the {arg} knob is retired. {instead}");
+                }
                 // A knob a command-line flag also sets says so: `-a` is
-                // shorthand for `-K allocation=…`.
-                let flag = if arg == "allocation" { "-a VALUE or " } else { "" };
+                // shorthand for `-K allocation=…`, and so on.
+                let flag = match arg {
+                    "allocation" => "-a VALUE or ",
+                    "mail" => "--mail VALUE or ",
+                    "mail-type" => "-M VALUE or ",
+                    _ => "",
+                };
                 // A standard knob always exists; only a custom one needs `-c`.
                 let create = match crate::database::knob_spec(arg) {
                     Some(_) => "",
@@ -1484,6 +1493,32 @@ mod tests {
     }
 
     #[test]
+    fn the_mdbs_mail_line_follows_the_mail_knobs() {
+        // The line the MDB's Slurm scripts carry: the mail knob decides
+        // whether it is there, the mail-type knob what it asks for.
+        let line = "#!/bin/sh\n\
+                    #SBATCH --mail-type=@KNOB-OPTIONAL(mail-type, ALL)@ --mail-user=@KNOB-OR-DROP-LINE(mail)@\n\
+                    exec run\n";
+        let render = |knobs: &[(&str, &str)]| {
+            let mut v = vars();
+            v.set_knobs(knobs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect());
+            v.substitute(line, Syntax::Shell).unwrap()
+        };
+        assert_eq!(
+            render(&[("mail", "me@example.org")]),
+            "#!/bin/sh\n#SBATCH --mail-type=ALL --mail-user=me@example.org\nexec run\n"
+        );
+        assert_eq!(
+            render(&[("mail", "me@example.org"), ("mail-type", "END,FAIL")]),
+            "#!/bin/sh\n#SBATCH --mail-type=END,FAIL --mail-user=me@example.org\nexec run\n"
+        );
+        // No address, or a blank one: no line, whatever the type.
+        for knobs in [&[][..], &[("mail", "")], &[("mail", ""), ("mail-type", "END")]] {
+            assert_eq!(render(knobs), "#!/bin/sh\nexec run\n", "{knobs:?}");
+        }
+    }
+
+    #[test]
     fn drop_line_tokens_replace_or_remove_their_line() {
         let v = vars_with_knobs();
         let text = "#!/bin/sh\n#SBATCH -A @KNOB-OR-DROP-LINE(allocation)@\n#SBATCH --mail-user=@KNOB-OR-DROP-LINE(email)@\nexec run\n";
@@ -1745,10 +1780,17 @@ mod tests {
     }
 
     #[test]
-    fn the_allocation_knobs_refusal_names_its_flag() {
+    fn a_knobs_refusal_names_its_flag() {
         let v = vars_with_knobs();
         let err = v.substitute("@KNOB(mail)@", Syntax::Plain).unwrap_err().to_string();
-        assert!(err.contains("pass -K mail=VALUE"), "{err}");
+        assert!(err.contains("pass --mail VALUE or -K mail=VALUE"), "{err}");
+        let err = v.substitute("@KNOB(mail-type)@", Syntax::Plain).unwrap_err().to_string();
+        assert!(err.contains("pass -M VALUE or -K mail-type=VALUE"), "{err}");
+        let err = v.substitute("@KNOB(queue)@", Syntax::Plain).unwrap_err().to_string();
+        assert!(err.contains("or pass -K queue=VALUE"), "{err}");
+        // A retired knob names what replaced it, not how to set it.
+        let err = v.substitute("@KNOB(user)@", Syntax::Plain).unwrap_err().to_string();
+        assert!(err.ends_with("; the user knob is retired. cactup uses the login name of whoever runs it."), "{err}");
         let mut empty = VarSet::new();
         empty.set_knobs(IndexMap::new());
         let err = empty.substitute("-A @KNOB(allocation)@", Syntax::Shell).unwrap_err().to_string();

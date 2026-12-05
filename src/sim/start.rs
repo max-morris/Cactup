@@ -275,17 +275,13 @@ fn resolve_parfile(sim: &Simulation, restart_dir: &Path, vars: &VarSet) -> Res<P
 /// (also used by the test stream).
 pub(crate) struct Identity {
     pub(crate) hostname: String,
+    /// Whoever runs cactup: `@USER@`, as `[paths]` sees it too (§6.1).
     pub(crate) user: String,
-    pub(crate) email: String,
 }
 
 impl Identity {
-    pub(crate) fn resolve(db: &Database, hostname_override: Option<&str>) -> Identity {
-        Identity {
-            hostname: discover::resolve_hostname(hostname_override),
-            user: db.knob_or_default("user").unwrap_or_else(|| "unknown".to_owned()),
-            email: db.knob_or_default("email").unwrap_or_default(),
-        }
+    pub(crate) fn resolve(hostname_override: Option<&str>) -> Identity {
+        Identity { hostname: discover::resolve_hostname(hostname_override), user: crate::mdb::whoami() }
     }
 }
 
@@ -355,7 +351,6 @@ fn submit_keeping(
     // The effective knobs — global, then the simulation's own, then the
     // command line's (`-K`, and `-a` as `-K allocation=`) — frozen with the
     // vars so the compute node resolves @KNOB(…)@ without the DB (§5, D11).
-    // @ALLOCATION@ is an alias of the allocation knob in it.
     let knobs = sim.knob_snapshot(db);
     topo.allocation = knobs.get("allocation").filter(|a| !a.is_empty()).cloned();
     let sim_home = inst.meta()?.sim_home()?.to_owned();
@@ -537,7 +532,7 @@ fn submit_keeping(
         );
     }
 
-    let identity = Identity::resolve(db, hostname_override);
+    let identity = Identity::resolve(hostname_override);
     let scratch_home = machine.meta.path_for(db, "scratch-home")?.unwrap_or_default();
     let (sub_script_name, run_script_name) = (sub_script_name.to_owned(), run_script_name.to_owned());
 
@@ -559,7 +554,6 @@ fn submit_keeping(
             chained_job_id: chained.as_deref().unwrap_or(""),
             hostname: &identity.hostname,
             user: &identity.user,
-            email: &identity.email,
             run_universe: run_uni_name,
             debug: false,
             scratch_home: &scratch_home,
@@ -787,7 +781,7 @@ fn run_interactive(
     let placement = vars::Placement::foreground(machine);
     let mut topo =
         vars::resolve_topology(&args.start.topology, machine, db, Some(&fit), force_queue, placement)?;
-    // As in submit: the effective knobs, @ALLOCATION@ their allocation.
+    // As in submit: the effective knobs, and the allocation for the record.
     let knobs = sim.knob_snapshot(db);
     topo.allocation = knobs.get("allocation").filter(|a| !a.is_empty()).cloned();
     let sim_home = inst.meta()?.sim_home()?.to_owned();
@@ -842,7 +836,7 @@ fn run_interactive(
         .checkpt_buffer
         .unwrap_or_else(|| vars::default_checkpt_buffer(job_wall));
 
-    let identity = Identity::resolve(db, hostname_override);
+    let identity = Identity::resolve(hostname_override);
     let scratch_home = machine.meta.path_for(db, "scratch-home")?.unwrap_or_default();
     // A fresh interactive run always gets a new id; reaping (above) cleared any
     // stale active restart.
@@ -860,7 +854,6 @@ fn run_interactive(
         chained_job_id: "",
         hostname: &identity.hostname,
         user: &identity.user,
-        email: &identity.email,
         run_universe: run_uni_name,
         debug: args.debug,
         scratch_home: &scratch_home,
@@ -1438,7 +1431,7 @@ mod tests {
             "ActiveThorns = \"IOUtil\"\n\
              IO::out_dir = \"sim @SIMULATION_NAME@ t=@TASKS@ lit=@@\" # @SIMULATION_NAME@ me@host\n\
              kadathimporter::filename = \"@KNOB(kadath-initial-data)@\"\n\
-             IO::checkpoint_dir = \"@KNOB-OPTIONAL(mail, none)@\"\n",
+             IO::checkpoint_dir = \"@KNOB-OPTIONAL(build-queue, none)@\"\n",
         )
         .unwrap();
         let sim = crate::sim::create(&ctx, &machine, &inst, &create_req(&parfile)).unwrap();
@@ -1481,7 +1474,7 @@ mod tests {
         // take id 0, which the good submit below must still get.
         let scripts = machine.dir.join("submitscripts");
         fs::rename(scripts.join("default.sh"), scripts.join("default.sh.off")).unwrap();
-        fs::write(scripts.join("default.py"), "print(ALLOCATION or knob(\"allocation\"))\n").unwrap();
+        fs::write(scripts.join("default.py"), "print(knob(\"allocation\"))\n").unwrap();
         let db = ctx.db.read().unwrap();
         let err = submit_impl(&inst, &machine, &db, &sim, &start_args("bbh", "50:00:00"), false, Some("testhost"))
             .unwrap_err();
@@ -1535,8 +1528,8 @@ mod tests {
         assert_eq!(vars.get("QUEUE").unwrap().canonical(), "batch");
         assert_eq!(vars.get("TASKS").unwrap().canonical(), "8", "fill-the-node default");
         assert_eq!(r2.meta.knobs["kadath-initial-data"], "/scratch/id/bhns.info");
-        assert_eq!(r2.meta.knobs["mail-type"], "all", "derived defaults are part of the snapshot");
-        assert!(!r2.meta.knobs.contains_key("mail"));
+        assert_eq!(r2.meta.knobs["wisdom-kind"], "all", "derived defaults are part of the snapshot");
+        assert_eq!(r2.meta.knobs.get("mail"), Database::new().knob_or_default("mail").as_ref(), "the git identity, if any");
 
         // Fake a checkpoint in restart 0, then run restart 1 on the "compute
         // node": handoff + run-script execution. cactup must leave the
@@ -3090,9 +3083,10 @@ mod tests {
         assert_eq!(ctx.db.read().unwrap().knob("kadath-initial-data"), Some("/global/id.info"), "the global knob is untouched");
     }
 
-    /// The allocation a restart freezes, as `@KNOB(allocation)@` and as
-    /// `@ALLOCATION@` alike (§5.1): the command line (`-a`, shorthand for
-    /// `-K allocation=`) over the simulation's own knob over the global one.
+    /// The allocation a restart freezes, as `@KNOB(allocation)@` reads it
+    /// and as the record keeps it (§5.1): the command line (`-a`, shorthand
+    /// for `-K allocation=`) over the simulation's own knob over the global
+    /// one. No `@ALLOCATION@` variable is frozen.
     #[test]
     fn the_allocation_is_the_command_line_then_the_sim_then_the_global_knob() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3114,13 +3108,13 @@ mod tests {
             submit_impl(&inst, &machine, &db, sim, &start_args("bbh", "1:00:00"), false, Some("testhost")).unwrap();
             let id = *restart::list_ids(&sim.dir).unwrap().last().unwrap();
             let meta = Restart::load(&sim.dir, id).unwrap().meta;
-            let var = meta.vars.get("ALLOCATION").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
-            (meta.knobs.get("allocation").cloned().unwrap_or_default(), var, meta.allocation.unwrap_or_default())
+            assert!(!meta.vars.contains_key("ALLOCATION"), "{:?}", meta.vars);
+            (meta.knobs.get("allocation").cloned().unwrap_or_default(), meta.allocation.unwrap_or_default())
         };
         let plain = ["cactup", "sim", "submit", "bbh"];
         let with_a = ["cactup", "sim", "submit", "bbh", "-a", "cli_acct"];
         let with_k = ["cactup", "-K", "allocation=cli_acct", "sim", "submit", "bbh"];
-        let all = |a: &str| (a.to_owned(), a.to_owned(), a.to_owned());
+        let all = |a: &str| (a.to_owned(), a.to_owned());
 
         assert_eq!(frozen(&plain, &sim), all("global_acct"), "the global knob alone");
         assert_eq!(frozen(&with_a, &sim), all("cli_acct"), "-a over the global knob");
@@ -3232,8 +3226,8 @@ mod tests {
 
     /// A variable set broad enough for every in-repo submit and build-submit
     /// script, and the runscripts that pass an allocation to `srun`, on
-    /// `queue`, with `db`'s knobs: `@ALLOCATION@` and the snapshot, as the
-    /// submit paths bind them.
+    /// `queue`, with `db`'s knobs: the snapshot, as the submit paths bind
+    /// it.
     fn sweep_vars(machine: &Machine, queue: &str, db: &Database) -> VarSet {
         let mut v = VarSet::new();
         vars::set_machine_vars(&mut v, machine, queue, None).unwrap();
@@ -3245,14 +3239,13 @@ mod tests {
         }
         v.set("GPU", true);
         v.set("QUEUE", machine.meta.scheduler_queue_name(queue).unwrap());
-        v.set("ALLOCATION", db.knob("allocation").unwrap_or_default());
-        for var in ["EMAIL", "MAIL", "CHAINED_JOB_ID", "JOB_ID"] {
+        for var in ["CHAINED_JOB_ID", "JOB_ID"] {
             v.set(var, "");
         }
         for var in [
             "STDOUT_FILE", "STDERR_FILE", "CACTUP", "SIMULATION_NAME", "SHORT_SIMULATION_NAME", "SIMULATION_DIR",
             "SOURCEDIR", "ALIAS", "TEST_NAME", "TEST_DIR", "RUNDIR", "CONFIGURATION", "CONFIG_DIR",
-            "JOB_NAME", "MAIL_TYPE", "USER", "HOSTNAME", "SCRIPTFILE", "SCRATCH_HOME", "EXECUTABLE", "PARFILE",
+            "JOB_NAME", "USER", "HOSTNAME", "SCRIPTFILE", "SCRATCH_HOME", "EXECUTABLE", "PARFILE",
             "SIMULATION_ID", "TESTSUITE_RESULTS_DIR", "TESTSUITE_SELECT",
         ] {
             v.set(var, format!("<{}>", var.to_lowercase()));
@@ -3340,9 +3333,9 @@ mod tests {
                         assert!(value.contains("acct_x"), "{what}: account directive `{line}`");
                     }
                     // A script that reads the allocation at all (a knob
-                    // token, `knob(…)`, or the legacy alias) must write it.
+                    // token or `knob(…)`) must write it.
                     let template = fs::read_to_string(machine.script_path(kind, script).unwrap().path).unwrap();
-                    if ["(allocation)", "knob(\"allocation\"", "ALLOCATION"].iter().any(|r| template.contains(r)) {
+                    if ["(allocation)", "knob(\"allocation\""].iter().any(|r| template.contains(r)) {
                         assert!(!given.is_empty(), "{what}: reads the allocation but writes no account line");
                     }
                     assert_eq!(lines(&by_knob), given, "{what}: -a alone and the knob alone");
@@ -3369,7 +3362,7 @@ mod tests {
             for (script, route) in &machine.meta.scripts(ScriptKind::Run).routes {
                 let file = machine.script_path(ScriptKind::Run, script).unwrap();
                 let template = fs::read_to_string(&file.path).unwrap();
-                if !template.contains("ALLOCATION") && !template.contains("(allocation") {
+                if !template.contains("(allocation") {
                     continue;
                 }
                 let what = format!("{name} runscript {script}");

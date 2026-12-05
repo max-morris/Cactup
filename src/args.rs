@@ -264,22 +264,29 @@ pub(crate) struct Args {
 }
 
 impl Args {
-    /// This command's knob overlay (§5.1): every `-K NAME=VALUE`, plus `-a
-    /// ACCOUNT` as `allocation=ACCOUNT`, since `-a` is shorthand for `-K
-    /// allocation=…`. Both are equally explicit, so a command that gives
-    /// both with different values is refused before anything happens; the
-    /// same value given both ways is fine.
+    /// This command's knob overlay (§5.1): every `-K NAME=VALUE`, plus the
+    /// topology flags that are shorthand for one: `-a ACCOUNT` for `-K
+    /// allocation=ACCOUNT`, `--mail` for `-K mail=`, `-M` for `-K
+    /// mail-type=`. Both spellings are equally explicit, so a command that
+    /// gives both with different values is refused before anything happens;
+    /// the same value given both ways is fine.
     pub fn knob_overlay(&self) -> anyhow::Result<indexmap::IndexMap<String, String>> {
         let mut overlay: indexmap::IndexMap<String, String> =
             self.globals.knob.iter().map(|k| (k.name.clone(), k.value.clone())).collect();
-        if let Some(account) = self.command.topology().and_then(|t| t.allocation.as_deref()) {
-            match overlay.get("allocation") {
-                Some(other) if other != account => anyhow::bail!(
-                    // `--allocation`: `cactup import` spells it only that way.
-                    "--allocation {account} and -K allocation={other} disagree; give the allocation one way"
+        let Some(topology) = self.command.topology() else { return Ok(overlay) };
+        // The long flags: `cactup import` spells `--allocation` only that way.
+        for (flag, knob, value) in [
+            ("allocation", "allocation", &topology.allocation),
+            ("mail", "mail", &topology.mail),
+            ("mail-type", "mail-type", &topology.mail_type),
+        ] {
+            let Some(value) = value.as_deref() else { continue };
+            match overlay.get(knob) {
+                Some(other) if other != value => anyhow::bail!(
+                    "--{flag} {value} and -K {knob}={other} disagree; give the {knob} knob one way"
                 ),
                 _ => {
-                    overlay.insert("allocation".to_owned(), account.to_owned());
+                    overlay.insert(knob.to_owned(), value.to_owned());
                 }
             }
         }
@@ -805,10 +812,15 @@ pub(crate) struct TopologyFlags {
     /// Scheduler queue (default: the queue knob, else the machine's default).
     #[clap(short, long, value_name = "QUEUE")]
     pub queue: Option<String>,
-    /// Notification address (default: the mail knob).
+    /// Notification address (default: the mail knob)
+    ///
+    /// Shorthand for -K mail=ADDRESS.
     #[clap(short, long, value_name = "ADDRESS")]
     pub mail: Option<String>,
-    /// Notification type (default: the mail-type knob, else `all`).
+    /// Notification type (default: the mail-type knob, else the machine's)
+    ///
+    /// Shorthand for -K mail-type=TYPE. Give it in the scheduler's own words:
+    /// ALL, END,FAIL or NONE for Slurm; abe or n for PBS.
     #[clap(short = 'M', long, value_name = "TYPE")]
     pub mail_type: Option<String>,
     /// Node count (default: as many as the tasks need)
@@ -2264,6 +2276,30 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("--allocation acct") && err.contains("-K allocation=other"), "{err}");
+    }
+
+    #[test]
+    fn mail_and_mail_type_flags_are_their_knobs_for_this_command() {
+        let overlay = |argv: &[&str]| Args::try_parse_from(argv).unwrap().knob_overlay();
+        for argv in [
+            &["cactup", "sim", "submit", "s", "--mail", "me@example.org", "-M", "END,FAIL"][..],
+            &["cactup", "test", "submit", "-m", "me@example.org", "--mail-type", "END,FAIL"],
+            &["cactup", "-K", "mail=me@example.org", "-K", "mail-type=END,FAIL", "sim", "submit", "s", "-M", "END,FAIL"],
+        ] {
+            let knobs = overlay(argv).unwrap();
+            assert_eq!(knobs.get("mail").map(String::as_str), Some("me@example.org"), "{argv:?}");
+            assert_eq!(knobs.get("mail-type").map(String::as_str), Some("END,FAIL"), "{argv:?}");
+        }
+        // A blank address is an answer too: no notifications for this run.
+        let off = overlay(&["cactup", "sim", "submit", "s", "--mail", ""]).unwrap();
+        assert_eq!(off.get("mail").map(String::as_str), Some(""));
+        let none = overlay(&["cactup", "sim", "submit", "s"]).unwrap();
+        assert!(!none.contains_key("mail") && !none.contains_key("mail-type"), "{none:?}");
+        // Different values are refused, naming both.
+        let err = overlay(&["cactup", "-K", "mail-type=NONE", "sim", "submit", "s", "-M", "ALL"]).unwrap_err().to_string();
+        assert!(err.contains("--mail-type ALL") && err.contains("-K mail-type=NONE"), "{err}");
+        let err = overlay(&["cactup", "-K", "mail=a@x", "sim", "submit", "s", "--mail", "b@x"]).unwrap_err().to_string();
+        assert!(err.contains("--mail b@x") && err.contains("-K mail=a@x"), "{err}");
     }
 
     #[test]

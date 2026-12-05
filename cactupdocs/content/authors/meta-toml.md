@@ -66,7 +66,7 @@ max-walltime = "24:00:00"
 # Overlay machines only (~/.cactup/machines/<name>/): the MDB generation
 # this file was written for. `cactup machine create` fills it in.
 [cactup]
-mdb-generation = 5
+mdb-generation = 6
 ```
 
 See [MDB Generations](mdb-generations.html) for what `mdb-generation` means
@@ -587,9 +587,10 @@ cactup knob allocation my_project
 cactup knob queue default
 ```
 
-The standard knobs are `allocation`, `mail`, `mail-type`, `queue`, `user`, `email`,
-`wisdom-frequency` and `wisdom-kind` (`mail-type`, `user`, and `email` fall back to
-derived defaults when unset), plus twelve that configure cactup itself
+The standard knobs are `allocation`, `mail`, `mail-type`, `queue`,
+`wisdom-frequency` and `wisdom-kind` (`mail` falls back to
+`git config user.email` when unset; `mail-type` has no default, so each script
+names its scheduler's own), plus twelve that configure cactup itself
 rather than a job — `autoupdate`, `update-url` and `mdb-url` (see
 [Updating cactup](../users/updating.html)), `build-cache`,
 `build-cache-relocate`, `build-cache-size` and

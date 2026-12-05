@@ -203,7 +203,8 @@ impl Simulation {
         let mut snapshot = db.knob_snapshot();
         for (name, value) in &self.meta.knobs {
             // The command line (`-K`, `-a`) outranks the simulation (§5.1).
-            if db.is_overlaid(name) {
+            // A retired knob is no knob, whoever stored it.
+            if db.is_overlaid(name) || crate::database::retired_knob(name).is_some() {
                 continue;
             }
             if let Some(global) = db.knob(name).filter(|g| *g != value) {

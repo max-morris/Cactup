@@ -8,7 +8,7 @@
 # .py script (design §6.1): -n uses the arithmetic expression
 # typed["TASKS"] * typed["CPUS_PER_TASK"] (Wheeler allocates one SLURM task
 # per *core*, not per MPI rank), and the mail directives are guarded by
-# `if EMAIL:` — cactup's @NAME@ engine is literal-only (D7), so both move
+# `if mail:` — cactup's @NAME@ engine is literal-only (D7), so both move
 # into Python.
 
 alloc_tasks = typed["TASKS"] * typed["CPUS_PER_TASK"]
@@ -23,9 +23,10 @@ if allocation:
 lines.append("#SBATCH -t {0}".format(WALLTIME))
 lines.append("#SBATCH -N {0} -n {1}".format(NODES, alloc_tasks))
 lines.append("#SBATCH -J {0}".format(TEST_NAME))
-if EMAIL:
-    lines.append("#SBATCH --mail-type=ALL")
-    lines.append("#SBATCH --mail-user={0}".format(EMAIL))
+mail = knob("mail", "")
+if mail:
+    lines.append("#SBATCH --mail-type={0}".format(knob("mail-type", "ALL")))
+    lines.append("#SBATCH --mail-user={0}".format(mail))
 lines.append("#SBATCH -o {0}".format(STDOUT_FILE))
 lines.append("#SBATCH -e {0}".format(STDERR_FILE))
 

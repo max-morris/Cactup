@@ -83,16 +83,15 @@ impl KnobSpec {
     }
 }
 
-/// Knobs cactup recognizes (§5). `user`/`email` are normally derived
-/// (`$USER`, `git config user.email`) but may be overridden as knobs.
+/// Knobs cactup recognizes (§5). `mail` is derived from `git config
+/// user.email` when unset. `mail-type` has no default here: its words are
+/// the scheduler's, so each script names its own (`ALL` for Slurm).
 pub const KNOWN_KNOBS: &[KnobSpec] = &[
     KnobSpec::free_form("allocation"),
     KnobSpec::free_form("mail"),
     KnobSpec::free_form("mail-type"),
     KnobSpec::free_form("queue"),
     KnobSpec::free_form("build-queue"),
-    KnobSpec::free_form("user"),
-    KnobSpec::free_form("email"),
     KnobSpec {
         name: "wisdom-frequency",
         validate: crate::commands::wisdom::validate_frequency,
@@ -122,6 +121,20 @@ pub const KNOWN_KNOBS: &[KnobSpec] = &[
     KnobSpec::maintenance("build-cache-home", |v| crate::mdb::meta::validate_path_knob("build-cache-home", v)),
     KnobSpec::maintenance("inputs-home", |v| crate::mdb::meta::validate_path_knob("inputs-home", v)),
 ];
+
+/// Standard knobs of earlier releases, with what replaces each (§5). A
+/// stored value stays on disk for an older binary to read, but it is no
+/// knob: never in the snapshot, never listed as custom, and setting one is
+/// refused. A stored `email` still stands in for an unset `mail`.
+pub const RETIRED_KNOBS: &[(&str, &str)] = &[
+    ("email", "Use the mail knob instead."),
+    ("user", "cactup uses the login name of whoever runs it."),
+];
+
+/// What replaces a retired knob, if `name` is one.
+pub fn retired_knob(name: &str) -> Option<&'static str> {
+    RETIRED_KNOBS.iter().find(|(retired, _)| *retired == name).map(|(_, instead)| *instead)
+}
 
 /// The spec for a knob name, if cactup recognizes it.
 pub fn knob_spec(name: &str) -> Option<&'static KnobSpec> {
@@ -158,6 +171,9 @@ const RESERVED_KNOB_NAMES: &[&str] = &["delete"];
 /// standard knob's `validate` (which rejects bad values and normalizes),
 /// verbatim for a custom knob (after checking the name).
 pub fn knob_stored_form(name: &str, value: &str) -> Res<String> {
+    if let Some(instead) = retired_knob(name) {
+        bail!("The {name} knob is retired.\n{instead}");
+    }
     match knob_spec(name) {
         Some(spec) => (spec.validate)(value),
         None => {
@@ -367,15 +383,35 @@ impl Database {
         self.knobs.get(name).map(String::as_str)
     }
 
+    /// Whether the user has given knob `name` a value, blank included: a
+    /// stored value, or for `mail` the retired `email` it derives from. The
+    /// setup prompts ask only for a knob not answered yet.
+    pub fn knob_answered(&self, name: &str) -> bool {
+        self.knob(name).is_some() || (name == "mail" && self.knob("email").is_some())
+    }
+
+    /// Remove retired knob `name`: `None` when none is stored, else whether
+    /// it moved to `mail`. A stored `email` is what `mail` derives from while
+    /// `mail` is unset, so it moves there: removing it neither drops the
+    /// address nor turns a blank one (notifications off) into git's address.
+    pub fn remove_retired_knob(&mut self, name: &str) -> Option<bool> {
+        let value = self.knobs.shift_remove(name)?;
+        let moved = name == "email" && !self.knobs.contains_key("mail");
+        if moved {
+            self.knobs.insert("mail".to_owned(), value);
+        }
+        Some(moved)
+    }
+
     /// The effective knob value: stored → built-in/derived default (§5).
     pub fn knob_or_default(&self, name: &str) -> Option<String> {
         if let Some(v) = self.knob(name) {
             return Some(v.to_owned());
         }
         match name {
-            "mail-type" => Some("all".to_owned()),
-            "user" => std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).ok(),
-            "email" => git_config_email(),
+            // The retired `email` knob, as an older release stored it, then
+            // the git identity.
+            "mail" => self.knob("email").map(str::to_owned).or_else(git_config_email),
             // Stored form (§5): frequency is an ordinal, 2 = "normal".
             "wisdom-frequency" => Some("2".to_owned()),
             "wisdom-kind" => Some("all".to_owned()),
@@ -399,7 +435,7 @@ impl Database {
     pub fn custom_knobs(&self) -> impl Iterator<Item = (&str, &str)> {
         self.knobs
             .iter()
-            .filter(|(name, _)| knob_spec(name).is_none())
+            .filter(|(name, _)| knob_spec(name).is_none() && retired_knob(name).is_none())
             .map(|(name, value)| (name.as_str(), value.as_str()))
     }
 
@@ -1078,7 +1114,8 @@ mod tests {
     #[test]
     fn knob_defaults() {
         let db = Database::new();
-        assert_eq!(db.knob_or_default("mail-type").as_deref(), Some("all"));
+        // The scheduler's word, so a script's default, not cactup's.
+        assert_eq!(db.knob_or_default("mail-type"), None);
         assert_eq!(db.knob_or_default("allocation"), None);
         // Wisdom defaults (§5): stored forms — the frequency ordinal 2 is
         // rendered as "normal" by the KnobSpec, and kind defaults to "all".
@@ -1087,6 +1124,49 @@ mod tests {
         let mut db = db;
         db.set_knob("mail-type", "none".to_owned());
         assert_eq!(db.knob_or_default("mail-type").as_deref(), Some("none"));
+    }
+
+    #[test]
+    fn retired_knobs_are_no_knobs_but_email_stands_in_for_mail() {
+        let mut db = Database::new();
+        // As an older release stored them.
+        db.set_knob("email", "old@example.org".to_owned());
+        db.set_knob("user", "someone".to_owned());
+        assert_eq!(db.knob_or_default("mail").as_deref(), Some("old@example.org"));
+        let snap = db.knob_snapshot();
+        assert_eq!(snap["mail"], "old@example.org");
+        assert!(!snap.contains_key("email") && !snap.contains_key("user"), "{snap:?}");
+        assert_eq!(db.custom_knobs().count(), 0);
+        // A stored mail outranks it, and so does a blank one (an answer of
+        // "none").
+        db.set_knob("mail", "new@example.org".to_owned());
+        assert_eq!(db.knob_or_default("mail").as_deref(), Some("new@example.org"));
+        db.set_knob("mail", String::new());
+        assert_eq!(db.knob_or_default("mail").as_deref(), Some(""));
+        // Neither can be set again.
+        for name in ["email", "user"] {
+            let err = knob_stored_form(name, "x").unwrap_err().to_string();
+            assert!(err.starts_with(&format!("The {name} knob is retired.")), "{err}");
+        }
+    }
+
+    #[test]
+    fn removing_a_stored_email_keeps_what_mail_comes_to() {
+        // A blank email (notifications off) stays off: it moves to mail
+        // rather than letting mail fall back to git's address.
+        let mut db = Database::new();
+        db.set_knob("email", String::new());
+        assert_eq!(db.remove_retired_knob("email"), Some(true));
+        assert_eq!(db.knob("mail"), Some(""));
+        assert_eq!(db.knob("email"), None);
+        // A stored mail wins already: the email just goes.
+        db.set_knob("email", "old@example.org".to_owned());
+        assert_eq!(db.remove_retired_knob("email"), Some(false));
+        assert_eq!(db.knob("mail"), Some(""));
+        // `user` never moves anywhere; nothing stored is nothing removed.
+        db.set_knob("user", "someone".to_owned());
+        assert_eq!(db.remove_retired_knob("user"), Some(false));
+        assert_eq!(db.remove_retired_knob("user"), None);
     }
 
     #[test]
@@ -1127,10 +1207,12 @@ mod tests {
         // Stored, derived-default and custom values, all in display form;
         // knobs with no value at all are absent.
         assert_eq!(snap["allocation"], "hpc_xxx");
-        assert_eq!(snap["mail-type"], "all");
+        assert_eq!(snap["wisdom-kind"], "all");
+        assert!(!snap.contains_key("mail-type"));
         assert_eq!(snap["wisdom-frequency"], "chatty");
         assert_eq!(snap["kadath-initial-data"], "/scratch/id.info");
-        assert!(!snap.contains_key("mail"));
+        // `mail` unset: the git identity, if there is one.
+        assert_eq!(snap.get("mail").cloned(), git_config_email());
         assert!(!snap.contains_key("queue"));
         // An empty value (`cactup knob x ""`) is no value: it leaves the
         // snapshot, so @KNOB(…)@ sees it as unset rather than as "".

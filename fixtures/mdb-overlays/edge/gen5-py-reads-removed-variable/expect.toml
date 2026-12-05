@@ -1,0 +1,6 @@
+# Generation 5, a .py script reading EMAIL by name (`globals().get`), which
+# would quietly come back empty once generation 6 removed the variable: the
+# 5->6 step refuses.
+result-generation = 5
+outcome = "refused"
+findings = ["files-untouched", "removed-variable:reads EMAIL by name"]
