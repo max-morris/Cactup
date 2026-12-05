@@ -3887,6 +3887,19 @@ Port of `submit()` (`simfactory-docs.txt` §14.2):
 - Without `<sim>` (and so without a parfile), the one simulation of the
   installation's active config is started (`sim run` too); with none, or
   several, the command stops and says which.
+- **A `.sim` in place of the parfile** (here, in `sim run` and in `sim
+  create`): the config's binary must have been built from the file's code:
+  every thorn that the file builds in the config's thornlist snapshot, from
+  the same repository, and every repo pinned by the file at that commit,
+  clean, in the config record's `sources` (a config without both is
+  compared with the installation as it is now, as `import -I` compares it).
+  An installation made from the file (its `simfile` provenance) passes only
+  while it still matches; any other that matches passes too. A mismatch
+  makes nothing and points at `cactup import`; `-f` turns it into a note.
+  The inputs are settled as §8.9's import settles them, without `--input`,
+  before the create; the parfile is written to `<installation>/imports/`
+  as import writes it, and the inputs become the simulation's own knobs.
+  The file's run hints fill in the TOPOLOGY flags that are not given.
 - If `<sim>` doesn't exist and a parfile is given, create it first (the
   `create-submit` fusion). If `<sim>` **does** exist and a parfile is *also*
   given, that is an **error** unless `--overwrite`/`-f` is passed — cactup

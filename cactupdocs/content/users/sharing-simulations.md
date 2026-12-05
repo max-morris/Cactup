@@ -254,6 +254,30 @@ refetch` will never move it. Every pinned download is checked against its
 hash: a file that has changed on the server since is refused, and the old
 copy, if any, stays.
 
+### A .sim in place of a parfile
+
+With the sources already built, a `.sim` goes wherever a parfile goes:
+
+```sh
+cactup sim submit bbh bbh.sim -n 2
+cactup sim run bbh bbh.sim
+cactup sim create bbh bbh.sim
+```
+
+The config (`--config`, else the active one) must have been built from the
+file's code: every thorn that the file builds is in the thornlist that the
+config was built from, from the same repository, and each pinned repository
+was at its commit, with no uncommitted changes, when the config was built.
+An installation made from the file passes as long as it still matches it,
+and so does any other installation that happens to. When the config does
+not match, the command says how and makes nothing; `cactup import` builds the
+file at its pins instead, and `-f` uses the config anyway.
+
+The file's inputs are settled as `import` settles them, except that there is
+no `--input`: each is downloaded, or taken from your knob of that name, or
+asked for. Its suggested tasks, CPUs and GPUs per task and wall time fill
+in the options that you don't give.
+
 ## Cactarium
 
 cactup talks to `https://cactarium.cct.lsu.edu` unless the `cactarium-url`

@@ -28,9 +28,7 @@ pub fn dispatch(ctx: &Ctx, args: ImportArgs) -> Res<()> {
         Source::File(path) => path,
         Source::Published(req) => download_published(ctx, &req)?,
     };
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("Failed to read '{}'", path.display()))?;
-    let sim_file = SimFile::from_toml(&text).map_err(|e| anyhow!("'{}': {e}", path.display()))?;
+    let sim_file = read_sim_file(&path)?;
     let name = sim_file.sim.name.clone();
     let config = args.config.clone().unwrap_or_else(|| name.clone());
     let sim_name = args.sim.clone().unwrap_or_else(|| name.clone());
@@ -89,29 +87,21 @@ pub fn dispatch(ctx: &Ctx, args: ImportArgs) -> Res<()> {
     // 4. The simulation, from the file's parfile, with its knob inputs.
     let inst = Installation::resolve(&ctx)?;
     let machine = super::machine::resolve(&ctx)?;
-    let imports = inst.root.join("imports");
-    std::fs::create_dir_all(&imports)
-        .with_context(|| format!("Failed to create '{}'", imports.display()))?;
-    let parfile = imports.join(&sim_file.parfile.filename);
-    crate::cow::Cow::at(&inst.root)?.before_replace(&parfile)?;
-    std::fs::write(&parfile, &sim_file.parfile.text)
-        .with_context(|| format!("Failed to write '{}'", parfile.display()))?;
-    let mut sim = crate::sim::create(
+    create_from_sim(
         &ctx,
         &machine,
         &inst,
+        &sim_file,
+        knobs,
         &crate::sim::CreateRequest {
             force: false,
             ignore_machine: false,
             name: &sim_name,
-            parfile: &parfile,
+            parfile: Path::new(""),
             config: Some(&config),
             sim_dir: None,
         },
     )?;
-    if !knobs.is_empty() {
-        sim.set_knobs(knobs)?;
-    }
 
     // 5. Started, or the command that starts it.
     if args.submit || args.run {
@@ -190,31 +180,62 @@ fn matching_installation(ctx: &Ctx, sim: &SimFile) -> Res<Option<String>> {
 /// How installation `inst`'s code differs from what `sim` records, one line
 /// each (see [`matching_installation`]); empty when it has exactly that code.
 fn differences(inst: &Installation, sim: &SimFile) -> Res<Vec<String>> {
-    use crate::fetch::git::normalize_url;
-    let wanted = crate::thornlist::parse(&sim.thornlist.text).context("The file's thornlist does not parse")?;
     let live_path = inst.live_thornlist_to_read()?;
     let live_text = std::fs::read_to_string(&live_path)
         .with_context(|| format!("Failed to read '{}'", live_path.display()))?;
     let live = crate::thornlist::parse(&live_text)
         .with_context(|| format!("'{}' does not parse", live_path.display()))?;
+    compare(inst, sim, &live, None)
+}
+
+/// How config `cfg` of installation `inst` differs from what `sim`
+/// records, one line each; empty when its binary was built from exactly
+/// that code: every thorn that the file builds in the thornlist that the
+/// build was made from, from the same repository, and every repo pinned by
+/// the file at that commit, clean, when it was built. A config built before
+/// cactup recorded either is compared with the installation as it is now.
+pub(crate) fn config_differences(inst: &Installation, cfg: &crate::build::ConfigMeta, sim: &SimFile) -> Res<Vec<String>> {
+    let snapshot = inst.cactus_root()?.join("configs").join(&cfg.name).join(crate::build::THORNLIST_SNAPSHOT);
+    let built = std::fs::read_to_string(&snapshot).ok().and_then(|text| crate::thornlist::parse(&text).ok());
+    match (built, &cfg.sources) {
+        (Some(list), Some(sources)) => compare(inst, sim, &list, Some((&cfg.name, sources))),
+        _ => differences(inst, sim),
+    }
+}
+
+/// How `sim` differs from thornlist `have`, and from the commits of its
+/// repos: as `built` records them for that config (name, then repo to
+/// commit), else as they are now in installation `inst`.
+fn compare(
+    inst: &Installation,
+    sim: &SimFile,
+    have: &crate::thornlist::Thornlist,
+    built: Option<(&str, &std::collections::BTreeMap<String, String>)>,
+) -> Res<Vec<String>> {
+    use crate::fetch::git::normalize_url;
+    let wanted = crate::thornlist::parse(&sim.thornlist.text).context("The file's thornlist does not parse")?;
+    let (list, there) = match built {
+        Some((config, _)) => (format!("the thornlist of config {config}"), format!("in config {config}")),
+        None => ("its thornlist".to_owned(), "there".to_owned()),
+    };
     let mut out = Vec::new();
     // The installation's name for each of the file's repos.
     let mut repo_dirs: IndexMap<String, String> = IndexMap::new();
     for c in wanted.components().iter().filter(|c| !c.fetch_only) {
-        let Some(have) = live.components().iter().find(|l| l.checkout == c.checkout) else {
-            out.push(format!("{} is not in its thornlist", c.checkout));
+        let Some(got) = have.components().iter().find(|l| l.checkout == c.checkout) else {
+            out.push(format!("{} is not in {list}", c.checkout));
             continue;
         };
-        let same_source = match (&c.url, &have.url) {
+        let same_source = match (&c.url, &got.url) {
             (Some(want), Some(got)) => normalize_url(want) == normalize_url(got),
             (want, got) => want == got,
         };
         if !same_source {
-            out.push(format!("{} comes from {} there", c.checkout, have.url.as_deref().unwrap_or("elsewhere")));
-        } else if have.fetch_only {
-            out.push(format!("{} is fetched but not built there", c.checkout));
+            out.push(format!("{} comes from {} {there}", c.checkout, got.url.as_deref().unwrap_or("elsewhere")));
+        } else if got.fetch_only {
+            out.push(format!("{} is fetched but not built {there}", c.checkout));
         } else {
-            repo_dirs.entry(c.repo.clone()).or_insert_with(|| have.repo.clone());
+            repo_dirs.entry(c.repo.clone()).or_insert_with(|| got.repo.clone());
         }
     }
     let pins: Vec<(&str, &str, String)> = sim
@@ -222,6 +243,20 @@ fn differences(inst: &Installation, sim: &SimFile) -> Res<Vec<String>> {
         .iter()
         .filter_map(|r| Some((r.name.as_str(), r.commit.as_deref()?, repo_dirs.get(&r.name)?.clone())))
         .collect();
+    let short = |c: &str| c[..12.min(c.len())].to_owned();
+    if let Some((_, sources)) = built {
+        for (name, commit, dir) in &pins {
+            match sources.get(dir) {
+                None => out.push(format!("{name} has no recorded commit {there}")),
+                Some(state) if state.contains('+') => out.push(format!("{name} was built with uncommitted changes {there}")),
+                Some(state) if crate::fetch::committed(state) != *commit => {
+                    out.push(format!("{name} was built at {} {there}; the file pins {}", short(state), short(commit)))
+                }
+                Some(_) => {}
+            }
+        }
+        return Ok(out);
+    }
     let repos_dir = inst.cactus_root()?.join("repos");
     let (progress, renderer) = crate::manifest::setup_prodash_if_tty();
     let item = progress.add_child(format!("compare {} with the file's pins", inst.alias));
@@ -239,7 +274,6 @@ fn differences(inst: &Installation, sim: &SimFile) -> Res<Vec<String>> {
         renderer.shutdown_and_wait();
     }
     for ((name, commit, _), state) in pins.iter().zip(states?) {
-        let short = |c: &str| c[..12.min(c.len())].to_owned();
         match state {
             None => out.push(format!("{name} cannot be read there")),
             Some(state) if state.contains('+') => out.push(format!("{name} has uncommitted changes there")),
@@ -250,6 +284,111 @@ fn differences(inst: &Installation, sim: &SimFile) -> Res<Vec<String>> {
         }
     }
     Ok(out)
+}
+
+/// `.sim` file `file`, parsed.
+pub(crate) fn read_sim_file(file: &Path) -> Res<SimFile> {
+    let text = std::fs::read_to_string(file).with_context(|| format!("Failed to read '{}'", file.display()))?;
+    SimFile::from_toml(&text).map_err(|e| anyhow!("'{}': {e}", file.display()))
+}
+
+/// `topology` with a `.sim`'s run hints filling in tasks, CPUs and GPUs per
+/// task, and wall time, where it gives none.
+pub(crate) fn fill_run_hints(
+    topology: &mut crate::args::TopologyFlags,
+    hints: Option<&cactup_ecosystem_common::sim::RunHints>,
+) -> Res<()> {
+    let Some(hints) = hints else { return Ok(()) };
+    topology.tasks = topology.tasks.or(hints.tasks);
+    topology.cpus = topology.cpus.or(hints.cpus_per_task);
+    topology.gpus_per_task = topology.gpus_per_task.or(hints.gpus_per_task);
+    if topology.wall_time.is_none()
+        && let Some(wall) = &hints.walltime
+    {
+        let parsed = crate::walltime::Walltime::parse(wall)
+            .map_err(|e| anyhow!("The .sim suggests wall time \"{}\": {e}", wall.escape_debug()))?;
+        topology.wall_time = Some(parsed);
+    }
+    Ok(())
+}
+
+/// Whether `path` names a `.sim` file rather than a parfile.
+pub(crate) fn is_sim_file(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "sim")
+}
+
+/// Simulation `req.name`, made from `.sim` `sim_file` (`req.parfile` is
+/// not read): its parfile written to `<installation>/imports/`, which the
+/// simulation copies, and `knobs`, the values for its inputs, set as its own.
+pub(crate) fn create_from_sim(
+    ctx: &Ctx,
+    machine: &crate::mdb::Machine,
+    inst: &Installation,
+    sim_file: &SimFile,
+    knobs: IndexMap<String, String>,
+    req: &crate::sim::CreateRequest,
+) -> Res<crate::sim::Simulation> {
+    let imports = inst.root.join("imports");
+    std::fs::create_dir_all(&imports).with_context(|| format!("Failed to create '{}'", imports.display()))?;
+    let parfile = imports.join(&sim_file.parfile.filename);
+    crate::cow::Cow::at(&inst.root)?.before_replace(&parfile)?;
+    std::fs::write(&parfile, &sim_file.parfile.text)
+        .with_context(|| format!("Failed to write '{}'", parfile.display()))?;
+    let mut sim = crate::sim::create(ctx, machine, inst, &crate::sim::CreateRequest { parfile: &parfile, ..*req })?;
+    if !knobs.is_empty() {
+        sim.set_knobs(knobs)?;
+    }
+    Ok(sim)
+}
+
+/// Check `.sim` `sim_file`, read from `file`, against config `config`
+/// (default: the active config) of installation `inst`, and settle its
+/// inputs: what a `.sim` given where a parfile goes (`sim submit`, `sim
+/// run`; §8.3) needs before [`create_from_sim`]. The config's binary must
+/// have been built from the file's code (see [`config_differences`]). An
+/// installation made from the file passes as long as it still has that
+/// code, and so does any other that happens to. `force` turns a mismatch
+/// into a note. The inputs are settled as `import` settles them, without
+/// `--input`: a download, else the user's global knob, else asked for on a
+/// terminal. Returns the values for the simulation's own knobs.
+pub(crate) fn sim_file_for_config(
+    ctx: &Ctx,
+    inst: &Installation,
+    file: &Path,
+    sim_file: &SimFile,
+    config: Option<&str>,
+    force: bool,
+) -> Res<IndexMap<String, String>> {
+    let config = match config {
+        Some(c) => c.to_owned(),
+        None => inst.meta()?.active_config()?.to_owned(),
+    };
+    let Some(cfg) = crate::build::ConfigMeta::load(&inst.cactus_root()?, &config)? else {
+        bail!("Config \"{config}\" has never been built (see `cactup config list`)");
+    };
+    let differences = config_differences(inst, &cfg, sim_file)?;
+    if !differences.is_empty() {
+        // Said when the installation was made from this very file: it has
+        // changed since.
+        let canonical = |p: &Path| std::fs::canonicalize(p).ok();
+        let recorded = ctx.db.read()?.installations.get(&inst.alias).and_then(|e| e.simfile.clone());
+        let made_from_it = recorded.and_then(|f| canonical(Path::new(&f))).is_some_and(|f| Some(f) == canonical(file));
+        let head = if made_from_it {
+            format!("Installation {} was made from '{}', but config {config} no longer matches it:", inst.alias, file.display())
+        } else {
+            format!("Config {config} does not match '{}':", file.display())
+        };
+        let lines = differences.join("\n  ");
+        if !force {
+            bail!(
+                "{head}\n  {lines}\nImport it with `cactup import {}` to build it at its pins, or pass -f.",
+                paste_word(&file.display().to_string())
+            );
+        }
+        println!("{} {head}\n  {lines}", "note:".yellow().bold());
+    }
+    let repo = repo_source(ctx, sim_file, &[])?;
+    settle_inputs(ctx, &sim_file.inputs, &[], std::io::stdin().is_terminal(), false, repo.as_ref())
 }
 
 /// `word` as it can be pasted into a shell and read back as itself: bare when
