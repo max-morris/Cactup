@@ -2370,11 +2370,13 @@ redistributed:
 
 ## 6. Templating / variable substitution
 
-Per D7, cactup implements **literal `@NAME@` replacement plus two computed
-token families**, `ENV` and `KNOB`, each in four forms:
+Per D7, cactup implements **literal `@NAME@` replacement, a variable's own
+drop-line form, plus two computed token families**, `ENV` and `KNOB`, each in
+four forms:
 
 | Token | Value |
 |---|---|
+| `@NAME-OR-DROP-LINE@` | the variable `NAME`, as `@NAME@`; an empty string, `0` or false removes the whole line holding the token |
 | `@ENV(NAME)@` | environment variable `NAME`; unset or **empty** is a hard error, never an empty splice |
 | `@ENV-OPTIONAL(NAME)@` | `NAME`, or the empty string when unset/empty |
 | `@ENV-OPTIONAL(NAME, default)@` | `NAME`, or `default` when unset/empty |
@@ -2400,12 +2402,24 @@ variable set; a set without one (MDB `[paths]`, ad-hoc sets) rejects every
 reading as unset. The required `@KNOB(allocation)@` refusal names `-a` as well
 as `-K`, since `-a ACCOUNT` is shorthand for `-K allocation=ACCOUNT` (§8.5).
 
-**Drop-line forms** (MDB generation 5). An `-OR-DROP-LINE` token whose value is
-set and non-empty is replaced exactly as the required form would be; unset or
-empty, the whole source line holding it is removed, newline included — for a
-directive that must not go out with an empty value (`#SBATCH -A
-@KNOB-OR-DROP-LINE(allocation)@`: a bare `#SBATCH -A ` makes sbatch read the
-next directive as the account). Rules:
+**Drop-line forms** (MDB generation 5; the variable form, generation 6). An
+`-OR-DROP-LINE` token whose value is set and non-empty is replaced exactly as
+the required form would be; unset or empty, the whole source line holding it
+is removed, newline included — for a directive that must not go out with an
+empty value (`#SBATCH -A @KNOB-OR-DROP-LINE(allocation)@`: a bare
+`#SBATCH -A ` makes sbatch read the next directive as the account). A
+variable's form, `@NAME-OR-DROP-LINE@`, is replaced as `@NAME@` is, and
+drops its line for an empty string, the number `0` or false
+(`VarValue::is_empty`):
+`#SBATCH -d afterany:@CHAINED_JOB_ID-OR-DROP-LINE@` goes when there is
+nothing to chain to,
+`#SBATCH --gpus-per-task=@GPUS_PER_TASK-OR-DROP-LINE@` when the job uses no
+GPU, and
+`#SBATCH --mail-type=ALL --mail-user=@EMAIL-OR-DROP-LINE@` takes both mail
+options with it when no email is set. An unknown `NAME` is an error, as for `@NAME@`; `ENV` and
+`KNOB` are not variables, so `@KNOB-OR-DROP-LINE@` stays a malformed computed
+token. A variable has no `-OPTIONAL` form (it is always set). Rules, for every
+drop-line form:
 - A line with several drop tokens goes if any of them is empty.
 - Every other token on a dropped line is still substituted, and still fails
   (an unknown `@NAME@`, say); its output goes with the line.
@@ -2427,7 +2441,8 @@ next directive as the account). Rules:
   `"…"` string spanning lines.
   A mid-line value inside a quoted command (the qbc/db1 runscripts' `srun -A`)
   is not a line to drop; those keep a shell `${alloc:+-A …}` instead.
-- `.py` scripts take no tokens: `knob(name, "")` and an `if` do the same.
+- `.py` scripts take no tokens: `knob(name, "")` (or the variable) and an
+  `if` do the same.
 - `VarSet::check`, which is lenient about an unset `@ENV(…)@`, keeps such a
   line rather than dropping it.
 
@@ -2435,10 +2450,12 @@ next directive as the account). Rules:
 knows (TACC/LRZ-style hashed storage roots in `[paths]`, §4.2); because of
 it, `[paths]` values are resolved at **use time** (`Meta::resolved_paths`),
 not at MDB load, so entries for other machines still load and validate
-everywhere. There is no expression evaluation and no ternary sugar. Any MDB
-script that needs conditional logic (e.g. simfactory's
-`@("@CHAINED_JOB_ID@" != "" ? "-d afterany:@CHAINED_JOB_ID@" : "")@`) is
-rewritten as a Python `.py` script.
+everywhere. There is no expression evaluation and no ternary sugar.
+simfactory's commonest conditional,
+`@("@CHAINED_JOB_ID@" != "" ? "-d afterany:@CHAINED_JOB_ID@" : "")@`, is a
+drop-line token (`-d afterany:@CHAINED_JOB_ID-OR-DROP-LINE@` on a line of its
+own); any MDB script that needs more (arithmetic, a choice between values, a
+refusal) is rewritten as a Python `.py` script.
 
 **Submit-time check (`VarSet::check`).** `sim submit`/`sim run` dry-run a
 `.par` parfile against the assembled variable set *before* creating the
@@ -7141,6 +7158,9 @@ inputs (§8.9). *Generation 5* adds the drop-line tokens
 say whether they need it: required ones refuse a submit with none
 (`@KNOB(allocation)@`, or a `.py` `CactupError`), optional ones leave the
 account line out (`@KNOB-OR-DROP-LINE(allocation)@`, or a `.py` `if`).
+*Generation 6* adds a variable's drop-line form `@NAME-OR-DROP-LINE@` (§6);
+the 41 in-repo `.py` scripts whose only logic was a line written when
+`EMAIL` or `CHAINED_JOB_ID` is set, or none at all, are `.sh` scripts again.
 `mdb/GENERATIONS.md` carries the step-by-step overlay recipe for each.
 
 **Overlays** (`~/.cactup/machines/<name>/meta.toml`) carry

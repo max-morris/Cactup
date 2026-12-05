@@ -123,6 +123,9 @@ The same engine expands submit/run scripts, build submit scripts, optionlists,
 
 - `@NAME@` — the variable's value. An unknown name is an error, never a
   silent leak (this catches the `@QEUEUE@` class of typo).
+- `@NAME-OR-DROP-LINE@` — the variable's value too, but when that is an
+  empty string, `0` or false, the **whole line** is removed instead (see
+  drop-line tokens below).
 - `@@` — a literal `@`. The result is never re-scanned, so `@@NAME@@` yields
   the literal text `@NAME@`.
 - A lone `@` that is neither of the above is an error.
@@ -175,7 +178,23 @@ next directive", so a machine where an account is optional writes:
 With an allocation set (`cactup knob allocation ACCOUNT`, or `-a ACCOUNT` for
 one command) the line reads `#SBATCH -A ACCOUNT`; with none, it is not there at
 all. A machine that requires an account writes `@KNOB(allocation)@` instead,
-and a submit with none refuses before anything is queued. The rules:
+and a submit with none refuses before anything is queued.
+
+Any variable has a drop-line form as well, `@NAME-OR-DROP-LINE@`. It drops
+its line when the value is an empty string, the number `0` or false, so the
+usual conditional directives need no Python:
+
+```bash
+#SBATCH -d afterany:@CHAINED_JOB_ID-OR-DROP-LINE@
+#SBATCH --mail-type=ALL --mail-user=@EMAIL-OR-DROP-LINE@
+#SBATCH --gpus-per-task=@GPUS_PER_TASK-OR-DROP-LINE@
+```
+
+The dependency line goes when there is no job to chain to (the first
+segment of a chain), the mail line when no email is set (both options share
+the line, so they go together), and the GPU line when the job uses none.
+
+The rules, for every drop-line token:
 
 - If a line has several drop-line tokens and any of them is empty, the line
   goes. The other tokens on it are still checked (an unknown `@NAME@` is
@@ -196,7 +215,8 @@ and a submit with none refuses before anything is queued. The rules:
   can't use one. Use a shell expansion there instead:
   `alloc='@KNOB-OPTIONAL(allocation)@'`, then `${alloc:+-A "$alloc"}`.
 
-Drop-line tokens need MDB generation 5 or later.
+`@KNOB-OR-DROP-LINE(…)@` and `@ENV-OR-DROP-LINE(…)@` need MDB generation 5
+or later, `@NAME-OR-DROP-LINE@` generation 6 or later.
 
 The **default value** is written one of three ways:
 
@@ -374,6 +394,11 @@ env-setup (after the shebang for runscripts, after the leading `#`-directive
 block for submitscripts), and that expanded text *is* the script.
 
 ### Python (`.py`)
+
+Reach for Python when the script must compute something: a count from two
+variables, a value chosen by queue, a refusal for a layout the site rejects.
+A line that is there only when a variable is set needs no Python; a `.sh`
+script writes it with `@NAME-OR-DROP-LINE@`.
 
 `.py` scripts are **not** `@VAR@`-substituted. cactup runs the file with
 `python3`, handing it the variable set as JSON on stdin; a prelude binds every

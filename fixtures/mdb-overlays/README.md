@@ -15,6 +15,7 @@ to N, run against that same commit's own `mdb/`:
 | 2 | `ec7ec7a` | the same five |
 | 3 | `17ef80f` | the five plus rostam |
 | 4 | `13928d4` | the six |
+| 5 | `6c2b87b` | the six (the last commit before the bump to 6) |
 
 `rostam` is not in the MDB before generation 3, so gens 1 and 2 lack it.
 

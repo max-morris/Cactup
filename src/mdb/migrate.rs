@@ -75,6 +75,10 @@ pub static STEPS: &[Step] = &[
     // 4 → 5: scripts untouched: `@ALLOCATION@`/`ALLOCATION` still work, and
     // their new meaning comes from the binary, whatever the overlay says.
     Step { run: raise, optional: true },
+    // 5 → 6: a variable's `@NAME-OR-DROP-LINE@` is new; no generation-5
+    // script can hold one (it was a stray `@` there), so nothing changes.
+    // Rewriting a `.py` script as `.sh` is the optional step.
+    Step { run: raise, optional: true },
 ];
 
 /// Why the transaction did not finish: a step (or a file the steps need)

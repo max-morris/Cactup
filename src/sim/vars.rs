@@ -2317,11 +2317,13 @@ mod tests {
                     )
                     .unwrap();
                     set_topology_vars(&mut v, &topo, "job");
-                    // A script's set always carries the knob snapshot.
-                    v.set_knobs(Default::default());
+                    // A script's set always carries the knob snapshot; a
+                    // machine that requires an allocation reads it.
+                    v.set_knobs([("allocation".to_owned(), "acct".to_owned())].into_iter().collect());
                     for token in body.split('@').skip(1).step_by(2) {
                         // Fill everything this template names that isn't ours,
                         // so the assertion is about GPUS_PER_TASK alone.
+                        let token = token.strip_suffix("-OR-DROP-LINE").unwrap_or(token);
                         if v.get(token).is_none() {
                             v.set(token, "x");
                         }

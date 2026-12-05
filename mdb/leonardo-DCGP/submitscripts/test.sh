@@ -1,0 +1,28 @@
+#! /bin/bash
+# LEONARDO DCGP TEST submitscript (script "test") — marked test = true in
+# meta.toml (design §11.2). Same #SBATCH header as submitscripts/default.sh
+# but WITHOUT restart chaining (a testsuite is one-shot — no recovery, no
+# chain, design §11.6); the payload re-invokes `cactup test run` on the
+# compute node with the §11.6 locator flags (--test-dir + --results-id)
+# instead of `sim run`.
+#
+# The mail directives share one line, which @EMAIL-OR-DROP-LINE@ drops when no
+# email is set (design §6.1).
+#
+# Account required: CINECA rejects a job without an account. The allocation
+# knob, which -a sets for one command; with none, cactup refuses before
+# submitting, naming both.
+#SBATCH -A @KNOB(allocation)@
+#SBATCH -p @QUEUE@
+#SBATCH -t @WALLTIME@
+#SBATCH --mem 494000MB
+#SBATCH --nodes @NODES@
+#SBATCH --ntasks-per-node @TASKS_PER_NODE@
+#SBATCH --cpus-per-task @CPUS_PER_TASK@
+#SBATCH -J @TEST_NAME@
+#SBATCH --mail-type=ALL --mail-user=@EMAIL-OR-DROP-LINE@
+#SBATCH -o @STDOUT_FILE@
+#SBATCH -e @STDERR_FILE@
+sleep 10
+cd @SOURCEDIR@
+exec @CACTUP@ test run @TEST_NAME@ --installation=@ALIAS@ --test-dir=@TEST_DIR@ --machine=@MACHINE@ --results-id=@RESULTS_ID@

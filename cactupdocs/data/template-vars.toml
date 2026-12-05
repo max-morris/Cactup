@@ -5,7 +5,7 @@ description = "Installation alias"
 description = "Account/allocation to charge: the allocation knob, which -a sets for one command (prefer @KNOB(allocation)@ or @KNOB-OR-DROP-LINE(allocation)@)"
 
 [CHAINED_JOB_ID]
-description = "Job id of the previous segment in a chained multi-segment walltime run"
+description = "Job id of the previous segment in a chained multi-segment walltime run; empty for the first (use @CHAINED_JOB_ID-OR-DROP-LINE@)"
 
 [CHECKPOINT_WALLTIME]
 description = "Checkpoint-hint deadline (hard walltime minus buffer)"
@@ -32,7 +32,7 @@ description = "Threads (CPUs) per MPI task"
 description = "Debugger launch command"
 
 [EMAIL]
-description = "Notification email address"
+description = "Notification email address; empty when none is set (use @EMAIL-OR-DROP-LINE@)"
 
 [ENV_SETUP]
 description = "Resolved environment-setup shell block for the phase, followed by its provisioning steps"
