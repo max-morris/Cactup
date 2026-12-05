@@ -27,20 +27,28 @@ pub fn dispatch(ctx: &Ctx, args: ImportArgs) -> Res<()> {
     let mut summary = Summary::default();
     let result = import(ctx, &args, &mut summary);
     summary.print(result.is_ok());
-    result
+    // The way on ends the error, below the scheduler's or the build's words.
+    result.map_err(|e| match summary.next_after_failure() {
+        Some(next) => anyhow!("{e:#}\n{next}"),
+        None => e,
+    })
 }
 
 /// What an import changed, step by step, for the summary printed at its
 /// end, whether it finished or not.
 #[derive(Default)]
 struct Summary {
-    /// The step running now, as "the build".
+    /// The step running now, as "building".
     step: &'static str,
     /// What was done: a label, and what happened to it.
     done: Vec<(&'static str, String)>,
     /// A line to end with: the command that goes on from here.
     next: Option<String>,
 }
+
+/// The steps after which the same import, run again, goes on from where it
+/// stopped: up to the simulation, which it reuses while never started.
+const RESUMABLE: [&str; 3] = ["fetching the sources", "building", "creating the simulation"];
 
 impl Summary {
     fn at(&mut self, step: &'static str) {
@@ -51,6 +59,17 @@ impl Summary {
         self.done.push((what, how));
     }
 
+    /// What a failed import says to do next: the start again when the
+    /// simulation exists, else the same import again once something was
+    /// done and it can go on from there.
+    fn next_after_failure(&self) -> Option<String> {
+        if let Some(next) = &self.next {
+            return Some(next.clone());
+        }
+        let resumable = !self.done.is_empty() && RESUMABLE.contains(&self.step) && !gix::interrupt::is_triggered();
+        resumable.then(|| "Run the same import again once that is fixed.".to_owned())
+    }
+
     fn print(&self, finished: bool) {
         print!("\n{}", self.render(finished));
     }
@@ -58,14 +77,15 @@ impl Summary {
     fn render(&self, finished: bool) -> String {
         let mut out = match (finished, self.done.is_empty()) {
             (true, _) => format!("{}\n", "Imported:".bold()),
-            (false, true) => format!("Import stopped at {}. Nothing was changed.\n", self.step),
-            (false, false) => format!("Import stopped at {}. Done before that:\n", self.step),
+            (false, true) => format!("Import stopped while {}.\nNothing was changed.\n", self.step),
+            (false, false) => format!("Import stopped while {}.\nDone before that:\n", self.step),
         };
         let width = self.done.iter().map(|(what, _)| what.len()).max().unwrap_or(0);
         for (what, how) in &self.done {
             out.push_str(&format!("  {what:<width$}  {how}\n"));
         }
-        if let Some(next) = &self.next {
+        // A failed import ends its error with it instead.
+        if let Some(next) = self.next.as_ref().filter(|_| finished) {
             out.push_str(&format!("{next}\n"));
         }
         out
@@ -83,7 +103,7 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
     let name = sim_file.sim.name.clone();
     let config = args.config.clone().unwrap_or_else(|| name.clone());
     let sim_name = args.sim.clone().unwrap_or_else(|| name.clone());
-    summary.at("the checks");
+    summary.at("checking the installations");
     // An installation that already has exactly this code is used as it is,
     // rather than a second copy of the same tree. With --in-place, the
     // installation named by -I, else the active one, is brought to the
@@ -116,12 +136,12 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
     let interactive = !args.yes && std::io::stdin().is_terminal();
 
     // 1. The inputs, before anything long runs.
-    summary.at("the inputs");
+    summary.at("getting the inputs");
     let repo = repo_source(ctx, &sim_file, &args.inputs)?;
     let knobs = settle_inputs(ctx, &sim_file.inputs, &args.inputs, interactive, args.yes, repo.as_ref())?;
 
     // 2. The sources, at their pins.
-    summary.at("the sources");
+    summary.at("fetching the sources");
     let inst_ctx = Ctx {
         globals: crate::args::GlobalOpts { installation: Some(alias.clone()), ..ctx.globals.clone() },
         db: ctx.db.clone(),
@@ -130,10 +150,10 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
         Some(alias) if in_place => {
             let inst = Installation::resolve(&inst_ctx)?;
             refetch_to_pins(&inst_ctx, &inst, &path, &sim_file)?;
-            summary.did("installation", format!("{} refetched to the file's pins", alias.bold()));
+            summary.did("installation", format!("{} refetched to the commits pinned by the file", alias.bold()));
         }
         Some(alias) => {
-            println!("Using installation {}, which has the file's sources at its pins.", alias.bold());
+            println!("Installation {} matches the file.", alias.bold());
             summary.did("installation", format!("{} used as it was", alias.bold()));
         }
         None => {
@@ -164,7 +184,7 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
     let ctx = inst_ctx;
 
     // 3. The build: in the foreground, or queued and waited for.
-    summary.at("the build");
+    summary.at("building");
     let cactus_root = Installation::resolve(&ctx)?.cactus_root()?;
     let build_id = || -> Res<Option<String>> {
         Ok(crate::build::ConfigMeta::load(&cactus_root, &config)?.map(|c| c.build_id))
@@ -185,22 +205,11 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
     summary.at("creating the simulation");
     let inst = Installation::resolve(&ctx)?;
     let machine = super::machine::resolve(&ctx)?;
-    let sim = create_from_sim(
-        &ctx,
-        &machine,
-        &inst,
-        &sim_file,
-        knobs,
-        &crate::sim::CreateRequest {
-            force: false,
-            ignore_machine: false,
-            name: &sim_name,
-            parfile: Path::new(""),
-            config: Some(&config),
-            sim_dir: None,
-        },
-    )?;
-    summary.did("simulation", format!("{} created at '{}'", sim_name.bold(), sim.dir.display()));
+    let (sim, created) = simulation_for(&ctx, &machine, &inst, &sim_file, knobs, &sim_name, &config)?;
+    summary.did("simulation", match created {
+        true => format!("{} created at '{}'", sim_name.bold(), sim.dir.display()),
+        false => format!("{} used as it was, never started", sim_name.bold()),
+    });
 
     // 5. Started, or the command that starts it.
     let topology = start_args(&sim_file, args);
@@ -211,10 +220,10 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
     let submit = words.map(|w| paste_word(&w)).collect::<Vec<_>>().join(" ");
     if !(args.submit || args.run) {
         summary.did("start", "not started".to_owned());
-        summary.next = Some(format!("Submit it with {}", submit.bold()));
+        summary.next = Some(format!("Submit it with `{submit}`."));
         return Ok(());
     }
-    summary.at(if args.submit { "the submit" } else { "the run" });
+    summary.at(if args.submit { "submitting" } else { "running" });
     let before = crate::sim::restart::list_ids(&sim.dir)?;
     let started = match started_command(&sim_file, args, &sim_name)? {
         Commands::Sim(SimCommand::Submit(start)) => crate::sim::start::submit(&ctx, start),
@@ -232,7 +241,7 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
         summary.did("start", how);
     }
     if started.is_err() && args.submit {
-        summary.next = Some(format!("Submit it again with {}", submit.bold()));
+        summary.next = Some(format!("Submit it again with `{submit}`."));
     }
     started
 }
@@ -291,7 +300,7 @@ fn matching_installation(ctx: &Ctx, sim: &SimFile) -> Res<Option<String>> {
         let differences = differences(&inst, sim)?;
         if !differences.is_empty() {
             bail!(
-                "Installation {alias} does not match the file:\n  {}\nOmit -I to install a copy at the file's pins, or pass --in-place to refetch it to them.",
+                "Installation {alias} does not match the file:\n  {}\nOmit -I to install a copy at the commits pinned by the file, or pass --in-place to refetch it to them.",
                 differences.join("\n  ")
             );
         }
@@ -475,6 +484,41 @@ pub(crate) fn is_sim_file(path: &Path) -> bool {
 /// Simulation `req.name`, made from `.sim` `sim_file` (`req.parfile` is
 /// not read): its parfile written to `<installation>/imports/`, which the
 /// simulation copies, and `knobs`, the values for its inputs, set as its own.
+/// The simulation of import step 4, and whether it was created now: the
+/// one named `name` when the same import made it before and it has never
+/// started (the same parfile, for `config`), else a new one. A simulation
+/// of that name made otherwise stops the import.
+pub(crate) fn simulation_for(
+    ctx: &Ctx,
+    machine: &crate::mdb::Machine,
+    inst: &Installation,
+    sim_file: &SimFile,
+    knobs: IndexMap<String, String>,
+    name: &str,
+    config: &str,
+) -> Res<(crate::sim::Simulation, bool)> {
+    if inst.simulations()?.simulations.contains_key(name) {
+        let mut sim = crate::sim::Simulation::locate(inst, name)?;
+        let par = &sim_file.parfile;
+        if !crate::sim::start::never_started_from(inst, &sim, &par.filename, par.text.as_bytes(), Some(config))? {
+            bail!("Simulation {name} already exists\nPass --sim to name the new one.");
+        }
+        if !knobs.is_empty() {
+            sim.set_knobs(knobs)?;
+        }
+        return Ok((sim, false));
+    }
+    let req = crate::sim::CreateRequest {
+        force: false,
+        ignore_machine: false,
+        name,
+        parfile: Path::new(""),
+        config: Some(config),
+        sim_dir: None,
+    };
+    Ok((create_from_sim(ctx, machine, inst, sim_file, knobs, &req)?, true))
+}
+
 pub(crate) fn create_from_sim(
     ctx: &Ctx,
     machine: &crate::mdb::Machine,
@@ -1236,22 +1280,23 @@ pub(crate) mod tests {
     fn the_summary_names_what_changed_and_where_it_stopped() {
         colored::control::set_override(false);
         let mut summary = Summary::default();
-        summary.at("the inputs");
-        assert_eq!(summary.render(false), "Import stopped at the inputs. Nothing was changed.\n");
-        summary.at("the build");
+        summary.at("getting the inputs");
+        assert_eq!(summary.render(false), "Import stopped while getting the inputs.\nNothing was changed.\n");
+        summary.at("building");
         summary.did("installation", "bhns installed at '/i'".to_owned());
         assert_eq!(
             summary.render(false),
-            "Import stopped at the build. Done before that:\n  installation  bhns installed at '/i'\n"
+            "Import stopped while building.\nDone before that:\n  installation  bhns installed at '/i'\n"
         );
+        assert_eq!(summary.next_after_failure().as_deref(), Some("Run the same import again once that is fixed."));
         summary.did("config", "bhns built".to_owned());
         summary.did("simulation", "bhns created at '/s'".to_owned());
         summary.did("start", "not started".to_owned());
-        summary.next = Some("Submit it with cactup -I bhns sim submit bhns".to_owned());
+        summary.next = Some("Submit it with `cactup -I bhns sim submit bhns`.".to_owned());
         assert_eq!(
             summary.render(true),
             "Imported:\n  installation  bhns installed at '/i'\n  config        bhns built\n  \
-             simulation    bhns created at '/s'\n  start         not started\nSubmit it with cactup -I bhns sim submit bhns\n"
+             simulation    bhns created at '/s'\n  start         not started\nSubmit it with `cactup -I bhns sim submit bhns`.\n"
         );
     }
 

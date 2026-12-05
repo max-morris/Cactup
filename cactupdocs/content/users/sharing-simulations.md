@@ -245,14 +245,22 @@ installation do not matter. Name the installation with `-I` to insist on it
 
 To import into an installation that you already have, even one at other
 commits, pass `--in-place`: the installation named with `-I` (else the
-active one) is refetched to the file's pins, keeping the packages that you
+active one) is refetched to the commits pinned by the file, keeping the packages that you
 added to it. A repository with uncommitted changes is never overwritten:
 the import stops and says which, and how to refetch over them.
 
 Whether it finishes or not, `import` ends with a summary of what it changed:
 the installation that it made, refetched or used, the config that it built,
 the simulation that it created, and what it started. A failed import says
-at which step it stopped; what it lists was done before that.
+at which step it stopped; what it lists was done before that. Its error
+then says how to go on.
+
+When an import stops, fix the cause and run the same command again: it goes
+on from where it stopped. It uses the installation that it made, builds the
+config unless that is done, and uses the simulation that it created as long
+as it has never started. A build job refused by the queue (a wrong
+`--allocation`, say) leaves nothing to clean up. A simulation of that name
+that has started stops it; name a new one with `--sim`.
 
 You can also just install the sources:
 
