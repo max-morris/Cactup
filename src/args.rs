@@ -909,7 +909,7 @@ pub(crate) struct BuildOpts {
     #[clap(long, value_name = "PATH")]
     pub thornlist: Option<PathBuf>,
     // §4.4
-    /// Optionlist flavor (required if the machine has several and no default).
+    /// Build flavor (required if the machine has several and no default).
     #[clap(long, value_name = "FLAVOR")]
     pub flavor: Option<String>,
     // §4.4, §7.8
@@ -1451,7 +1451,7 @@ pub(crate) struct ImportArgs {
     /// Name of the simulation (default: the .sim's name).
     #[clap(long, value_name = "NAME")]
     pub sim: Option<String>,
-    /// Optionlist flavor (required if the machine has several and no default).
+    /// Build flavor (required if the machine has several and no default).
     #[clap(long, value_name = "FLAVOR")]
     pub flavor: Option<String>,
     // §7.6: passed to the import's build, which runs with or without --submit/--run.
@@ -1897,7 +1897,7 @@ pub(crate) enum MachineCommand {
     /// Show the machine that this host resolves to, or a named one
     Show {
         name: Option<String>,
-        /// List the machine's optionlist flavors instead of its summary.
+        /// List the machine's flavors instead of its summary.
         #[clap(long)]
         flavors: bool,
     },

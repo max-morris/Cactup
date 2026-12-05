@@ -538,12 +538,12 @@ fn print_summary(machine: &Machine, mdb: &Mdb) -> Res<()> {
     Ok(())
 }
 
-/// `cactup machine show [name] --flavors`: the machine's optionlist flavors
+/// `cactup machine show [name] --flavors`: the machine's flavors
 /// with their `[cactup]` header details (description, the queues the binary
 /// runs on, gpu/default markers, universe, per-flavor thorn toggles).
 fn show_flavors(machine: &Machine) -> Res<()> {
     let listed = machine.flavors()?;
-    println!("{} ({:?} MDB) optionlist flavors:", machine.name.bold(), machine.layer);
+    println!("{} ({:?} MDB) flavors:", machine.name.bold(), machine.layer);
     if listed.is_empty() {
         println!("  {}", "(none)".bright_red());
         return Ok(());

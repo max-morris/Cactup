@@ -508,7 +508,7 @@ impl Machine {
         }
     }
 
-    /// The machine's optionlist flavors (§4.4): the stems of the `.toml`
+    /// The machine's flavors (§4.4): the stems of the `.toml`
     /// files in its `optionlists/` directory, sorted. There is no list of
     /// them to keep in sync — the directory is the list.
     pub fn flavors(&self) -> Res<Vec<String>> {
@@ -532,7 +532,25 @@ impl Machine {
         Ok(flavors)
     }
 
-    /// Select the optionlist flavor for a build (§4.4): explicit `--flavor`
+    /// The flavor that a config recorded as `recorded` is now: `recorded`
+    /// itself while this machine has it, else the flavor that it was renamed
+    /// to ([`FLAVOR_RENAMES`]). `None` when the machine has neither.
+    pub fn recorded_flavor(&self, recorded: &str) -> Res<Option<String>> {
+        let listed = self.flavors()?;
+        if listed.iter().any(|f| f == recorded) {
+            return Ok(Some(recorded.to_owned()));
+        }
+        // Tests rename a flavor of their own machine, `fake`.
+        let test: &[(&str, &str, &str)] = if cfg!(test) { &[("fake", "renamed", "cuda")] } else { &[] };
+        Ok(FLAVOR_RENAMES
+            .iter()
+            .chain(test)
+            .find(|(machine, old, _)| *machine == self.name && *old == recorded)
+            .map(|(_, _, new)| (*new).to_owned())
+            .filter(|new| listed.contains(new)))
+    }
+
+    /// Select the flavor for a build (§4.4): explicit `--flavor`
     /// if given; else the sole flavor; else the sole `default = true` one.
     pub fn select_optionlist(&self, explicit: Option<&str>) -> Res<String> {
         let listed = self.flavors()?;
@@ -542,7 +560,7 @@ impl Machine {
                 .iter()
                 .find(|n| *n == name)
                 .cloned()
-                .ok_or_else(|| anyhow!("No optionlist flavor named \"{name}\" (known: {})", listed.join(", ")));
+                .ok_or_else(|| anyhow!("No flavor named \"{name}\" (known: {})", listed.join(", ")));
         }
 
         if let [single] = listed.as_slice() {
@@ -559,7 +577,7 @@ impl Machine {
         }
         match defaults.as_slice() {
             [single] => Ok((*single).clone()),
-            [] if listed.is_empty() => bail!("Machine \"{}\" has no optionlist flavor", self.name),
+            [] if listed.is_empty() => bail!("Machine \"{}\" has no flavor", self.name),
             // No default: every build names its flavor (§4.4). The list says
             // what each one is, so the choice is made knowingly.
             [] => {
@@ -573,13 +591,13 @@ impl Machine {
                     })
                     .collect();
                 bail!(
-                    "Machine \"{}\" has several optionlist flavors and no default.\n{}\nPick one with --flavor.",
+                    "Machine \"{}\" has several flavors and no default.\n{}\nPick one with --flavor.",
                     self.name,
                     lines.join("\n")
                 )
             }
             several => bail!(
-                "Machine \"{}\" marks several optionlist flavors default = true ({}); \
+                "Machine \"{}\" marks several flavors default = true ({}); \
                  pick one with --flavor", // §4.4
                 self.name,
                 several.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
@@ -587,6 +605,20 @@ impl Machine {
         }
     }
 }
+
+/// Flavors renamed in the MDB, as `(machine, old name, new name)`. A config
+/// records the name of its flavor, so one built before a rename follows it
+/// ([`Machine::recorded_flavor`]), and its next build records the new name.
+/// No migration step is needed: a binary that predates an entry refuses to
+/// rebuild such a config and names the flavors to pass to `--flavor`
+/// instead. Entries stay forever: a config may sit unbuilt for years.
+const FLAVOR_RENAMES: &[(&str, &str, &str)] = &[
+    // December 2026: a CUDA flavor named "default" read as the default,
+    // which it stopped being beside the `cpu` flavor (§4.4).
+    ("qbd", "default", "cuda"),
+    ("athena", "default", "cuda"),
+    ("saturn", "default", "cuda"),
+];
 
 /// A resolved script file.
 #[derive(Debug, Clone)]
@@ -1128,6 +1160,26 @@ mod tests {
         fs::write(dir.join("submitscripts/default.sh"), "#!/bin/sh\n").unwrap();
     }
 
+    /// A config built from a flavor renamed since follows the rename; a
+    /// flavor that the machine still has is itself, and one that it lost is
+    /// nothing.
+    #[test]
+    fn a_recorded_flavor_follows_its_rename() {
+        let mdb = dev_mdb();
+        for name in ["qbd", "athena", "saturn"] {
+            let machine = mdb.load(name).unwrap();
+            assert_eq!(machine.flavors().unwrap(), ["cpu", "cuda"], "{name}");
+            assert_eq!(machine.recorded_flavor("default").unwrap().as_deref(), Some("cuda"), "{name}");
+            assert_eq!(machine.recorded_flavor("cpu").unwrap().as_deref(), Some("cpu"), "{name}");
+            assert_eq!(machine.recorded_flavor("gone").unwrap(), None, "{name}");
+        }
+        // Only on the machines that renamed it.
+        let mel5 = mdb.load("mel5").unwrap();
+        assert_eq!(mel5.recorded_flavor("default").unwrap().as_deref(), Some("default"));
+        let rostam = mdb.load("rostam").unwrap();
+        assert_eq!(rostam.recorded_flavor("default").unwrap(), None);
+    }
+
     /// A machine's flavors are its `optionlists/*.toml` files, sorted — no
     /// list in meta.toml to keep in sync. Anything else in the directory
     /// (another extension, a hidden file, a subdirectory) is not a flavor.
@@ -1147,7 +1199,7 @@ mod tests {
         // No default: the refusal lists each flavor, with its description.
         assert_eq!(
             err,
-            "Machine \"box\" has several optionlist flavors and no default.\n  \
+            "Machine \"box\" has several flavors and no default.\n  \
              cuda     GPU build\n  default\nPick one with --flavor."
         );
         assert_eq!(machine.select_optionlist(Some("cuda")).unwrap(), "cuda");

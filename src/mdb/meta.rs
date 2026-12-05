@@ -923,7 +923,7 @@ impl ScriptTable {
     /// borrows from the other — a testsuite needs a script written to run it,
     /// and a normal script lacks the variables a test run defines anyway. The
     /// queue is the only thing that picks a script: nothing a user names for
-    /// some other purpose (an optionlist flavor) can reach this, and there is
+    /// some other purpose (a flavor) can reach this, and there is
     /// no fallback script — a queue no script lists is an error naming the
     /// queues that are served.
     pub fn route(&self, queue: &str, universe: &str, test: bool) -> Res<(&str, &Route)> {

@@ -32,7 +32,7 @@ These were settled during design review and are treated as fixed below.
 | D9 | Optionlist on-disk format | **TOML + render step.** Optionlists are authored as TOML; cactup renders them to the native Cactus `NAME = value` optionlist before `make`. Render rules, the `VERSION` semantics, and ordering are specified in §7.8. |
 | D10 | Pre-existing simfactory simulation dirs | **Greenfield / ignore.** cactup manages only simulations it created. A directory is recognized as a cactup simulation **iff** it contains `.cactup/simulation.toml`. cactup neither reads nor migrates legacy `SIMFACTORY/` simulations. |
 | D11 | Global-DB locking | **Brief lock around DB access only.** The exclusive lock is held only while reading/mutating/persisting the database — never across a compile or a simulation run. Per-simulation coordination uses the simulation's own on-disk state, not the global lock (see §2.3). |
-| D12 | Optionlist flavor ↔ queue compatibility | **The optionlist flavor declares where its binary may run** (`[cactup.runs-on]`: `queues` and `gpu`). `sim submit`/`sim run` and `test run`/`test submit` enforce it; a `build submit` job's queue is never checked against it, since that job runs `make`, not the binary (see §4.4, §7.4, §7.9). |
+| D12 | Build flavor ↔ queue compatibility | **The flavor declares where its binary may run** (`[cactup.runs-on]`: `queues` and `gpu`). `sim submit`/`sim run` and `test run`/`test submit` enforce it; a `build submit` job's queue is never checked against it, since that job runs `make`, not the binary (see §4.4, §7.4, §7.9). |
 | D13 | Linking & system libraries | **Fully static MUSL binary.** cactup deploys to clusters as a single copyable binary: the release artifact targets `x86_64-unknown-linux-musl` and must stay fully statically linked (`ldd`: "statically linked"). No crate that binds a system shared library (no openssl/native-tls — reqwest uses rustls; no libgit2 — git is pure-Rust gix; no pkg-config'd C deps); C code a dependency compiles in statically at cargo-build time is fine. Our own code never uses the `libc` crate directly — OS facts come from `/proc` or std (e.g. §2.3's pid probing). What neither offers, the build cache's compiler wrapper (§18.4) gets from `rustix`: sending a signal to another process and waiting on it by pid (`kill(2)`, `waitpid(2)`). `rustix` makes Linux system calls itself, without libc, so the binary stays static: the point is not to depend on the system's C library, not to avoid system calls std happens not to wrap. |
 | D14 | Distribution, self-update & MDB generations | **CI builds, publishes and deploys; installed binaries keep themselves current.** Every passing `master` push builds static musl binaries for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (reused unchanged when no build input changed), publishes `mdb/` as the `mdb` git branch, and deploys docs + binaries + `cactup-init.sh` + `latest.json` to GitHub Pages. A binary is a **dist** build iff CI stamped it (`CACTUP_DIST=1`, build id, date); any local cargo build is a **dev** build (repo `mdb/`, no sync, no self-update). Dist builds clone the MDB into `~/.cactup/mdb`, sync the newest commit of their own **MDB generation** (warning loudly when a newer generation exists), and update themselves per the `autoupdate` knob (`auto`/`notify`/`off`). Each build lives at `~/.cactup/bin/cactup-<build>` behind a `bin/cactup` symlink and substitutes that path for `@CACTUP@`, so a job runs the exact build it was submitted with. The published MDB is the one on-disk artifact with a compatibility promise, and the generation is its only mechanism (§17). |
 | D15 | Shared build cache | **A compiler wrapper inside cactup, over an instance-wide store.** Objects one installation or configuration of an instance built are reused by the others whenever, and only when, compiling afresh would produce the same bytes. No existing compiler cache fits (none handles Fortran module files, and none shares a directory between hosts over NFS without POSIX locks), so cactup is its own: it stands in front of Cactus's object compiles, injected by a makefile fragment that leaves the optionlist and `config-data` untouched. The cache may only ever cost a miss: anything it does not fully understand compiles as if it were not there. Objects will be keyed by the cactup machine and by the host that compiles them, so that one filesystem spanning several architectures never mixes them, and nothing will be evicted automatically. On by default (knob `build-cache`, `serve`; decision 34); §18 says what it caches and how. |
@@ -1720,8 +1720,15 @@ word is retired for both.)
   chosen flavor is recorded in the config metadata (§7.4) and is
   **sticky**: later rebuilds of that config reuse it without the flag, and
   `--flavor` is repeated only to switch flavors, or to move a config back off a
-  `--optionlist` file (§7.8). A recorded flavor the machine has since dropped is
-  a hard error naming it, never a silent fallback.
+  `--optionlist` file (§7.8). A recorded flavor that the MDB has renamed is
+  followed through the binary's rename table (`FLAVOR_RENAMES` in
+  `src/mdb/mod.rs`: `qbd`, `athena` and `saturn` renamed `default` to `cuda`
+  in December 2026); the next build records the new name, and a sim reads the
+  renamed flavor's `default-queue`. Renaming a flavor needs an entry there
+  and no generation bump: a binary without the entry refuses to rebuild such
+  a config and lists the flavors for `--flavor`. A recorded flavor the
+  machine has since dropped is a hard error naming it, never a silent
+  fallback.
   `cactup build --optionlist PATH` displaces this selection entirely, building
   from a file outside the MDB — an MDB-shaped `.toml`, an `[options]`-only
   `.toml`, or a native Cactus `.cfg`. It is mutually exclusive with `--flavor`,
@@ -2871,7 +2878,7 @@ cactup config delta [<name>]       # divergence from the last build (§3.3)
   subcommand. `--thornlist` defaults to the thornlist the config was last
   built from (§7.5), falling back to
   `<Cactus root>/thornlists/installation-default.th` for a fresh config.
-  `--flavor` selects the optionlist flavor (required iff the machine has >1
+  `--flavor` selects the flavor (required iff the machine has >1
   flavor and none is marked default — §4.4).
   `--universe <U>` runs the build inside a declared universe (e.g. an Apptainer
   image), `--no-universe` forces the host context; both override the
@@ -2936,10 +2943,10 @@ locate the right attempt automatically; there is nothing to `tail` by hand.
 - **Submit/Run scripts are no longer baked into the config** at build time.
   simfactory copied a `SubmitScript`/`RunScript` into `configs/<name>/`; cactup
   routes the correct *script* at submit/run time based on the chosen queue
-  (§4.4). The config only owns the **optionlist flavor** (which genuinely
+  (§4.4). The config only owns the **flavor** (which genuinely
   affects the binary). This removes `remove-submitscript` and the
   `--no-submitscript` dance.
-- The optionlist flavor is chosen via `--flavor` and recorded in metadata.
+- The flavor is chosen via `--flavor` and recorded in metadata.
 
 ### 7.4 Config metadata (per-installation on-disk TOML — D6)
 
@@ -3123,7 +3130,7 @@ thorn (an uncommented thorn line — a line the list already carries as
 `#DISABLED` is not a conflict) that a `disabled-thorns` array then switches
 back off, `build prepare` prints a loud yellow warning naming each such thorn,
 the `disabled-thorns` entry that matched it, and which layer that entry came
-from: the machine (§7.5) or the selected optionlist flavor (§7.8). Without it
+from: the machine (§7.5) or the selected flavor (§7.8). Without it
 the drop is completely silent — the user asked for the thorn, the processed
 list quietly omits it, and the absence only surfaces much later as a missing
 thorn at runtime. The warning is informational; it never fails the build.
@@ -3353,7 +3360,7 @@ which ones are. The resolution order is:
    - a **flavor**, when the machine still has it. When the machine has since
      renamed or dropped it, this is a **hard error** naming the missing flavor
      and listing what the machine now offers ("config \"c\" was built with
-     optionlist flavor \"X\", which machine \"m\" no longer has (it now offers:
+     flavor \"X\", which machine \"m\" no longer has (it now offers:
      …) — pass --flavor to pick one of those, or --optionlist to build from a
      file") — there is nothing to fall back on, because a snapshot records the
      text one build used, not a standing definition of a flavor.
@@ -3612,7 +3619,7 @@ queues it.
 work splits into two phases with different privileges (D11):
 
 - **`prepare`** — everything that needs the MDB, the installation's git repos,
-  or the knobs: resolving the optionlist flavor and universe, resolving the
+  or the knobs: resolving the flavor and universe, resolving the
   thornlist and its machine/flavor thorn toggles, making the rebuild decision
   (§7.8), and staging the rendered optionlist, processed thornlist, and
   assembled `make` step list. This runs **only on the login node**, whether the
@@ -6492,7 +6499,7 @@ layout (§7.2), the make flow, the optionlist render (§7.8), and the metadata
 
 If you want the testsuite to run against a DEBUG binary (assertions / bounds
 checking, to surface errors the tests exist to catch), build the config with a
-DEBUG optionlist flavor: `cactup build <name> --flavor <debug>` (§4.4).
+DEBUG flavor: `cactup build <name> --flavor <debug>` (§4.4).
 mel5, for example, ships `default` (OPTIMISE, the implicit pick) and `debug`
 (DEBUG + OPTIMISE); the latter is just a normal flavor reached with
 `--flavor debug`.

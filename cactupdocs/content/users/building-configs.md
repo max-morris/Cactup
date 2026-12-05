@@ -1,11 +1,11 @@
 +++
 title = "Building Configs"
-description = "Build Cactus configurations with optionlist flavors, universes, and customized compiler settings"
+description = "Build Cactus configurations with flavors, universes, and customized compiler settings"
 +++
 
 # Building Cactus Configurations
 
-A Cactus **configuration** is a compiled Cactus executable built from your installation with specific thorns, compiler settings, and optionlist flavor. This guide covers everything that you need to know about building configs.
+A Cactus **configuration** is a compiled Cactus executable built from your installation with specific thorns, compiler settings, and a flavor. This guide covers everything that you need to know about building configs.
 
 ## Basic build
 
@@ -17,7 +17,7 @@ cactup build myconfig
 
 This creates a config named `myconfig` using:
 - The active Einstein Toolkit installation
-- The machine's default optionlist flavor
+- The machine's default flavor
 - Default compiler flags: **optimized** (optimization is the one build flag that is on by default), no debugging, no profiling
 
 On most machines that's the whole story: `make` runs right there in your
@@ -222,7 +222,7 @@ copies, rewritten on every build, so your edits there would be overwritten:
 - `cactup-thornlist.th` — cactup's processed copy, with the machine's
   `disabled-thorns`/`enabled-thorns` toggles applied. This is what cactup hands
   to Cactus. If your thornlist enables a thorn that the machine (or the
-  optionlist flavor you're building) lists in `disabled-thorns`, the build
+  flavor you're building) lists in `disabled-thorns`, the build
   prints a yellow warning naming the thorn and which of the two disabled it —
   the thorn will *not* be built, and that warning is your only notice.
 - `ThornList` — Cactus's own copy of that file, made by its build system. This
@@ -364,7 +364,7 @@ cactup build myconfig --virtual-executable /path/to/cactus_myconfig
 
 This skips `configure` and `make` entirely, useful when the executable was built elsewhere. It's a plain file copy, not a build, so it's rejected together with `build submit` — and, for the same reason, with `--block`, which has nothing queued to wait for — combine it with `build run` (or the plain `cactup build` foreground form) instead.
 
-## Optionlist flavors
+## Build flavors
 
 Your machine may provide multiple optionlists, called **flavors** — different compiler environments or configurations. For example:
 
@@ -539,7 +539,7 @@ This removes the config but does not touch existing simulations (though they may
 
 **Flavors** and **universes** allow machines to support diverse build environments without fragmenting the MDB (machine database). Here's how they work:
 
-### Optionlist flavors
+### Build flavors
 
 An **optionlist** is a TOML file specifying compiler flags, optimization levels, and enabled thorns. A machine can have several, called flavors:
 
@@ -560,13 +560,13 @@ A **universe** is an optional build wrapper (Singularity, modules, etc.):
 
 ### Common patterns
 
-**Single build environment**: Most machines have one optionlist flavor and no universe wrappers. Just run:
+**Single build environment**: Most machines have one flavor and no universe wrappers. Just run:
 
 ```sh
 cactup build myconfig
 ```
 
-**GPU vs CPU**: Machines with both CPU and GPU queues often have two optionlist flavors:
+**GPU vs CPU**: Machines with both CPU and GPU queues often have two flavors:
 
 ```sh
 cactup build cpu-config --flavor default
@@ -840,11 +840,11 @@ installation rather than a job.
 
 ## Troubleshooting
 
-**"has several optionlist flavors and no default"**: Your machine has multiple optionlist flavors and none is the default. Pick one of those listed below the message with `--flavor <name>`; `cactup machine show --flavors` says more about each.
+**"has several flavors and no default"**: Your machine has multiple flavors and none is the default. Pick one of those listed below the message with `--flavor <name>`; `cactup machine show --flavors` says more about each.
 
-**"No optionlist flavor named \<name\> (known: …)"**: Check the spelling against the list in the message, or `cactup machine show --flavors`.
+**"No flavor named \<name\> (known: …)"**: Check the spelling against the list in the message, or `cactup machine show --flavors`.
 
-**"was built with flavor \<name\>, which machine \<m\> no longer has"**: this config records a flavor since renamed or dropped by the machine definition, so a rebuild has nothing to build. The message lists what the machine does offer now — pick one with `--flavor`, or build from your own file with `--optionlist`.
+**"was built with flavor \<name\>, which machine \<m\> no longer has"**: this config records a flavor since dropped by the machine definition, so a rebuild has nothing to build. (A flavor that was renamed is followed, and the build says so, unless your cactup predates the rename: `cactup update` fixes that.) The message lists what the machine does offer now — pick one with `--flavor`, or build from your own file with `--optionlist`.
 
 **"Optionlist mixes TOML and native-Cactus values"**: an `--optionlist` file has to be written in one of the three accepted formats, not a blend of two. Either quote every string (the TOML forms) or quote none of them (the native `.cfg` form) — the message names the two lines that disagree.
 

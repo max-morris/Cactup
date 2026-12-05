@@ -67,14 +67,15 @@ impl BinaryFit {
     /// run (`queues`, `gpu`) is a fact about what was compiled, so it stays
     /// as recorded; which of those queues a job lands on without `-q` is a
     /// routing preference of the MDB, so an MDB edit reaches existing configs
-    /// without a rebuild. A config built from an `--optionlist` file, or from
-    /// a flavor the machine has since dropped, keeps its recorded one.
+    /// without a rebuild. A flavor renamed since is followed. A config built
+    /// from an `--optionlist` file, or from a flavor the machine has since
+    /// dropped, keeps its recorded one.
     pub fn for_config(machine: &Machine, cfg: &ConfigMeta) -> Res<Self> {
         let mut fit = BinaryFit::from_config(cfg);
-        if let OptionlistSource::Flavor(flavor) = &cfg.optionlist_source
-            && machine.flavors()?.contains(flavor)
+        if let OptionlistSource::Flavor(recorded) = &cfg.optionlist_source
+            && let Some(flavor) = machine.recorded_flavor(recorded)?
         {
-            let live = crate::mdb::optionlist::load_header(&machine.optionlist_path(flavor))?.runs_on.default_queue;
+            let live = crate::mdb::optionlist::load_header(&machine.optionlist_path(&flavor))?.runs_on.default_queue;
             // Only a queue this binary was built to run on: an MDB edit that
             // moved the flavor's `queues` and `default-queue` together must
             // not steer a config built before it onto a queue its own record
