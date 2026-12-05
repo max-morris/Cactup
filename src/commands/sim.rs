@@ -11,19 +11,22 @@ pub fn dispatch(ctx: &Ctx, cmd: SimCommand) -> Res<()> {
         SimCommand::Create { force, ignore_machine, sim, parfile, config, sim_dir } => {
             let machine = super::machine::resolve(ctx)?;
             let inst = Installation::resolve(ctx)?;
-            sim::create(
-                ctx,
-                &machine,
-                &inst,
-                &sim::CreateRequest {
-                    force,
-                    ignore_machine: ignore_machine || force,
-                    name: &sim,
-                    parfile: &parfile,
-                    config: config.as_deref(),
-                    sim_dir: sim_dir.as_deref(),
-                },
-            )?;
+            let req = sim::CreateRequest {
+                force,
+                ignore_machine: ignore_machine || force,
+                name: &sim,
+                parfile: &parfile,
+                config: config.as_deref(),
+                sim_dir: sim_dir.as_deref(),
+            };
+            // A .sim in place of the parfile (§8.3).
+            if super::import::is_sim_file(&parfile) {
+                let sim_file = super::import::read_sim_file(&parfile)?;
+                let knobs = super::import::sim_file_for_config(ctx, &inst, &parfile, &sim_file, config.as_deref(), force)?;
+                super::import::create_from_sim(ctx, &machine, &inst, &sim_file, knobs, &req)?;
+            } else {
+                sim::create(ctx, &machine, &inst, &req)?;
+            }
             Ok(())
         }
         SimCommand::Submit(args) => sim::start::submit(ctx, args),
