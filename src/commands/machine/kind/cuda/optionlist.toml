@@ -1,6 +1,7 @@
-# CUDA optionlist (flavor "default"), written by
+# CUDA optionlist (flavor "cuda"), written by
 # `cactup machine create --kind cuda`. It builds every C++ file with nvcc
-# for NVIDIA GPUs. It is this machine's own copy: edit it to suit the host.
+# for NVIDIA GPUs; the flavor "cpu" beside it builds for the CPUs alone. It
+# is this machine's own copy: edit it to suit the host.
 #
 # The flags under "CUDA" below are what a Cactus build with nvcc needs.
 # Change the GPU architecture where the GPUs differ from the ones named
@@ -12,11 +13,10 @@
 # Changing VERSION rebuilds every config made from this flavor.
 
 [cactup]
-default     = true
 description = "CUDA build with nvcc"
 
+# machine create fills in the queues with NVIDIA GPUs.
 [cactup.runs-on]
-gpu = true
 
 [options]
 VERSION = "cuda-2026-12-01"

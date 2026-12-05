@@ -22,40 +22,57 @@ Start with an existing machine as a template. If your cluster is similar to `mik
 cactup machine create myclu --from-existing mike2 --silent
 ```
 
-If you're starting from scratch, use the generic machine:
+If you're starting from scratch, let `machine create` work out what kind
+of machine this is:
 
 ```sh
-cactup machine create myclu --from-existing generic --silent
+cactup machine create myclu --silent
 ```
 
-A Slurm cluster, a GPU workstation, or both, can start from a *kind* of
-machine instead. A kind is `generic` with the parts for that kind of machine
-already filled in:
+It starts from `generic` and fills in the parts for the *kinds* of machine
+that it finds here: `slurm` where `sinfo` answers, and `cuda` where
+partitions (or, without Slurm, this host) have NVIDIA GPUs. It says what
+it inferred. Name the kinds with `--kind` to choose them yourself:
 
 ```sh
 cactup machine create myclu --kind slurm --silent
-cactup machine create myclu --kind cuda,slurm --silent
+cactup machine create myclu --kind slurm,cpu --silent
+cactup machine create myclu --from-existing generic --silent
 ```
+
+The first one still infers whether to add `cuda`; the second one never
+does. The last one copies `generic` as it is, whatever the host.
 
 | Kind      | What it sets up |
 |-----------|-----------------|
-| `generic` | No batch system: jobs run on this host. This is what you get without `--kind`. |
+| `generic` | No batch system: jobs run on this host. |
 | `slurm`   | Slurm's `sbatch`/`squeue`/`scancel`, and a queue for each partition that `sinfo` lists, with its node size, memory, GPUs and time limit. Python submit scripts and `srun` run scripts serve every queue; `cactup build submit` compiles on a node of the default CPU partition; a bare `cactup build` still compiles where you run it, unless you set `[build] default-action = "submit"`. |
-| `cuda`    | A CUDA optionlist (flavor `default`) built with `nvcc`, for the GPUs found by `nvidia-smi`, or named in the partitions' GRES types. `generic`'s optionlist stays as flavor `cpu`. |
+| `cpu`     | `generic`'s optionlist alone, as flavor `default`: a CPU build that runs on every queue. |
+| `cuda`    | Two flavors: `cpu`, which is `generic`'s optionlist and the default, and `cuda`, built with `nvcc` for the GPUs named in the partitions' GRES types or node features, or else found by `nvidia-smi`. |
 
-Kinds of different jobs combine: write them with commas (`--kind
-cuda,slurm`), with spaces (`--kind "cuda slurm"`), or repeat the flag.
-`generic` and `slurm` do not combine. A bare `--kind` lists the kinds.
+Each kind sets either how jobs run (`generic` or `slurm`) or what the build
+targets (`cpu` or `cuda`). Kinds that set different things combine: write
+them with commas (`--kind slurm,cuda`), with spaces (`--kind "slurm cuda"`), or repeat
+the flag. `generic` and `slurm` do not combine, nor do `cpu` and `cuda`. A
+bare `--kind` lists the kinds.
 
-With `cuda,slurm`, the CUDA flavor runs on the GPU partitions and the `cpu`
-flavor on the others, each with a `default-queue` when the cluster's default
-partition is not one of its own. Where `sinfo` is not there (creating a
-machine for a cluster from your laptop, say), the machine gets one queue
-that leaves the partition to Slurm, and `machine create` says to list the
-partitions in `meta.toml`. Where no GPU says what it is, the CUDA flavor
-assumes `sm_80` (an A100), and `machine create` says so. Check both against
-the site's documentation either way: a kind fills in what can be found out,
-not the modules, the MPI or the account rules of the site.
+The `cpu` flavor runs on every queue, the GPU partitions too; the `cuda`
+flavor runs only on the partitions with NVIDIA GPUs. A partition whose GPUs
+are AMD's or Intel's gets only `cpu`; one whose GPUs are not named is taken
+for NVIDIA's, and `machine create` says so. Without `-q`, a sim of the
+`cpu` flavor goes to the default partition, or to the first CPU partition
+when the default one has GPUs; a sim of the `cuda` flavor goes to the default
+partition when it has NVIDIA GPUs, and else to the first one that does (the
+`default-queue` in each flavor's `[cactup.runs-on]`). Build with `--flavor
+cuda` for the GPUs.
+
+Where `sinfo` is not there (creating a machine for a cluster from your
+laptop, with `--kind slurm`), the machine gets one queue that leaves the
+partition to Slurm, and `machine create` says to list the partitions in
+`meta.toml`. Where no GPU says what it is, the `cuda` flavor assumes
+`sm_80` (an A100), and `machine create` says so. Check both against the
+site's documentation either way: a kind fills in what can be found out, not
+the modules, the MPI or the account rules of the site.
 
 Or let cactup auto-detect your current machine and use it as a base:
 

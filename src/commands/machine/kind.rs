@@ -1,12 +1,15 @@
 //! `machine create --kind` (§4.7): the kinds of machine that `create` can
-//! start from. Every kind is layered over the copy of `generic`; kinds that
-//! fill different slots (a scheduler, a toolchain) combine, and two kinds
-//! of one slot are refused.
+//! start from. Every kind is layered over the copy of `generic`. Each kind
+//! fills a slot (how jobs run, what the build targets); kinds of different
+//! slots combine, and two kinds of one slot are refused. A slot that
+//! `--kind` leaves open is inferred from the site: `slurm` where `sinfo`
+//! answers, `cuda` where NVIDIA GPUs are found.
 //!
-//! What a kind needs to know about the site is gathered first, by
+//! What the kinds need to know about the site is gathered first, by
 //! [`probe`] (`sinfo`, `nvidia-smi`), before anything is written, so an
-//! interrupted or failed probe leaves no half-made machine behind. [`apply`]
-//! then only edits the new machine's files.
+//! interrupted or failed probe leaves no half-made machine behind.
+//! [`resolve`] then settles every slot, and [`apply`] only edits the new
+//! machine's files.
 
 use crate::progress::Line;
 use crate::walltime::Walltime;
@@ -28,7 +31,7 @@ impl Slot {
     fn noun(self) -> &'static str {
         match self {
             Slot::Scheduler => "how jobs run",
-            Slot::Toolchain => "the build toolchain",
+            Slot::Toolchain => "what the build targets",
         }
     }
 }
@@ -40,17 +43,18 @@ pub struct Kind {
     slot: Slot,
 }
 
-pub const GENERIC: &Kind = &Kind {
-    name: "generic",
-    about: "no batch system: jobs run on this host (the default)",
-    slot: Slot::Scheduler,
-};
+pub const GENERIC: &Kind =
+    &Kind { name: "generic", about: "no batch system: jobs run on this host", slot: Slot::Scheduler };
 pub const SLURM: &Kind =
     &Kind { name: "slurm", about: "Slurm batch jobs, with a queue for each partition", slot: Slot::Scheduler };
-pub const CUDA: &Kind =
-    &Kind { name: "cuda", about: "CUDA build with nvcc, for NVIDIA GPUs", slot: Slot::Toolchain };
+pub const CPU: &Kind = &Kind { name: "cpu", about: "a CPU build only", slot: Slot::Toolchain };
+pub const CUDA: &Kind = &Kind {
+    name: "cuda",
+    about: "a CPU build, and a CUDA build with nvcc for the NVIDIA GPUs",
+    slot: Slot::Toolchain,
+};
 
-pub const KINDS: &[&Kind] = &[GENERIC, SLURM, CUDA];
+pub const KINDS: &[&Kind] = &[GENERIC, SLURM, CPU, CUDA];
 
 /// The kinds and what each one is for, one per line.
 fn listing() -> String {
@@ -60,6 +64,7 @@ fn listing() -> String {
         out.push_str(&format!("\n  {:width$}  {}", kind.name, kind.about));
     }
     out.push_str("\nCombine kinds with commas: --kind cuda,slurm");
+    out.push_str("\nKinds not given are inferred: slurm where sinfo answers, cuda where NVIDIA GPUs are found.");
     out
 }
 
@@ -94,6 +99,17 @@ pub fn parse(values: &[String]) -> Res<Vec<&'static Kind>> {
     Ok(kinds)
 }
 
+/// Who made a partition's GPUs, as far as its GRES types and node features
+/// tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vendor {
+    Nvidia,
+    /// AMD or Intel: no CUDA there.
+    Other,
+    /// Nothing names the GPUs (`gpu:4`, no features).
+    Unknown,
+}
+
 /// One Slurm partition, as `sinfo` describes it. A partition whose nodes
 /// differ is described by its smallest node, which every job on it fits.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -110,27 +126,90 @@ pub struct Partition {
     pub gpus: u32,
     /// The GPU types named in the partition's GRES (`gpu:a100:4`).
     pub gpu_types: Vec<String>,
+    /// The node features (`sinfo %f`), lowercased.
+    pub features: Vec<String>,
+}
+
+impl Partition {
+    /// The words of the GRES types and node features: `nvidia_a100-sxm4`
+    /// gives `nvidia`, `a100`, `sxm4`.
+    fn words(&self) -> impl Iterator<Item = &str> {
+        self.gpu_types
+            .iter()
+            .chain(&self.features)
+            .flat_map(|s| s.split(|c: char| !c.is_ascii_alphanumeric()))
+            .filter(|w| !w.is_empty())
+    }
+
+    /// `None` on a partition without GPUs.
+    pub fn vendor(&self) -> Option<Vendor> {
+        if self.gpus == 0 {
+            return None;
+        }
+        // NVIDIA first: `amd` or `intel` in the features usually names the
+        // CPUs of an NVIDIA node.
+        if self.words().any(|w| ["nvidia", "tesla", "cuda"].contains(&w) || arch_of_word(w).is_some()) {
+            return Some(Vendor::Nvidia);
+        }
+        if self.words().any(names_other_gpu) {
+            return Some(Vendor::Other);
+        }
+        Some(Vendor::Unknown)
+    }
+
+    /// The CUDA architectures of the GPUs named in its types and features.
+    fn cuda_archs(&self) -> impl Iterator<Item = u32> + '_ {
+        self.words().filter_map(arch_of_word)
+    }
+
+    /// A partition whose GPUs can run a CUDA build: NVIDIA's, or unnamed.
+    fn has_cuda(&self) -> bool {
+        matches!(self.vendor(), Some(Vendor::Nvidia | Vendor::Unknown))
+    }
+}
+
+/// An AMD or Intel GPU: `mi250x`, `radeon`, `gfx90a`, `pvc`, `max1550`.
+fn names_other_gpu(word: &str) -> bool {
+    let numbered = |prefix: &str| word.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    numbered("mi")
+        || numbered("gfx")
+        || numbered("max")
+        || ["amdgpu", "radeon", "instinct", "pvc", "ponte"].contains(&word)
+}
+
+/// Whether Slurm answered `sinfo` on this host.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Slurm {
+    /// `sinfo` is not installed, or was not asked.
+    #[default]
+    Absent,
+    /// `sinfo` is installed but gave no answer: why.
+    Broken(String),
+    Answered,
 }
 
 /// What the kinds learned about the site, before anything is written.
 #[derive(Debug, Default)]
 pub struct Facts {
+    pub slurm: Slurm,
     /// Slurm's partitions; empty when `sinfo` named none.
     pub partitions: Vec<Partition>,
-    /// CUDA architectures (`80` for sm_80); empty when none were found.
-    pub cuda_archs: Vec<u32>,
+    /// CUDA architectures of this host's GPUs (`80` for sm_80), from
+    /// `nvidia-smi`; empty when none were found.
+    pub host_cuda_archs: Vec<u32>,
     /// One line each, printed once the machine exists.
     pub notes: Vec<String>,
 }
 
-/// Ask the site what `kinds` need: Slurm's partitions, the GPUs' CUDA
-/// architecture. Never fails for a missing or broken tool, only on Ctrl-C:
-/// a kind falls back to a placeholder and says so in a note.
+/// Ask the site what the kinds need: Slurm's partitions, the GPUs' CUDA
+/// architecture. `sinfo` is asked unless `kinds` say `generic`, and
+/// `nvidia-smi` unless they say `cpu`. Never fails for a missing or broken
+/// tool, only on Ctrl-C: [`resolve`] and [`apply`] fall back and say so.
 pub fn probe(kinds: &[&Kind]) -> Res<Facts> {
     let mut facts = Facts::default();
-    let slurm = kinds.contains(&SLURM);
-    let cuda = kinds.contains(&CUDA);
-    if !slurm && !cuda {
+    let ask_slurm = !kinds.contains(&GENERIC);
+    let ask_gpus = !kinds.contains(&CPU);
+    if !ask_slurm && !ask_gpus {
         return Ok(facts);
     }
     // Progress contract: sinfo can hang on a busy controller.
@@ -138,30 +217,21 @@ pub fn probe(kinds: &[&Kind]) -> Res<Facts> {
     let name = "machine create";
     let line = Line::counting(progress.add_child(name), name, crate::progress::Layout::for_names([name]));
     let result = (|| -> Res<()> {
-        if slurm {
+        if ask_slurm {
             line.phase("asking sinfo for partitions");
-            match run("sinfo", &["--noheader", "--format=%P|%l|%c|%m|%G"])? {
+            match run("sinfo", &["--noheader", "--format=%P|%l|%c|%m|%G|%f"])? {
                 Ok(out) => {
+                    facts.slurm = Slurm::Answered;
                     facts.partitions = parse_sinfo(&out);
-                    if facts.partitions.is_empty() {
-                        facts.notes.push("sinfo listed no partitions.".into());
-                    }
                 }
-                Err(why) => {
-                    facts.notes.push("Could not list the Slurm partitions.".into());
-                    facts.notes.push(format!("{why}."));
-                }
+                Err(Unanswered::Missing) => {}
+                Err(Unanswered::Failed(why)) => facts.slurm = Slurm::Broken(why),
             }
         }
-        if cuda {
+        if ask_gpus {
             line.phase("asking nvidia-smi for the GPUs");
-            // A GPU on this host is the best evidence; on a login node
-            // there is usually none, and the partitions' GPU types are next.
             if let Ok(out) = run("nvidia-smi", &["--query-gpu=compute_cap", "--format=csv,noheader"])? {
-                facts.cuda_archs = parse_compute_caps(&out);
-            }
-            if facts.cuda_archs.is_empty() {
-                facts.cuda_archs = archs_of_gpu_types(&facts.partitions);
+                facts.host_cuda_archs = parse_compute_caps(&out);
             }
         }
         Ok(())
@@ -174,19 +244,80 @@ pub fn probe(kinds: &[&Kind]) -> Res<Facts> {
     Ok(facts)
 }
 
+/// One kind for every slot: those of `given` (`--kind`), and the others
+/// inferred from `facts`. An inferred `slurm` or `cuda` is said in a note.
+pub fn resolve(given: &[&'static Kind], facts: &mut Facts) -> Vec<&'static Kind> {
+    let given_in = |slot: Slot| given.iter().copied().find(|k| k.slot == slot);
+    let scheduler = match given_in(Slot::Scheduler) {
+        Some(kind) => {
+            if kind == SLURM {
+                match &facts.slurm {
+                    Slurm::Answered if facts.partitions.is_empty() => {
+                        facts.notes.push("sinfo listed no partitions.".into())
+                    }
+                    Slurm::Answered => {}
+                    Slurm::Absent => facts.notes.push("sinfo is not installed here.".into()),
+                    Slurm::Broken(why) => facts.notes.push(format!("{why}.")),
+                }
+            }
+            kind
+        }
+        None => match &facts.slurm {
+            Slurm::Answered => {
+                facts.notes.push("Found Slurm: kind slurm.".into());
+                SLURM
+            }
+            Slurm::Broken(why) => {
+                facts.notes.push(format!("{why}."));
+                facts.notes.push("Pass --kind slurm for a Slurm machine.".into());
+                GENERIC
+            }
+            Slurm::Absent => GENERIC,
+        },
+    };
+    // On a Slurm machine the partitions describe the nodes that run the
+    // jobs; a GPU on this host (a login node, a laptop) says nothing of them.
+    let toolchain = given_in(Slot::Toolchain).unwrap_or_else(|| {
+        if scheduler == SLURM {
+            let with_cuda: Vec<&str> =
+                facts.partitions.iter().filter(|p| p.has_cuda()).map(|p| p.name.as_str()).collect();
+            if with_cuda.is_empty() {
+                return CPU;
+            }
+            facts.notes.push(format!("Found NVIDIA GPUs on {}: kind cuda.", with_cuda.join(", ")));
+            CUDA
+        } else if !facts.host_cuda_archs.is_empty() {
+            facts.notes.push("Found NVIDIA GPUs on this host: kind cuda.".into());
+            CUDA
+        } else {
+            CPU
+        }
+    });
+    vec![scheduler, toolchain]
+}
+
 /// How long a probe may take before it counts as broken.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Why a probe gave no output.
+#[derive(Debug)]
+enum Unanswered {
+    /// The program is not installed.
+    Missing,
+    /// It is, but it failed: why.
+    Failed(String),
+}
+
 /// Run `program` and return its stdout, or why it gave none. The outer
 /// error is Ctrl-C alone (interrupt contract); the child is killed then.
-fn run(program: &str, args: &[&str]) -> Res<Result<String, String>> {
+fn run(program: &str, args: &[&str]) -> Res<Result<String, Unanswered>> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     crate::shell::trace_command(&command);
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Err(format!("{program} is not installed"))),
-        Err(e) => return Ok(Err(format!("{program} did not start ({e})"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Err(Unanswered::Missing)),
+        Err(e) => return Ok(Err(Unanswered::Failed(format!("{program} did not start ({e})")))),
     };
     let drain = |mut pipe: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
@@ -210,7 +341,8 @@ fn run(program: &str, args: &[&str]) -> Res<Result<String, String>> {
         if started.elapsed() > PROBE_TIMEOUT {
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(Err(format!("{program} did not answer within {} s", PROBE_TIMEOUT.as_secs())));
+            let why = format!("{program} did not answer within {} s", PROBE_TIMEOUT.as_secs());
+            return Ok(Err(Unanswered::Failed(why)));
         }
         std::thread::sleep(Duration::from_millis(20));
     };
@@ -223,18 +355,19 @@ fn run(program: &str, args: &[&str]) -> Res<Result<String, String>> {
     }
     if !status.success() {
         let why = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_owned();
-        return Ok(Err(if why.is_empty() { format!("{program} failed ({status})") } else { format!("{program} failed: {why}") }));
+        let why = if why.is_empty() { format!("{program} failed ({status})") } else { format!("{program} failed: {why}") };
+        return Ok(Err(Unanswered::Failed(why)));
     }
     Ok(Ok(stdout))
 }
 
-/// `sinfo --noheader --format=%P|%l|%c|%m|%G`: one line per partition and
-/// node shape. Lines of one partition are merged into its smallest node.
+/// `sinfo --noheader --format=%P|%l|%c|%m|%G|%f`: one line per partition
+/// and node shape. Lines of one partition are merged into its smallest node.
 fn parse_sinfo(out: &str) -> Vec<Partition> {
     let mut partitions: Vec<Partition> = Vec::new();
     for line in out.lines() {
         let fields: Vec<&str> = line.trim().split('|').collect();
-        let [name, limit, cpus, memory, gres] = fields[..] else { continue };
+        let [name, limit, cpus, memory, gres, features] = fields[..] else { continue };
         let (name, default) = match name.strip_suffix('*') {
             Some(name) => (name, true),
             None => (name, false),
@@ -244,6 +377,11 @@ fn parse_sinfo(out: &str) -> Vec<Partition> {
         }
         let number = |s: &str| s.trim().trim_end_matches('+').parse::<u64>().ok().filter(|&n| n > 0);
         let (gpus, gpu_types) = parse_gres(gres);
+        let features = features
+            .split(',')
+            .map(|f| f.trim().to_ascii_lowercase())
+            .filter(|f| !f.is_empty() && f != "(null)")
+            .collect();
         let shape = Partition {
             name: name.to_owned(),
             default,
@@ -252,6 +390,7 @@ fn parse_sinfo(out: &str) -> Vec<Partition> {
             memory: number(memory),
             gpus,
             gpu_types,
+            features,
         };
         match partitions.iter_mut().find(|p| p.name == shape.name) {
             None => partitions.push(shape),
@@ -260,9 +399,11 @@ fn parse_sinfo(out: &str) -> Vec<Partition> {
                 p.cpus = min_known(p.cpus, shape.cpus);
                 p.memory = min_known(p.memory, shape.memory);
                 p.gpus = p.gpus.min(shape.gpus);
-                for t in shape.gpu_types {
-                    if !p.gpu_types.contains(&t) {
-                        p.gpu_types.push(t);
+                for (have, more) in [(&mut p.gpu_types, shape.gpu_types), (&mut p.features, shape.features)] {
+                    for t in more {
+                        if !have.contains(&t) {
+                            have.push(t);
+                        }
                     }
                 }
             }
@@ -342,12 +483,13 @@ fn parse_compute_caps(out: &str) -> Vec<u32> {
     archs
 }
 
-/// The CUDA architecture of well-known GPU names, as Slurm sites spell them
-/// in GRES types. Longer names come first: `a100` before `a10`.
+/// The CUDA architecture of well-known NVIDIA GPUs, as Slurm sites spell
+/// them in GRES types and node features.
 const GPU_TYPE_ARCHS: &[(&str, u32)] = &[
     ("gb200", 100),
     ("b200", 100),
     ("b100", 100),
+    ("gb10", 121),
     ("gh200", 90),
     ("h200", 90),
     ("h100", 90),
@@ -358,24 +500,24 @@ const GPU_TYPE_ARCHS: &[(&str, u32)] = &[
     ("a4000", 86),
     ("a40", 86),
     ("a10", 86),
+    ("rtx3090", 86),
+    ("rtx4090", 89),
     ("l40", 89),
     ("l4", 89),
-    ("v100", 70),
+    ("rtx2080", 75),
     ("t4", 75),
+    ("v100", 70),
     ("p100", 60),
 ];
 
-fn archs_of_gpu_types(partitions: &[Partition]) -> Vec<u32> {
-    let mut archs = Vec::new();
-    for t in partitions.iter().flat_map(|p| &p.gpu_types) {
-        if let Some(&(_, arch)) = GPU_TYPE_ARCHS.iter().find(|(name, _)| t.contains(name))
-            && !archs.contains(&arch)
-        {
-            archs.push(arch);
-        }
-    }
-    archs.sort_unstable();
-    archs
+/// The architecture of one word of a GRES type or feature: `a100`, or
+/// `l40s` (a suffix of letters), but not `a100` for `a10`.
+fn arch_of_word(word: &str) -> Option<u32> {
+    let word = word.to_ascii_lowercase();
+    GPU_TYPE_ARCHS.iter().find_map(|&(name, arch)| {
+        let rest = word.strip_prefix(name)?;
+        rest.chars().all(|c| c.is_ascii_alphabetic()).then_some(arch)
+    })
 }
 
 /// The architecture assumed when none was found: the A100's, the most
@@ -407,57 +549,77 @@ const PLACEHOLDER_QUEUE: &str = "default";
 /// The walltime asked for by a build job, at most the queue's own limit.
 const BUILD_WALLTIME: u64 = 2 * 3600;
 
-/// The queues of the new machine, by GPU flag, and its default one.
+/// The queues of the new machine, in its order, and its default one.
 struct Queues {
+    /// Queues without GPUs.
     cpu: Vec<String>,
-    gpu: Vec<String>,
+    /// Queues with GPUs that a CUDA build can use.
+    cuda: Vec<String>,
+    /// Queues with GPUs of another vendor: only the CPU build runs there.
+    other_gpu: Vec<String>,
     default: String,
 }
 
 impl Queues {
     /// Where a flavor's jobs go without -q when the machine's default
-    /// queue is not one of `allowed`.
-    fn default_among(&self, allowed: &[String]) -> Option<String> {
-        (!allowed.is_empty() && !allowed.contains(&self.default)).then(|| allowed[0].clone())
+    /// queue is not one of `preferred`: the first of them.
+    fn default_among(&self, preferred: &[String]) -> Option<String> {
+        (!preferred.is_empty() && !preferred.contains(&self.default)).then(|| preferred[0].clone())
     }
 }
 
 /// Make the copy of `generic` at `target` (its `meta.toml` already parsed
-/// into `table`) the machine that `kinds` describe, from `facts`. The
-/// caller writes `table` back.
+/// into `table`) the machine that `kinds` (one per slot, from [`resolve`])
+/// describe, from `facts`. The caller writes `table` back.
 pub fn apply(kinds: &[&Kind], facts: &mut Facts, target: &Path, table: &mut toml::Table) -> Res<()> {
-    if kinds.is_empty() {
+    let slurm = kinds.contains(&SLURM);
+    let cuda = kinds.contains(&CUDA);
+    if !slurm && !cuda {
+        // generic and cpu: generic as it is.
         return Ok(());
     }
-    let mut description =
-        if kinds.contains(&SLURM) { "Slurm cluster" } else { "Single-node workstation, no batch system" }.to_owned();
-    if kinds.contains(&CUDA) {
+    let mut description = if slurm { "Slurm cluster" } else { "Single-node workstation, no batch system" }.to_owned();
+    if cuda {
         description.push_str(", CUDA build");
     }
     sub(table, "machine").insert("description".into(), description.into());
 
-    let queues = if kinds.contains(&SLURM) {
+    let mut queues = if slurm {
         apply_slurm(facts, target, table)?
     } else {
-        Queues { cpu: vec!["local".into()], gpu: Vec::new(), default: "local".into() }
+        Queues { cpu: vec!["local".into()], cuda: Vec::new(), other_gpu: Vec::new(), default: "local".into() }
     };
-    if kinds.contains(&CUDA) {
-        apply_cuda(facts, target, table, queues)
-    } else if kinds.contains(&SLURM) {
-        // The CPU flavor of generic serves the CPU partitions.
-        let path = target.join("optionlists").join("default.toml");
-        let allowed = queues.cpu.clone();
-        let default_queue = queues.default_among(&allowed);
-        edit_runs_on(&path, &allowed, None, default_queue.as_deref())
+    let optionlists = target.join("optionlists");
+    let generic = optionlists.join("default.toml");
+    let cpu_path = if cuda {
+        apply_cuda(facts, target, table, &mut queues)?;
+        // generic's optionlist becomes the flavor `cpu`, and the default:
+        // it builds for every queue, and needs no nvcc.
+        let path = optionlists.join("cpu.toml");
+        let text = fs::read_to_string(&generic).with_context(|| format!("Failed to read '{}'", generic.display()))?;
+        write_file(&path, &text.replacen("(flavor \"default\")", "(flavor \"cpu\")", 1))?;
+        fs::remove_file(&generic).with_context(|| format!("Failed to remove '{}'", generic.display()))?;
+        path
     } else {
-        Ok(())
+        generic
+    };
+    // The CPU build runs on every queue, and without -q on a CPU queue.
+    let cpu_default = queues.default_among(&queues.cpu);
+    let header = Header { default: cuda.then_some(true), description: cuda.then_some("CPU build") };
+    edit_header(&cpu_path, &header, &[], false, cpu_default.as_deref())?;
+    if slurm {
+        facts.notes.push(format!(
+            "To build in the queue by default, set [build] default-action = \"submit\" in '{}'.",
+            target.join("meta.toml").display()
+        ));
     }
+    Ok(())
 }
 
 fn apply_slurm(facts: &mut Facts, target: &Path, table: &mut toml::Table) -> Res<Queues> {
     let scheduler: toml::Table = SLURM_SCHEDULER.parse().expect("the Slurm scheduler table parses");
     let mut queues_tbl = toml::Table::new();
-    let mut queues = Queues { cpu: Vec::new(), gpu: Vec::new(), default: String::new() };
+    let mut queues = Queues { cpu: Vec::new(), cuda: Vec::new(), other_gpu: Vec::new(), default: String::new() };
 
     let partitions = &facts.partitions;
     if partitions.is_empty() {
@@ -513,9 +675,11 @@ fn apply_slurm(facts: &mut Facts, target: &Path, table: &mut toml::Table) -> Res
                 if let Some(cpus) = p.cpus {
                     q.insert("default-cpus-per-task".into(), i64::from((cpus / p.gpus).max(1)).into());
                 }
-                queues.gpu.push(p.name.clone());
-            } else {
-                queues.cpu.push(p.name.clone());
+            }
+            match p.vendor() {
+                None => queues.cpu.push(p.name.clone()),
+                Some(Vendor::Other) => queues.other_gpu.push(p.name.clone()),
+                Some(Vendor::Nvidia | Vendor::Unknown) => queues.cuda.push(p.name.clone()),
             }
             queues_tbl.insert(p.name.clone(), q.into());
         }
@@ -532,7 +696,7 @@ fn apply_slurm(facts: &mut Facts, target: &Path, table: &mut toml::Table) -> Res
                 s
             })
             .collect();
-        facts.notes.insert(0, format!("Slurm partitions: {}.", described.join(", ")));
+        facts.notes.push(format!("Slurm partitions: {}.", described.join(", ")));
     }
 
     // generic's whole [scheduler] goes: its `ps` bookkeeping (`job-ids =
@@ -588,10 +752,6 @@ fn apply_slurm(facts: &mut Facts, target: &Path, table: &mut toml::Table) -> Res
             fs::remove_dir_all(&dir).with_context(|| format!("Failed to remove '{}'", dir.display()))?;
         }
     }
-    facts.notes.push(format!(
-        "To build in the queue by default, set [build] default-action = \"submit\" in '{}'.",
-        target.join("meta.toml").display()
-    ));
     for (path, body) in [
         ("submitscripts/default.py", include_str!("kind/slurm/submit.py")),
         ("submitscripts/test.py", include_str!("kind/slurm/submit-test.py")),
@@ -604,10 +764,10 @@ fn apply_slurm(facts: &mut Facts, target: &Path, table: &mut toml::Table) -> Res
     Ok(queues)
 }
 
-fn apply_cuda(facts: &mut Facts, target: &Path, table: &mut toml::Table, queues: Queues) -> Res<()> {
-    let optionlists = target.join("optionlists");
-    let mut queues = queues;
-    if queues.gpu.is_empty() {
+/// Write the flavor `cuda`, for the queues whose GPUs can run it.
+fn apply_cuda(facts: &mut Facts, target: &Path, table: &mut toml::Table, queues: &mut Queues) -> Res<()> {
+    let meta = target.join("meta.toml");
+    if queues.cuda.is_empty() {
         if facts.partitions.is_empty() {
             // A workstation, or a Slurm machine with no partitions known:
             // its one queue is where the GPUs are.
@@ -615,40 +775,52 @@ fn apply_cuda(facts: &mut Facts, target: &Path, table: &mut toml::Table, queues:
                 if let Some(q) = sub(table, "queues").get_mut(&name).and_then(|q| q.as_table_mut()) {
                     q.insert("gpu".into(), true.into());
                 }
-                queues.gpu.push(name);
+                queues.cuda.push(name);
             }
         } else {
-            facts.notes.push("No Slurm partition has GPUs.".into());
-            facts.notes.push(format!(
-                "Mark the GPU partitions with gpu = true in '{}'.",
-                target.join("meta.toml").display()
-            ));
+            facts.notes.push("No Slurm partition has NVIDIA GPUs.".into());
+            facts.notes.push(format!("Mark the GPU partitions with gpu = true in '{}'.", meta.display()));
         }
     }
+    let unnamed: Vec<&str> = facts
+        .partitions
+        .iter()
+        .filter(|p| p.vendor() == Some(Vendor::Unknown))
+        .map(|p| p.name.as_str())
+        .collect();
+    if !unnamed.is_empty() {
+        facts.notes.push(format!("Took the unnamed GPUs on {} for NVIDIA's.", unnamed.join(", ")));
+    }
+    if !queues.other_gpu.is_empty() {
+        facts.notes.push(format!("Only flavor cpu runs on {}: their GPUs are not NVIDIA's.", queues.other_gpu.join(", ")));
+    }
 
-    // generic's CPU optionlist stays, as the flavor `cpu`.
-    let cpu_path = optionlists.join("cpu.toml");
-    let generic = fs::read_to_string(optionlists.join("default.toml"))
-        .with_context(|| format!("Failed to read '{}'", optionlists.join("default.toml").display()))?;
-    write_file(&cpu_path, &generic.replacen("(flavor \"default\")", "(flavor \"cpu\")", 1))?;
-    let cpu_default = queues.default_among(&queues.cpu);
-    edit_runs_on(&cpu_path, &queues.cpu, None, cpu_default.as_deref())?;
-
-    if facts.cuda_archs.is_empty() {
-        facts.cuda_archs.push(FALLBACK_CUDA_ARCH);
+    // The GPUs on the partitions describe the nodes that run the build; a
+    // GPU on this host (a workstation, or a login node) comes next.
+    let mut archs: Vec<u32> = Vec::new();
+    for arch in facts.partitions.iter().filter(|p| queues.cuda.contains(&p.name)).flat_map(Partition::cuda_archs) {
+        if !archs.contains(&arch) {
+            archs.push(arch);
+        }
+    }
+    archs.sort_unstable();
+    if archs.is_empty() {
+        archs = facts.host_cuda_archs.clone();
+    }
+    let path = target.join("optionlists").join("cuda.toml");
+    if archs.is_empty() {
+        archs.push(FALLBACK_CUDA_ARCH);
         facts.notes.push("Found no GPU to read the CUDA architecture from.".into());
-        facts.notes.push(format!(
-            "Check sm_{FALLBACK_CUDA_ARCH} against the GPUs in '{}'.",
-            optionlists.join("default.toml").display()
-        ));
+        facts.notes.push(format!("Check sm_{FALLBACK_CUDA_ARCH} against the GPUs in '{}'.", path.display()));
     } else {
-        let names: Vec<String> = facts.cuda_archs.iter().map(|a| format!("sm_{a}")).collect();
+        let names: Vec<String> = archs.iter().map(|a| format!("sm_{a}")).collect();
         facts.notes.push(format!("CUDA architecture: {}.", names.join(", ")));
     }
-    let cuda_path = optionlists.join("default.toml");
-    write_file(&cuda_path, &cuda_optionlist(&facts.cuda_archs))?;
-    let gpu_default = queues.default_among(&queues.gpu);
-    edit_runs_on(&cuda_path, &queues.gpu, Some(true), gpu_default.as_deref())
+    write_file(&path, &cuda_optionlist(&archs))?;
+    let cuda_default = queues.default_among(&queues.cuda);
+    edit_header(&path, &Header::default(), &queues.cuda, true, cuda_default.as_deref())?;
+    facts.notes.push("Build for the GPUs with --flavor cuda.".into());
+    Ok(())
 }
 
 /// The CUDA optionlist for `archs` (at least one).
@@ -663,20 +835,48 @@ fn cuda_optionlist(archs: &[u32]) -> String {
         .replace("__CUDA_ARCHS__", &cmake)
 }
 
-/// Set an optionlist's `[cactup.runs-on]`, keeping its comments: `queues`
-/// (removed when empty, which means any queue), `gpu` when given, and
-/// `default-queue` (removed when `None`).
-fn edit_runs_on(path: &Path, queues: &[String], gpu: Option<bool>, default_queue: Option<&str>) -> Res<()> {
+/// The `[cactup]` keys that [`edit_header`] sets when given.
+#[derive(Default)]
+struct Header {
+    default: Option<bool>,
+    description: Option<&'static str>,
+}
+
+/// Set an optionlist's `[cactup]` header, keeping its comments: the keys
+/// of `header` that are given, and `[cactup.runs-on]`: `queues` (removed
+/// when empty, which means any queue), `gpu`, and `default-queue` (removed
+/// when `None`).
+fn edit_header(path: &Path, header: &Header, queues: &[String], gpu: bool, default_queue: Option<&str>) -> Res<()> {
     let text = fs::read_to_string(path).with_context(|| format!("Failed to read '{}'", path.display()))?;
     let mut doc: toml_edit::DocumentMut = text.parse().with_context(|| format!("Failed to parse '{}'", path.display()))?;
-    let cactup = doc.entry("cactup").or_insert_with(|| {
-        let mut t = toml_edit::Table::new();
-        t.set_implicit(true);
-        toml_edit::Item::Table(t)
-    });
-    let runs_on = cactup
+    let cactup = doc
+        .entry("cactup")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
         .as_table_mut()
-        .context("[cactup] is not a table")?
+        .context("[cactup] is not a table")?;
+    if (header.default.is_some() || header.description.is_some()) && cactup.is_implicit() {
+        // An implicit [cactup] has no header line of its own: the one that
+        // it gains goes where [cactup.runs-on] was, with the comment above.
+        cactup.set_implicit(false);
+        if let Some(runs_on) = cactup.get_mut("runs-on").and_then(|i| i.as_table_mut()) {
+            let prefix = runs_on.decor().prefix().cloned();
+            let position = runs_on.position();
+            runs_on.decor_mut().set_prefix("\n");
+            if let Some(prefix) = prefix {
+                cactup.decor_mut().set_prefix(prefix);
+            }
+            if let Some(position) = position {
+                cactup.set_position(Some(position));
+            }
+        }
+    }
+    if let Some(default) = header.default {
+        cactup["default"] = toml_edit::value(default);
+    }
+    if let Some(description) = header.description {
+        cactup["description"] = toml_edit::value(description);
+    }
+    let runs_on = cactup
         .entry("runs-on")
         .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
         .as_table_mut()
@@ -686,9 +886,7 @@ fn edit_runs_on(path: &Path, queues: &[String], gpu: Option<bool>, default_queue
     } else {
         runs_on["queues"] = toml_edit::value(queues.iter().collect::<toml_edit::Array>());
     }
-    if let Some(gpu) = gpu {
-        runs_on["gpu"] = toml_edit::value(gpu);
-    }
+    runs_on["gpu"] = toml_edit::value(gpu);
     match default_queue {
         Some(q) => runs_on["default-queue"] = toml_edit::value(q),
         None => {
@@ -740,6 +938,7 @@ mod tests {
             for kind in KINDS {
                 assert!(err.contains(kind.name) && err.contains(kind.about), "{err}");
             }
+            assert!(err.ends_with("cuda where NVIDIA GPUs are found."), "{err}");
         }
         let err = names(&["slurm,pbs"]).unwrap_err().to_string();
         assert!(err.starts_with("Unknown machine kind \"pbs\"."), "{err}");
@@ -750,17 +949,110 @@ mod tests {
     fn kinds_of_one_slot_do_not_combine() {
         let err = names(&["generic", "slurm"]).unwrap_err().to_string();
         assert_eq!(err, "Kinds \"generic\" and \"slurm\" cannot be combined.\nBoth set how jobs run.");
+        let err = names(&["cuda,cpu"]).unwrap_err().to_string();
+        assert_eq!(err, "Kinds \"cuda\" and \"cpu\" cannot be combined.\nBoth set what the build targets.");
         assert_eq!(names(&["generic,cuda"]).unwrap(), ["generic", "cuda"]);
+    }
+
+    fn gpu_partition(name: &str, types: &[&str], features: &[&str]) -> Partition {
+        Partition {
+            name: name.into(),
+            gpus: 2,
+            gpu_types: types.iter().map(|s| s.to_string()).collect(),
+            features: features.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn resolved(given: &str, facts: &mut Facts) -> Vec<&'static str> {
+        let given = if given.is_empty() { Vec::new() } else { parse(&[given.to_owned()]).unwrap() };
+        resolve(&given, facts).into_iter().map(|k| k.name).collect()
+    }
+
+    #[test]
+    fn kinds_not_given_are_inferred() {
+        // Nothing found: what a bare create always made.
+        let mut facts = Facts::default();
+        assert_eq!(resolved("", &mut facts), ["generic", "cpu"]);
+        assert!(facts.notes.is_empty(), "{:?}", facts.notes);
+
+        // A GPU on a workstation.
+        let mut facts = Facts { host_cuda_archs: vec![89], ..Default::default() };
+        assert_eq!(resolved("", &mut facts), ["generic", "cuda"]);
+        assert_eq!(facts.notes, ["Found NVIDIA GPUs on this host: kind cuda."]);
+
+        // A Slurm cluster whose partitions have no GPUs: a GPU on the login
+        // node says nothing about the nodes.
+        let cpu = Partition { name: "workq".into(), ..Default::default() };
+        let mut facts =
+            Facts { slurm: Slurm::Answered, partitions: vec![cpu.clone()], host_cuda_archs: vec![80], ..Default::default() };
+        assert_eq!(resolved("", &mut facts), ["slurm", "cpu"]);
+        assert_eq!(facts.notes, ["Found Slurm: kind slurm."]);
+
+        // NVIDIA GPUs on two partitions, AMD ones on a third.
+        let partitions = vec![
+            cpu.clone(),
+            gpu_partition("gpu", &["a100"], &[]),
+            gpu_partition("mi", &["mi250x"], &[]),
+            gpu_partition("bare", &[], &[]),
+        ];
+        let mut facts = Facts { slurm: Slurm::Answered, partitions, ..Default::default() };
+        assert_eq!(resolved("", &mut facts), ["slurm", "cuda"]);
+        assert_eq!(facts.notes, ["Found Slurm: kind slurm.", "Found NVIDIA GPUs on gpu, bare: kind cuda."]);
+
+        // A slot given on --kind is never inferred.
+        let mut facts = Facts { slurm: Slurm::Answered, host_cuda_archs: vec![80], ..Default::default() };
+        assert_eq!(resolved("generic", &mut facts), ["generic", "cuda"]);
+        let mut facts = Facts { host_cuda_archs: vec![80], ..Default::default() };
+        assert_eq!(resolved("cpu", &mut facts), ["generic", "cpu"]);
+    }
+
+    /// An `sinfo` that is installed but fails leaves a machine without
+    /// Slurm, and says why; one given --kind slurm says why it has no
+    /// partitions.
+    #[test]
+    fn a_broken_sinfo_is_said() {
+        let broken = || Facts { slurm: Slurm::Broken("sinfo failed: no controller".into()), ..Default::default() };
+        let mut facts = broken();
+        assert_eq!(resolved("", &mut facts), ["generic", "cpu"]);
+        assert_eq!(facts.notes, ["sinfo failed: no controller.", "Pass --kind slurm for a Slurm machine."]);
+        let mut facts = broken();
+        assert_eq!(resolved("slurm", &mut facts), ["slurm", "cpu"]);
+        assert_eq!(facts.notes, ["sinfo failed: no controller."]);
+        let mut facts = Facts::default();
+        assert_eq!(resolved("slurm", &mut facts), ["slurm", "cpu"]);
+        assert_eq!(facts.notes, ["sinfo is not installed here."]);
+        let mut facts = Facts { slurm: Slurm::Answered, ..Default::default() };
+        assert_eq!(resolved("", &mut facts), ["slurm", "cpu"]);
+        assert_eq!(facts.notes, ["Found Slurm: kind slurm."]);
+        let mut facts = Facts { slurm: Slurm::Answered, ..Default::default() };
+        resolved("slurm", &mut facts);
+        assert_eq!(facts.notes, ["sinfo listed no partitions."]);
+    }
+
+    #[test]
+    fn gpu_vendors_from_types_and_features() {
+        let vendor = |types: &[&str], features: &[&str]| gpu_partition("p", types, features).vendor();
+        assert_eq!(vendor(&["a100"], &[]), Some(Vendor::Nvidia));
+        assert_eq!(vendor(&["nvidia_a100-sxm4-80gb"], &[]), Some(Vendor::Nvidia));
+        assert_eq!(vendor(&[], &["amd", "epyc", "a100"]), Some(Vendor::Nvidia), "amd names the CPUs");
+        assert_eq!(vendor(&["tesla"], &[]), Some(Vendor::Nvidia));
+        assert_eq!(vendor(&["mi250x"], &[]), Some(Vendor::Other));
+        assert_eq!(vendor(&[], &["gfx90a"]), Some(Vendor::Other));
+        assert_eq!(vendor(&["max1550"], &[]), Some(Vendor::Other));
+        assert_eq!(vendor(&[], &["amd", "rome"]), Some(Vendor::Unknown));
+        assert_eq!(vendor(&[], &[]), Some(Vendor::Unknown));
+        assert_eq!(Partition::default().vendor(), None, "no GPUs");
     }
 
     #[test]
     fn sinfo_lines_merge_into_partitions() {
         let out = "\
-workq*|3-00:00:00|64|256000|(null)
-workq*|3-00:00:00|48|192000|(null)
-gpu4|2-00:00:00|64|512000|gpu:a100:4(S:0-1)
-gpu2|infinite|64|512000|gpu:a100:2(S:0,1)
-debug|30:00|64+|256000|(null)
+workq*|3-00:00:00|64|256000|(null)|(null)
+workq*|3-00:00:00|48|192000|(null)|skylake
+gpu4|2-00:00:00|64|512000|gpu:a100:4(S:0-1)|amd,Rome
+gpu2|infinite|64|512000|gpu:a100:2(S:0,1)|(null)
+debug|30:00|64+|256000|(null)|(null)
 junk line
 ";
         let parts = parse_sinfo(out);
@@ -770,7 +1062,9 @@ junk line
         assert!(workq.default);
         assert_eq!((workq.cpus, workq.memory, workq.gpus), (Some(48), Some(192000), 0), "the smallest node");
         assert_eq!(workq.max_walltime, Some(Walltime(3 * 86400)));
+        assert_eq!(workq.features, ["skylake"]);
         assert_eq!((parts[1].gpus, parts[1].gpu_types.as_slice()), (4, &["a100".to_owned()][..]));
+        assert_eq!(parts[1].features, ["amd", "rome"]);
         assert_eq!(parts[2].gpus, 2);
         assert_eq!(parts[2].max_walltime, None, "infinite is no limit");
         assert_eq!(parts[3].max_walltime, Some(Walltime(30 * 60)));
@@ -792,9 +1086,15 @@ junk line
         assert_eq!(parse_compute_caps("8.0\n8.0\n9.0\n"), [80, 90]);
         assert_eq!(parse_compute_caps("12.1\n"), [121]);
         assert!(parse_compute_caps("[N/A]\n").is_empty());
-        let part = |types: &[&str]| Partition { gpu_types: types.iter().map(|s| s.to_string()).collect(), ..Default::default() };
-        assert_eq!(archs_of_gpu_types(&[part(&["a100"]), part(&["a10", "h100_80gb"])]), [80, 86, 90]);
-        assert!(archs_of_gpu_types(&[part(&["mystery"])]).is_empty());
+        let archs = |types: &[&str]| gpu_partition("p", types, &[]).cuda_archs().collect::<Vec<_>>();
+        assert_eq!(archs(&["a100"]), [80]);
+        assert_eq!(archs(&["a10"]), [86], "not the A100");
+        assert_eq!(archs(&["h100_80gb"]), [90]);
+        assert_eq!(archs(&["nvidia_a100-sxm4-80gb"]), [80]);
+        assert_eq!(archs(&["l40s"]), [89]);
+        assert_eq!(archs(&["gh200"]), [90]);
+        assert_eq!(archs(&["gb10"]), [121]);
+        assert!(archs(&["mystery", "t40"]).is_empty());
     }
 
     #[test]

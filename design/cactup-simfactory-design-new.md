@@ -813,7 +813,7 @@ links to its paths (a chain). `installation reify` ends the dependence.
 | `sync`, `--remote`, `login`, `execute` | *dropped* (D1) | |
 | `checkout` | `cactup installation refetch` | Native CRL fetcher (§3.2); the Perl `GetComponents` is no longer downloaded or invoked anywhere. `install` uses the same fetch path. |
 | `get-archived-simulation`, `list-archived-simulations` | *dropped* (D2) | |
-| `setup` / `setup-silent` | `cactup machine create [--silent]` (§4.7); `install` calls the silent form on an unrecognized host | Creates a local machine in the user MDB from `generic` with autodetected hardware. No per-tree `defs.local.ini`. |
+| `setup` / `setup-silent` | `cactup machine create [--silent]` (§4.7); `install` calls the silent form on an unrecognized host | Creates a local machine in the user MDB from `generic` with autodetected hardware, made into the kinds of machine inferred for the host (Slurm, CUDA). No per-tree `defs.local.ini`. |
 | `remove-submitscript` | *dropped* | Submit/run scripts are resolved at submit time from the MDB, not baked into the config (§7.6), so there is nothing to remove. |
 
 ### 3.2 `installation refetch` and the native fetcher
@@ -1907,20 +1907,30 @@ cactup machine create [<name>] [--from-existing [<base>] | --kind <kind>[,<kind>
 cactup machine delete <name>
 ```
 
-- Copies a base machine into `~/.cactup/machines/<name>/`. The base is `generic`
-  by default; `--from-existing <base>` clones the named machine as a starting
-  point, and `--from-existing` with **no argument** clones the currently-detected
-  machine (§4.3). This is the coarse-override path (D2): the whole machine
-  directory is copied.
-- **Kinds (`--kind`).** Instead of a base, `--kind` names kinds of machine
-  to layer over the copy of `generic`: `generic` itself (no batch system,
-  what a bare `create` makes), `slurm` and `cuda`. Each kind fills a
-  slot — `generic` and `slurm` how jobs run, `cuda` the build toolchain — and kinds of different
-  slots combine (`--kind cuda,slurm`, `--kind "cuda slurm"`, or the flag
-  repeated); two of one slot are refused, and `--kind` never combines with
-  `--from-existing`. A bare `--kind` lists the kinds. The templates are
-  embedded in the binary (`src/commands/machine/kind/`), not published in the
-  MDB, so they always match the generation that the overlay is stamped with.
+- Copies a base machine into `~/.cactup/machines/<name>/`. Without
+  `--from-existing`, the base is `generic`, made into the kinds of machine
+  given or inferred (below); `--from-existing <base>` clones the named machine
+  as it is, and `--from-existing` with **no argument** clones the
+  currently-detected machine (§4.3). This is the coarse-override path (D2):
+  the whole machine directory is copied.
+- **Kinds (`--kind`).** Without a base, the copy of `generic` is made into
+  kinds of machine. Each kind fills a slot: how jobs run (`generic`, no batch
+  system, or `slurm`) and what the build targets (`cpu` or `cuda`). `--kind`
+  names kinds; kinds of different slots combine (`--kind slurm,cuda`,
+  `--kind "slurm cuda"`, or the flag repeated); two of one slot are refused,
+  and `--kind` never combines with `--from-existing`. A bare `--kind` lists
+  the kinds. **A slot that `--kind` leaves open is inferred**: `slurm` when
+  `sinfo` answers (an installed `sinfo` that fails is a note, and `generic`);
+  `cuda` when a partition has NVIDIA GPUs, or, on a machine without Slurm,
+  when `nvidia-smi` lists a GPU on this host. A GPU on a Slurm login node
+  never implies `cuda`: the partitions describe the nodes. An inferred
+  `slurm` or `cuda` is said in a note. `generic` with `cpu` (nothing found)
+  leaves the copy of `generic` as it is, which is what a bare `create` made
+  before kinds. The same inference serves the machine created for an
+  unrecognized host at install (§4.7 install integration). The templates
+  are embedded in the binary (`src/commands/machine/kind/`), not published
+  in the MDB, so they always match the generation that the overlay is
+  stamped with.
   - `slurm` replaces `[scheduler]` with Slurm's (sbatch/squeue/scancel, as on
     `mike`), and asks `sinfo` for the partitions: one queue each, marked
     `gpu` where its GRES names GPUs, with its time limit as `max-walltime`.
@@ -1937,19 +1947,37 @@ cactup machine delete <name>
     (`[build] default-action = "submit"`). With
     no `sinfo` answer the machine gets one queue whose scheduler `name` is
     empty, so jobs go to Slurm's default partition.
-  - `cuda` writes a CUDA optionlist as flavor `default` (nvcc as CUCC and LD,
+  - **GPU vendors.** A GPU partition's vendor comes from the words of its
+    GRES types and node features (`sinfo %f`): NVIDIA where one is
+    `nvidia`, `tesla`, `cuda` or a known NVIDIA GPU (`a100`, `h100_80gb`,
+    `nvidia_a100-sxm4-80gb`), checked first, since `amd` or `intel` in the
+    features usually names the CPUs; another vendor's where one is an AMD or
+    Intel GPU (`mi250x`, `gfx90a`, `radeon`, `pvc`, `max1550`); unknown
+    otherwise. Unknown GPUs are taken for NVIDIA's (most Slurm GPUs are),
+    and a note says so.
+  - `cpu` keeps `generic`'s optionlist as the one flavor (`default`), its
+    `runs-on` opened to every queue (`queues` absent, `gpu = false`).
+  - `cuda` writes two flavors. `cpu` is `generic`'s optionlist, marked
+    `default = true`: it builds without nvcc and runs on every queue, GPU
+    partitions included. `cuda` is the CUDA optionlist (nvcc as CUCC and LD,
     relocatable device code, `DISABLE_INT16`/`DISABLE_REAL16`,
-    `AMREX_ENABLE_CUDA`, `-DSIMD_DISABLE`, as on `athena`/`qbd`), keeps
-    `generic`'s as flavor `cpu`, and sets the architecture from
-    `nvidia-smi --query-gpu=compute_cap`, else from the GPU types named in
-    the partitions' GRES, else `sm_80`. Alone, it marks the `local` queue
-    `gpu`; with `slurm`, its `runs-on` lists the GPU partitions and the `cpu`
-    flavor's the others, each with a `default-queue` when the machine's
-    default queue is not one of its own.
+    `AMREX_ENABLE_CUDA`, `-DSIMD_DISABLE`, as on `athena`/`qbd`), with
+    `runs-on` listing the partitions of NVIDIA (or unknown) GPUs and `gpu =
+    true`; a partition of another vendor's GPUs gets only `cpu`. Alone (no
+    Slurm), `cuda` marks the `local` queue `gpu` and lists it. The
+    architecture comes from the GPU names of its partitions, else from
+    `nvidia-smi --query-gpu=compute_cap`, else `sm_80`; several become
+    `-gencode` pairs.
+  - **Default queues.** A flavor gets a `runs-on.default-queue` only when
+    the machine's default queue is not among its preferred ones: the CPU
+    build (`cpu`, or kind `cpu`'s lone `default`) the first partition
+    without GPUs, `cuda` the first of its own. So without `-q` a CPU build lands on a CPU partition
+    even where Slurm's default partition has GPUs.
   - The probes (`sinfo`, `nvidia-smi`) run before the first file is written
-    and are bounded (20 s each); a missing or failing tool is a printed
-    note and a placeholder, never an error. Ctrl-C stops `create` with
-    nothing written.
+    and are bounded (20 s each); `sinfo` is skipped for `--kind generic` and
+    `nvidia-smi` for `--kind cpu`. A missing or failing tool is a printed
+    note and a fallback, never an error. Ctrl-C stops `create` with nothing
+    written.
 - **Override provenance & staleness warning (D2).** When a machine is created
   with `--from-existing`, cactup records the source machine name and a
   content hash of the source machine dir at clone time in the new machine's
