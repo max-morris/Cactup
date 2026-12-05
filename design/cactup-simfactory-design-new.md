@@ -5185,6 +5185,30 @@ fetch record (`fetch-state.toml`) must name every pinned commit, and only
 those are probed on disk, the active installation first. `--new-installation`
 skips the search.
 
+`--in-place` imports into an existing installation instead: the one named by
+`-I`, else the active one. One that has the file's code is used as it is;
+any other is refetched (§3.2) from the file's thornlist, pinned as `install
+--simfile` pins it and written to `<installation>/imports/<thornlist name>`,
+with `--replace-thornlist` (a hand-edited live list is kept in a snapshot, as
+a refetch keeps it) but never over local changes: the packages that `cactup
+add` put on it are composed onto the new base as usual, a repo with
+uncommitted changes is skipped, and the import then stops, naming each
+difference that remains and the refetch with `--overwrite-modified` that
+would remove it. The DB's `current_thornlist` names the written list; the
+install-time provenance is untouched. It conflicts with `--new-installation`,
+`--alias`, `--install-prefix` and `--no-symlink`.
+
+**The summary.** Whatever happens, `import` ends with what it changed, one
+line per step done: the installation (installed at its path, refetched to
+the file's pins, or used as it was), the config (built, or already built:
+its `build-id` unchanged), the simulation (created at its directory), and
+the start (each restart made, with its job, or run in the foreground, or
+not started). A failed import says at which step it stopped, lists what it
+did before that ("Nothing was changed." when nothing), and its error
+follows. It ends with the command that goes on from there: the submit
+command when nothing was started, or the same command again when the
+submit failed.
+
 `cactup sim unpack <file.sim> [--dir D] [-f]` goes the other way, for whoever
 works with loose files: it writes the thornlist and the parfile under the
 names they carried, the thornlist with every pinned repo pinned by
