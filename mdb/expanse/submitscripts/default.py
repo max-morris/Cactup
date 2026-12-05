@@ -11,7 +11,7 @@
 #   @NODE_PROCS@/@NUM_THREADS@ -> TASKS_PER_NODE/CPUS_PER_TASK
 #   -o/-e use STDOUT_FILE/STDERR_FILE (same @RUNDIR@/@SIMULATION_NAME@.{out,err}
 #     defaults, but they honor cactup's -o/-e flags)
-#   mail directives guarded by `if EMAIL:` (the old script emitted them always)
+#   mail directives guarded by `if mail:` (the old script emitted them always)
 #   @SIMFACTORY@ run --basedir=… -> @CACTUP@ sim run --installation/--sim-dir/
 #     --machine (the compute-node re-invocation locator)
 # The old script named the job -J @SIMULATION_NAME@ (the full name); kept.
@@ -35,9 +35,10 @@ lines.append("#SBATCH --ntasks-per-node={0}".format(TASKS_PER_NODE))
 lines.append("#SBATCH --cpus-per-task={0}".format(CPUS_PER_TASK))
 lines.append("#SBATCH --export=ALL")
 lines.append("#SBATCH -J {0}".format(SIMULATION_NAME))
-if EMAIL:
-    lines.append("#SBATCH --mail-type=ALL")
-    lines.append("#SBATCH --mail-user={0}".format(EMAIL))
+mail = knob("mail", "")
+if mail:
+    lines.append("#SBATCH --mail-type={0}".format(knob("mail-type", "ALL")))
+    lines.append("#SBATCH --mail-user={0}".format(mail))
 lines.append("#SBATCH --no-requeue")
 if CHAINED_JOB_ID:
     lines.append("#SBATCH -d afterany:{0}".format(CHAINED_JOB_ID))

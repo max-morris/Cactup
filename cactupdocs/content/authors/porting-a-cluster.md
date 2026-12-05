@@ -331,6 +331,8 @@ Edit `submitscripts/default.sh`. Here's a complete SLURM example:
 #SBATCH --output=@STDOUT_FILE@
 #SBATCH --error=@STDERR_FILE@
 #SBATCH --partition=@QUEUE@
+#SBATCH -d afterany:@VAR-OR-DROP-LINE(CHAINED_JOB_ID)@
+#SBATCH --mail-type=@KNOB-OPTIONAL(mail-type, ALL)@ --mail-user=@KNOB-OR-DROP-LINE(mail)@
 
 # Set up checkpoint walltime
 export CHECKPOINT_WALLTIME=@CHECKPOINT_WALLTIME@
@@ -339,6 +341,14 @@ cd @RUNDIR@-active
 
 srun @EXECUTABLE@ @PARFILE@
 ```
+
+The last two directives are there only when they have a value: the
+dependency on the previous job of a chain (a variable of this submit), and
+the mail options when the user has an address (the `mail` knob). A
+`-OR-DROP-LINE` token removes its whole line when its value is empty (see
+[drop-line tokens](scripts-and-variables.html#substitution-rules)), so a
+conditional directive needs no Python. The mail type is the user's choice
+too, with Slurm's `ALL` when they have made none.
 
 The script does not write the environment setup: cactup puts the machine's
 setup (and any provisioning steps) into every `.sh` submit and run script

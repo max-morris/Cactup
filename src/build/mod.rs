@@ -2226,16 +2226,9 @@ fn prepare_with_cache(
             None => make_jobs_var(opts.make_jobs, machine.meta.build.make_jobs),
         },
     );
-    vars.set("USER", std::env::var("USER").unwrap_or_default());
+    vars.set("USER", crate::mdb::whoami());
     vars.set("SOURCEDIR", cactus_root.display().to_string());
     vars.set("CONFIGURATION", name);
-    // Several machines' make commands / build universes reference
-    // @ALLOCATION@ (e.g. mike's and Deep Bayou's `srun … singularity exec`
-    // build wrappers); bind it from the allocation knob the way the sim path
-    // does, empty when unset. The snapshot carries the command's overlay, so
-    // `build -a ACCOUNT` / `build submit -a ACCOUNT` reach it (§5.1), and it
-    // is frozen here, on the login node, for the wrapper `execute` renders
-    // on the compute node from `build.toml` alone (D11).
     let db = crate::database::Db::open().and_then(|db| db.read());
     // Resolve @USER@/@ENV()@ in scratch-home (§4.2), the user's knob over
     // the machine's — the raw template would otherwise leak `@USER@`
@@ -2244,11 +2237,6 @@ fn prepare_with_cache(
     let no_knobs = crate::database::Database::new();
     let knobs = db.as_ref().unwrap_or(&no_knobs);
     vars.set("SCRATCH_HOME", machine.meta.path_for(knobs, "scratch-home")?.unwrap_or_default());
-    let allocation = db
-        .as_ref()
-        .map(|db| db.knob("allocation").unwrap_or("").to_owned())
-        .unwrap_or_default();
-    vars.set("ALLOCATION", allocation);
     // The build cache's knob is a maintenance knob, so it is in no snapshot:
     // resolved here, and frozen into the attempt below (D11).
     let cache_mode = match cache {

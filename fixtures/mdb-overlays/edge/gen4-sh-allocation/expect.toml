@@ -1,5 +1,10 @@
-# Generation 4, a .sh submit script with `#SBATCH -A @ALLOCATION@`: only the
-# number changes, the script is untouched.
+# Generation 4, a .sh submit script with `#SBATCH -A @ALLOCATION@`. The
+# 4->5 step changes only the number; generation 6 removed the variable, so
+# the 5->6 step spells it as the allocation knob's read, empty when unset as
+# the variable was.
 result-generation = "current"
 outcome = "migrated"
-findings = ["generation-number-only", "scripts-untouched"]
+findings = [
+    "holds:submitscripts/default.sh=#SBATCH -A @KNOB-OPTIONAL(allocation)@",
+    "spelled:submitscripts/default.sh now reads knobs for @ALLOCATION@, removed by generation 6",
+]

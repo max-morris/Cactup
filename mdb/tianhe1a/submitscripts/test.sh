@@ -1,6 +1,6 @@
 #! /bin/bash
 # tianhe1a TEST submitscript (script "test") — marked test = true in
-# meta.toml (design §11.2). Same #SBATCH header as submitscripts/default.py
+# meta.toml (design §11.2). Same #SBATCH header as submitscripts/default.sh
 # but WITHOUT restart chaining (a testsuite is one-shot — no recovery, no
 # chain, design §11.6); the payload re-invokes `cactup test run` on the
 # compute node with the §11.6 locator flags (--test-dir + --results-id)
@@ -18,7 +18,7 @@
 #SBATCH -t @WALLTIME@
 #SBATCH -N @NODES@ -n @TASKS@
 #SBATCH -J @TEST_NAME@
-#SBATCH --mail-type=ALL
+#SBATCH --mail-type=@KNOB-OPTIONAL(mail-type, ALL)@
 #SBATCH -o @STDOUT_FILE@
 #SBATCH -e @STDERR_FILE@
 cd @SOURCEDIR@ || exit 1

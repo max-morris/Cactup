@@ -41,7 +41,7 @@ if CHAINED_JOB_ID:
     lines.append("#PBS -W depend=afterany:{0}".format(CHAINED_JOB_ID))
 lines.append("#PBS -V")
 lines.append("#PBS -N {0}".format(SHORT_SIMULATION_NAME))
-lines.append("#PBS -m abe")
+lines.append("#PBS -m {0}".format(knob("mail-type", "abe")))
 lines.append("#PBS -o {0}".format(STDOUT_FILE))
 lines.append("#PBS -e {0}".format(STDERR_FILE))
 

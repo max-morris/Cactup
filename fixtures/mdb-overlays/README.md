@@ -15,6 +15,7 @@ to N, run against that same commit's own `mdb/`:
 | 2 | `ec7ec7a` | the same five |
 | 3 | `17ef80f` | the five plus rostam |
 | 4 | `13928d4` | the six |
+| 5 | `e68634a` | the six (the last commit before the bump to 6) |
 
 `rostam` is not in the MDB before generation 3, so gens 1 and 2 lack it.
 
@@ -71,7 +72,11 @@ Each is a snapshot with only what the case needs changed, plus `expect.toml`:
 | `gen2-both-key-names` | gen-2 generic | refused: `env-build-setup` and `build-env-setup` in one table (a gen-2 binary cannot load it either) |
 | `gen2-provisioning-lines` | gen-2 generic | migrated, note "may belong in provision" (`mkdir`, `pip install`) |
 | `gen2-comments` | gen-2 generic | migrated, comments everywhere survive |
-| `gen4-sh-allocation` | gen-4 generic | migrated, number only: a `.sh` script with `#SBATCH -A @ALLOCATION@` is untouched |
+| `gen4-sh-allocation` | gen-4 generic | migrated: a `.sh` script with `#SBATCH -A @ALLOCATION@` gets `@KNOB-OPTIONAL(allocation)@` from the 5->6 step |
+| `gen5-reads-email-knob` | gen-5 generic | refused: a `.sh` script reads `@KNOB-OPTIONAL(email)@`, a knob retired by generation 6 |
+| `gen5-sge-directive-reads-email` | gen-5 generic | refused: an SGE `#$ -M @KNOB-OR-DROP-LINE(email)@` directive, which is substituted (no comment) |
+| `gen5-py-reads-removed-variable` | gen-5 generic | refused: a `.py` script reads `globals().get("EMAIL", "")`, which would quietly come back empty |
+| `gen5-meta-uses-email` | gen-5 generic | migrated: `@EMAIL@` and `@MAIL@` in a `meta.toml` string become `@KNOB-OPTIONAL(mail)@`, with a note that `@MAIL@` now falls back to git's address; scripts untouched |
 | `newer-than-binary` | gen-4 generic | refused: `mdb-generation = 99`, files untouched |
 | `no-generation` | gen-4 generic | untouched: no `mdb-generation`, warning only |
 

@@ -31,7 +31,7 @@ if constraint:
     lines.append("#SBATCH --constraint={0}".format(constraint))
 lines.append("#PBS -V")
 lines.append("#PBS -N {0}".format(TEST_NAME))
-lines.append("#PBS -m abe")
+lines.append("#PBS -m {0}".format(knob("mail-type", "abe")))
 lines.append("#PBS -o {0}".format(STDOUT_FILE))
 lines.append("#PBS -e {0}".format(STDERR_FILE))
 

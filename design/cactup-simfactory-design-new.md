@@ -1935,7 +1935,7 @@ cactup machine delete <name>
   detected, so no node count is derived from it (§8.5).
 - Sets `simulation-home`/`install-home` (prompted; defaults are the
   `~/.cactup/simulations` and `~/.cactup/cacti` fallbacks, §4.2) and prompts for
-  `user`/`email`/`allocation` knobs unless `--silent` (which takes defaults — the
+  `mail`/`allocation` knobs unless `--silent` (which takes defaults — the
   successor to `setup-silent`).
 - **Generates a `hostname.regexp`** claiming the current host (exact FQDN or
   short name, escaped) so the machine is auto-detected on subsequent runs,
@@ -2242,9 +2242,26 @@ word no knob can be named (`validate_knob_name` rejects it, hence also
 separate headings.
 
 Recognized knobs (from `cactup-simfactory-design.txt`): `allocation`, `mail`,
-`mail-type` (default `all`), `queue`. **ASSUMPTION:** also `account`-style
-extras (`user`, `email`) are derived automatically (`$USER`, `git config
-user.email`) the way simfactory's `setup` did, but can be overridden as knobs.
+`mail-type`, `queue`, `build-queue`. `mail` is derived from `git config
+user.email` when unset, the way simfactory's `setup` did. `mail-type` has no
+default of its own: its values are the scheduler's words (`ALL`, `END,FAIL`
+for Slurm; `abe`, `n` for PBS), passed through as written, so a script names
+its scheduler's default (`@KNOB-OPTIONAL(mail-type, ALL)@`). A knob is the
+user's choice and holds across invocations; a fact of one invocation is a
+variable (§6), never a knob, and a knob is never copied into a variable.
+
+**Retired knobs** (`RETIRED_KNOBS`, MDB generation 6): `user` (cactup runs
+on the cluster, so the user is whoever runs it: `@USER@` is the login name,
+`mdb::whoami`) and `email` (merged into `mail`, named to match `mail-type`).
+A stored value of either stays on disk for an older binary, but is no knob:
+it is left out of the snapshot and of the custom knobs, `cactup knob NAME
+VALUE` and `-K NAME=…` refuse it, `cactup knob delete NAME` removes it
+(`email` moves to `mail` instead when no `mail` is stored, so a blank one
+does not turn into git's address), and
+`cactup knob` lists it under "Retired knobs". A stored `email` still stands
+in for an unset `mail`, before the git identity, so no answer is asked for
+twice (`Database::knob_answered`). This needs no `database.json` bump: the
+file keeps its keys, and only their reading changed.
 
 Additionally `wisdom-frequency` and `wisdom-kind` (§16). Unlike the free-form
 knobs above, these have closed value sets: each knob is described by a
@@ -2305,9 +2322,9 @@ For any value that can come from several places (mirrors `simfactory-docs.txt`
 
 1. Explicit CLI flag (e.g. `-q/--queue`) — highest.
 2. `-K name=value` overlay (this command only). `-a/--allocation ACCOUNT` is
-   shorthand for `-K allocation=ACCOUNT`, not a flag of its own: it joins the
-   overlay (`Args::knob_overlay`), so `@ALLOCATION@` and `@KNOB(allocation)@`
-   can never disagree. The two spellings are equally explicit, so one command
+   shorthand for `-K allocation=ACCOUNT`, `-m/--mail` for `-K mail=` and
+   `-M/--mail-type` for `-K mail-type=`, not flags of their own: each joins
+   the overlay (`Args::knob_overlay`). The two spellings are equally explicit, so one command
    giving both with different values is refused before anything runs, naming
    both; the same value both ways is fine. `cactup import`'s `--allocation`
    (long only: its `-a` is `--alias`) joins the overlay the same way, for the
@@ -2344,9 +2361,9 @@ values that belong to that simulation rather than to the user — what
 with these laid over it, and the `-K` overlay over both (a knob `-K` names
 keeps its `-K` value): `-K` (and `-a`) > the simulation's knobs > the global
 knobs. Which knobs the overlay set travels with the snapshot
-(`Database::is_overlaid`), not a process global. `@ALLOCATION@` is the
-allocation knob of this effective map (a simulation's own included), so it
-too follows command line > simulation > global. Import
+(`Database::is_overlaid`), not a process global. `@KNOB(allocation)@`
+reads this effective map (a simulation's own included), so it follows
+command line > simulation > global. Import
 never changes a global knob. When a stored global value contradicts the
 simulation's, submit and run warn, naming the `-K` that would choose
 otherwise. `sim show` lists them.
@@ -2357,7 +2374,8 @@ simfactory's two-file config DB and its merge/layering engine
 (`simfactory-docs.txt` §10) are **removed**. Their responsibilities are
 redistributed:
 
-- `user` / `email` / `allocation` / `queue` defaults → **knobs** (§5);
+- `email` / `allocation` / `queue` defaults → **knobs** (§5), `email` as
+  `mail`; `user` → the login name of whoever runs cactup (`@USER@`);
   build jobs take theirs from a separate `build-queue` knob (§7.9).
 - `sync-sources` / `sync-parfiles` → gone (no sync, D1).
 - `default-configuration-name` → cactup's **active config** per installation
@@ -2370,11 +2388,36 @@ redistributed:
 
 ## 6. Templating / variable substitution
 
-Per D7, cactup implements **literal `@NAME@` replacement plus two computed
-token families**, `ENV` and `KNOB`, each in four forms:
+A token reads from one of three namespaces, told apart by who sets the value
+and how long it lasts:
+
+- **Variable** (`@NAME@`, `@VAR-OR-DROP-LINE(NAME)@`): a fact of this one
+  invocation (a submit, a run, a build, a test), worked out by cactup for
+  it: topology, walltimes, this simulation's paths, the restart, the job to
+  chain to, who runs it (`USER`) and where (`MACHINE`, `HOSTNAME`). A closed
+  list (§6.3); an unknown name is an error. Frozen with the invocation's
+  record (§9.3).
+- **Knob** (`@KNOB(name)@` and its forms): the user's choice, kept across
+  invocations (§5): stored with `cactup knob`, overridden for one command
+  with `-K` (or a flag that is shorthand for it). Open-ended (custom knobs).
+  Frozen as the snapshot (§5.1).
+- **Environment variable** (`@ENV(NAME)@` and its forms): the process
+  environment of whoever renders the text, read at that moment and never
+  frozen: the login node for a queued job's scripts, its run script
+  included (rendered at submit, §8.3.1), the compute node for its parfile.
+
+The line between the first two is kept sharp: a value chosen by the user is
+never also a variable (generation 6 removed `ALLOCATION`, `EMAIL`, `MAIL`
+and `MAIL_TYPE`, which copied knobs), and a fact of the invocation is never a
+knob (`user` was retired for `@USER@`).
+
+Per D7, cactup implements **literal `@NAME@` replacement plus three computed
+token families**: `ENV` and `KNOB`, each in four forms, and `VAR`, in its
+drop-line form only:
 
 | Token | Value |
 |---|---|
+| `@VAR-OR-DROP-LINE(NAME)@` | the variable `NAME`, as `@NAME@`; an empty string, `0` or false removes the whole line holding the token |
 | `@ENV(NAME)@` | environment variable `NAME`; unset or **empty** is a hard error, never an empty splice |
 | `@ENV-OPTIONAL(NAME)@` | `NAME`, or the empty string when unset/empty |
 | `@ENV-OPTIONAL(NAME, default)@` | `NAME`, or `default` when unset/empty |
@@ -2384,7 +2427,7 @@ token families**, `ENV` and `KNOB`, each in four forms:
 | `@ENV-OR-DROP-LINE(NAME)@` | `NAME`; unset or empty removes the whole line holding the token |
 | `@KNOB-OR-DROP-LINE(name)@` | the knob; unset or empty removes the whole line holding the token |
 
-`ENV` arguments are `UPPER_SNAKE`, `KNOB` arguments are kebab-case knob
+`ENV` and `VAR` arguments are `UPPER_SNAKE`, `KNOB` arguments are kebab-case knob
 identifiers (§5); blanks around the argument and default are tolerated; the
 required and drop-line forms reject a default (it would defeat them); the
 suffixes are `-OPTIONAL` and `-OR-DROP-LINE`. The **default** is `"double-quoted"`, `'single-quoted'` — quotes
@@ -2400,12 +2443,24 @@ variable set; a set without one (MDB `[paths]`, ad-hoc sets) rejects every
 reading as unset. The required `@KNOB(allocation)@` refusal names `-a` as well
 as `-K`, since `-a ACCOUNT` is shorthand for `-K allocation=ACCOUNT` (§8.5).
 
-**Drop-line forms** (MDB generation 5). An `-OR-DROP-LINE` token whose value is
-set and non-empty is replaced exactly as the required form would be; unset or
-empty, the whole source line holding it is removed, newline included — for a
-directive that must not go out with an empty value (`#SBATCH -A
-@KNOB-OR-DROP-LINE(allocation)@`: a bare `#SBATCH -A ` makes sbatch read the
-next directive as the account). Rules:
+**Drop-line forms** (MDB generation 5; the variable form, generation 6). An
+`-OR-DROP-LINE` token whose value is set and non-empty is replaced exactly as
+the required form would be; unset or empty, the whole source line holding it
+is removed, newline included — for a directive that must not go out with an
+empty value (`#SBATCH -A @KNOB-OR-DROP-LINE(allocation)@`: a bare
+`#SBATCH -A ` makes sbatch read the next directive as the account). A
+variable's form, `@VAR-OR-DROP-LINE(NAME)@`, is replaced as `@NAME@` is, and
+drops its line for an empty string, the number `0` or false
+(`VarValue::is_empty`):
+`#SBATCH -d afterany:@VAR-OR-DROP-LINE(CHAINED_JOB_ID)@` goes when there is
+nothing to chain to,
+`#SBATCH --gpus-per-task=@VAR-OR-DROP-LINE(GPUS_PER_TASK)@` when the job uses no
+GPU; and the knob form
+`#SBATCH --mail-type=@KNOB-OPTIONAL(mail-type, ALL)@ --mail-user=@KNOB-OR-DROP-LINE(mail)@`
+takes both mail options with it when no address is set. An unknown `NAME` is an error, as for `@NAME@`. `VAR` has no
+other form: `@NAME@` is already the required one, and a variable is always
+set, so an `-OPTIONAL` form would mean nothing. Rules, for every drop-line
+form:
 - A line with several drop tokens goes if any of them is empty.
 - Every other token on a dropped line is still substituted, and still fails
   (an unknown `@NAME@`, say); its output goes with the line.
@@ -2427,7 +2482,8 @@ next directive as the account). Rules:
   `"…"` string spanning lines.
   A mid-line value inside a quoted command (the qbc/db1 runscripts' `srun -A`)
   is not a line to drop; those keep a shell `${alloc:+-A …}` instead.
-- `.py` scripts take no tokens: `knob(name, "")` and an `if` do the same.
+- `.py` scripts take no tokens: `knob(name, "")` (or the variable) and an
+  `if` do the same.
 - `VarSet::check`, which is lenient about an unset `@ENV(…)@`, keeps such a
   line rather than dropping it.
 
@@ -2435,10 +2491,12 @@ next directive as the account). Rules:
 knows (TACC/LRZ-style hashed storage roots in `[paths]`, §4.2); because of
 it, `[paths]` values are resolved at **use time** (`Meta::resolved_paths`),
 not at MDB load, so entries for other machines still load and validate
-everywhere. There is no expression evaluation and no ternary sugar. Any MDB
-script that needs conditional logic (e.g. simfactory's
-`@("@CHAINED_JOB_ID@" != "" ? "-d afterany:@CHAINED_JOB_ID@" : "")@`) is
-rewritten as a Python `.py` script.
+everywhere. There is no expression evaluation and no ternary sugar.
+simfactory's commonest conditional,
+`@("@CHAINED_JOB_ID@" != "" ? "-d afterany:@CHAINED_JOB_ID@" : "")@`, is a
+drop-line token (`-d afterany:@VAR-OR-DROP-LINE(CHAINED_JOB_ID)@` on a line of its
+own); any MDB script that needs more (arithmetic, a choice between values, a
+refusal) is rewritten as a Python `.py` script.
 
 **Submit-time check (`VarSet::check`).** `sim submit`/`sim run` dry-run a
 `.par` parfile against the assembled variable set *before* creating the
@@ -2671,10 +2729,9 @@ flags exactly** — this is the primary divergence from simfactory's names.
 **Topology (canonical — one variable per §8.5 flag):**
 `NODES` (`-n`), `TASKS` (`-T`, total MPI ranks), `TASKS_PER_NODE` (`-t`/tpn),
 `CPUS_PER_TASK` (`-c`/cpus), `GPU` (`-g`; `1`/`0`),
-`GPUS_PER_TASK` (`-G`/gpus-per-task; always `0` when `GPU` is `0`), `ALLOCATION` (`-a`; an
-alias of the effective `allocation` knob, §5.1),
+`GPUS_PER_TASK` (`-G`/gpus-per-task; always `0` when `GPU` is `0`),
 `QUEUE` (`-q`; the scheduler-facing name — the selected queue's `name` override
-when set, else its `[queues.<q>]` key — §4.2), `MAIL` (`-m`), `MAIL_TYPE` (`-M`),
+when set, else its `[queues.<q>]` key — §4.2),
 `JOB_NAME` (`-J` — not `-j`; see below),
 `WALLTIME` (`-w`; the scheduler wall for **this job**, `(DD-)?HH:MM:SS`),
 `STDOUT_FILE` (`-o`), `STDERR_FILE` (`-e`).
@@ -2715,7 +2772,14 @@ queued job runs the exact build it was submitted with across a self-update
 (D14, §17.2); a dev build uses `current_exe()`.
 
 **Identity / machine:**
-`MACHINE`, `HOSTNAME`, `USER`, `EMAIL`, `EXECHOST`, `JOB_ID`, `CHAINED_JOB_ID`.
+`MACHINE`, `HOSTNAME`, `USER` (the login name of whoever runs cactup,
+`mdb::whoami`, as `[paths]` substitutes it), `EXECHOST`, `JOB_ID`,
+`CHAINED_JOB_ID`.
+
+**Not variables:** `-a`, `-m` and `-M` are knob shorthands (§5.1), so a
+script reads `@KNOB(allocation)@`, `@KNOB(mail)@` and `@KNOB(mail-type)@`.
+Generation 6 removed `ALLOCATION`, `EMAIL`, `MAIL` and `MAIL_TYPE`, which only
+copied those knobs.
 
 **Machine-derived** (read from `meta.toml` — the **queue-effective** hardware
 values for the job's queue (§4.2), available to scripts but not topology
@@ -2742,8 +2806,8 @@ re-invocation as `--config-dir`, the build analog of `SIMULATION_DIR`) and
 — passed as `--attempt-id`, the build analog of `RESTART_ID`). A queued
 build otherwise reuses the **existing** §6.3 set rather than inventing
 parallel names: the whole TOPOLOGY block (`QUEUE`, `WALLTIME`, `NODES`,
-`TASKS`, `CPUS_PER_TASK`, `GPUS_PER_TASK`, `ALLOCATION`, `MAIL`, `MAIL_TYPE`,
-`JOB_NAME`, `STDOUT_FILE`, `STDERR_FILE`) and the identity/machine block
+`TASKS`, `CPUS_PER_TASK`, `GPUS_PER_TASK`,
+`JOB_NAME`, `STDOUT_FILE`, `STDERR_FILE`, and the knob snapshot) and the identity/machine block
 (`MACHINE`, `HOSTNAME`, `USER`, `ALIAS`, `CACTUP`, `SOURCEDIR`,
 `CONFIGURATION`, `SCRIPTFILE`, `JOB_ID`, `EXECHOST`, `MAX_CPUS_PER_NODE`,
 `ENV_SETUP`, …) now reach a `buildsubmitscript` exactly as they reach a
@@ -4047,7 +4111,7 @@ proc-distribution math. Flags (those passed through to submit scripts marked *):
 | `-a/--allocation` * | account; shorthand for `-K allocation=` (§5.1) | knob (a simulation's own, else the global one) |
 | `-q/--queue` * | scheduler queue | `queue` knob (passed over when the binary may not run there) → the flavor's `runs-on.default-queue` → machine default queue (§4.4). A build job: `build-queue` knob → `[build].queue` → machine default (§7.9) |
 | `-m/--mail` * | notify address | knob |
-| `-M/--mail-type` * | notify type | knob (`all`) |
+| `-M/--mail-type` * | notify type | knob, else the script's |
 | `-n/--nodes` * | node count | derived: `ceil(TASKS / TASKS_PER_NODE)` for a scheduled job; inside an allocation, its own node count where known; 1 on a single host (see below) |
 | `-T/--tasks` | total tasks (MPI ranks) | inferred: `nodes * tpn` |
 | `-t/--tpn` * | tasks per node | full node (see below) |
@@ -6853,8 +6917,8 @@ Each is marked **ASSUMPTION** inline above; collected here:
    explicit flag (§8.7).
 6. Short job-name obfuscation word lists dropped; truncation rules kept (§9.1).
 7. SMT not exposed as a topology flag in v1 (§8.5).
-8. `user`/`email` auto-derived (like simfactory `setup`) and overridable as
-   knobs (§5).
+8. `mail` auto-derived from the git identity (like simfactory `setup`) and
+   overridable as a knob; `user` is the login name, not a knob (§5).
 9. `.py` script calling convention is JSON-on-stdin with a fixed preamble
    binding globals (§6.1) — flag if you'd prefer env vars or a generated
    assignment preamble instead.
@@ -7141,6 +7205,28 @@ inputs (§8.9). *Generation 5* adds the drop-line tokens
 say whether they need it: required ones refuse a submit with none
 (`@KNOB(allocation)@`, or a `.py` `CactupError`), optional ones leave the
 account line out (`@KNOB-OR-DROP-LINE(allocation)@`, or a `.py` `if`).
+*Generation 6* adds a variable's drop-line form `@VAR-OR-DROP-LINE(NAME)@` (§6);
+the 41 in-repo `.py` scripts whose only logic was a line written when an
+address or `CHAINED_JOB_ID` is set, a refusal without an account (now
+`@KNOB(allocation)@`), or none at all, are `.sh` scripts again, and every
+in-repo script reads `mail-type` where it hard-coded `ALL` or `abe`. It
+removes the variables that only copied a knob (`ALLOCATION`, `EMAIL`, `MAIL`,
+`MAIL_TYPE`): scripts read `@KNOB(allocation)@`, `@KNOB(mail)@` and
+`@KNOB(mail-type)@`. It retires the `user` and `email` knobs (§5): `@USER@` is
+the login name, and `mail` is the one address, defaulting to the git
+identity, while `mail-type` loses its built-in `all` (each script names its
+scheduler's default). The 5→6 step spells the removed variables in an
+overlay's `meta.toml`, optionlists and `.sh` scripts as knob reads (a
+universe wrapper renders on the compute node, after the submit that would
+have caught them):
+`@ALLOCATION@` and `@MAIL_TYPE@` as the reads that render the same, `@EMAIL@`
+and `@MAIL@` as `@KNOB-OPTIONAL(mail)@`, as the in-repo machines did, with a
+note that `@MAIL@` now falls back to the git identity. In `.py` scripts
+it notes a removed variable (it fails loudly where it is rendered, before
+anything is queued), and refuses a `.py` read by name
+(`globals().get("EMAIL")`, which would come back empty). It refuses a read
+of the `email`, `user`, `mail` or `mail-type` knob anywhere (it could
+quietly expand to something else).
 `mdb/GENERATIONS.md` carries the step-by-step overlay recipe for each.
 
 **Overlays** (`~/.cactup/machines/<name>/meta.toml`) carry
@@ -7175,7 +7261,8 @@ changes points at them. A step preserves behavior or refuses (`Stop`): it
 does mechanical edits, notes what can only fail loudly later, and stops where
 the machine could quietly behave differently; earlier finished steps are kept
 and the refusal names the generation reached. Optional recommendations are
-never applied, scripts never edited, and a step never writes a key the target
+never applied, a script is edited only to swap one template token for
+another in a `.sh` file (never a `.py` one), and a step never writes a key the target
 generation's first binary lacks. Generation 1 is never migrated (the 1→2
 step always refuses), 2→3 renames the three phase setups and refuses on an
 ambiguous rename or a build-submit script whose `ENV_SETUP` would change, and
