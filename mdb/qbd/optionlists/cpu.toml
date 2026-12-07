@@ -2,7 +2,7 @@
 # Einstein Toolkit stack (McLachlan, IllinoisGRMHD, AHFinderDirect, Fuka/Kadath
 # initial data, ...) on QB4's CPU partitions (single/workq/checkpt/bigmem).
 #
-# Derived from the "default" (CUDA/CarpetX) flavor on 2026-09-02: same
+# Derived from the "cuda" (CarpetX) flavor on 2026-09-02: same
 # compilers, flags and prebuilt externals under /ddnB/project/sbrandt/
 # externals-qbd, minus everything that only exists for nvcc/AMReX (CUCC*, the
 # nvcc LD, cudart libs, AMREX_*, AMREX_ENABLE_CUDA). The CPU nodes are the same

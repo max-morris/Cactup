@@ -51,7 +51,7 @@ default = true
 max-walltime = "24:00:00"
 
 # Each key names a script file (submitscripts/default.sh, ...); each entry
-# routes queues to it. The optionlist flavors need no table: they are the
+# routes queues to it. The flavors need no table: they are the
 # *.toml files in optionlists/.
 [submitscripts]
 "default" = { queues = ["default"] }

@@ -55,7 +55,11 @@ fn concurrent_loads_migrate_an_overlay_once() {
     // generation older: the step to the current generation only raises the
     // number, so this is what an older binary left behind.
     check(
-        cactup(&home, &["--hostname", "box.example.org", "machine", "create", "box", "--silent", "--no-discover"])
+        // The kinds are given: nothing about this host may shape the overlay.
+        cactup(
+            &home,
+            &["--hostname", "box.example.org", "machine", "create", "box", "--kind", "generic,cpu", "--silent", "--no-discover"],
+        )
             .output()
             .unwrap(),
         "machine create",

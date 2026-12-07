@@ -921,7 +921,7 @@ pub(crate) struct BuildOpts {
     #[clap(long, value_name = "PATH")]
     pub thornlist: Option<PathBuf>,
     // §4.4
-    /// Optionlist flavor (required if the machine has several and no default).
+    /// Build flavor (required if the machine has several and no default).
     #[clap(long, value_name = "FLAVOR")]
     pub flavor: Option<String>,
     // §4.4, §7.8
@@ -1463,7 +1463,7 @@ pub(crate) struct ImportArgs {
     /// Name of the simulation (default: the .sim's name).
     #[clap(long, value_name = "NAME")]
     pub sim: Option<String>,
-    /// Optionlist flavor (required if the machine has several and no default).
+    /// Build flavor (required if the machine has several and no default).
     #[clap(long, value_name = "FLAVOR")]
     pub flavor: Option<String>,
     // §7.6: passed to the import's build, which runs with or without --submit/--run.
@@ -1909,7 +1909,7 @@ pub(crate) enum MachineCommand {
     /// Show the machine that this host resolves to, or a named one
     Show {
         name: Option<String>,
-        /// List the machine's optionlist flavors instead of its summary.
+        /// List the machine's flavors instead of its summary.
         #[clap(long)]
         flavors: bool,
     },
@@ -1921,6 +1921,20 @@ pub(crate) enum MachineCommand {
         /// Start from BASE instead of `generic` (no value: the detected machine).
         #[clap(long, value_name = "BASE", num_args = 0..=1)]
         from_existing: Option<Option<String>>,
+        /// The kind of machine: generic or slurm, cpu or cuda. Combine kinds
+        /// with commas (--kind slurm,cuda). Kinds not given are inferred from
+        /// this host. A bare --kind describes them.
+        // An empty value is what the bare flag sends: `kind::parse` answers
+        // it with the list of kinds.
+        #[clap(
+            long,
+            value_name = "KIND",
+            num_args = 0..=1,
+            default_missing_value = "",
+            action = clap::ArgAction::Append,
+            conflicts_with = "from_existing"
+        )]
+        kind: Vec<String>,
         /// Take defaults instead of prompting.
         #[clap(long)]
         silent: bool,
@@ -2081,6 +2095,28 @@ mod tests {
             ]),
             ["cactup", "sim", "submit", "bbh", "-K", "queue=gpu", "-K", "kadath-initial-data=/x"]
         );
+    }
+
+    /// `--kind` repeats, and a bare one sends the empty value that asks for
+    /// the list of kinds; it never combines with --from-existing.
+    #[test]
+    fn machine_create_kind_spellings() {
+        let kinds = |argv: &[&str]| -> Vec<String> {
+            let mut full = vec!["cactup", "machine", "create"];
+            full.extend_from_slice(argv);
+            match Args::try_parse_from(full).unwrap().command {
+                Commands::Machine(MachineCommand::Create { kind, .. }) => kind,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(kinds(&[]).is_empty());
+        assert_eq!(kinds(&["--kind", "cuda,slurm"]), ["cuda,slurm"]);
+        assert_eq!(kinds(&["--kind", "cuda", "--kind", "slurm"]), ["cuda", "slurm"]);
+        assert_eq!(kinds(&["--kind", "cuda slurm", "box"]), ["cuda slurm"]);
+        assert_eq!(kinds(&["--kind=slurm"]), ["slurm"]);
+        assert_eq!(kinds(&["--kind"]), [""]);
+        assert_eq!(kinds(&["--kind", "--silent"]), [""]);
+        assert!(Args::try_parse_from(["cactup", "machine", "create", "--kind", "slurm", "--from-existing", "mike"]).is_err());
     }
 
     #[test]

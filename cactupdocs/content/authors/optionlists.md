@@ -195,9 +195,13 @@ Users choose with:
 cactup build myconfig --flavor cuda
 ```
 
-With several flavors, exactly one should be marked `default = true` in its
-`[cactup]` header; that is the implicit choice when `--flavor` is omitted. A
-machine with a single flavor uses it implicitly.
+A machine with a single flavor uses it implicitly. With several, the one
+marked `default = true` in its `[cactup]` header is the implicit choice when
+`--flavor` is omitted. Mark one only when it suits nearly every build: a GPU
+build on a cluster whose every partition has GPUs, say. Where CPU and GPU
+partitions sit side by side (a `cpu` and a `cuda` flavor), mark none. Every
+build then names its flavor, and a build without `--flavor` is refused with
+the list of flavors, so nobody builds for the CPUs while meaning the GPUs.
 
 ## GPU optionlists
 

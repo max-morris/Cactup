@@ -209,7 +209,7 @@ impl Default for BuildFlags {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OptionlistSource {
-    /// One of the machine's own optionlist flavors (§4.4).
+    /// One of the machine's own flavors (§4.4).
     Flavor(String),
     /// A canonicalized path, as given to `--optionlist`. Canonical because a
     /// relative path would resolve against whatever directory a later rebuild

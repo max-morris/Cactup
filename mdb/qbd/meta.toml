@@ -92,7 +92,7 @@ cpus-per-task = 64
 # never needs _Float16 at all. Hence the split:
 #   - gcc/11.4.0 (module): nvcc's host compiler (--compiler-bindir g++) and
 #     gfortran, both within nvcc 12.2's supported range;
-#   - gcc 13.2.0 (absolute path, optionlists/default.toml): CC for the flesh's
+#   - gcc 13.2.0 (absolute path, optionlists/cuda.toml): CC for the flesh's
 #     C code, and CXX for the configure-time _Float16 probe only;
 #   - gcc 13's lib64 first on LD_LIBRARY_PATH and in LIBDIRS: the C objects
 #     need libgcc >= 12 for the half<->double helpers (__extendhfdf2), and
