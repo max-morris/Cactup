@@ -1,5 +1,5 @@
-# saturn optionlist (flavor "default"): native CUDA build for CarpetX/AMReX
-# on Frank's saturn node. Written 2026-09-29, modeled on mdb/qbd's default
+# saturn optionlist (flavor "cuda"): native CUDA build for CarpetX/AMReX
+# on Frank's saturn node. Written 2026-09-29, modeled on mdb/qbd's cuda
 # flavor and adapted to what was measured on saturn that day:
 #   GPU      3 x NVIDIA A100 PCIe -> sm_80 / AMReX CUDA architecture 80
 #   CUDA     13.2.1 (/packages/cuda/13.2.1, nvcc 13.2; driver API 13.3)
@@ -33,7 +33,7 @@
 # Cactus flesh's own option names and must be spelled exactly that way.
 
 [cactup]
-default           = true      # `cpu` is the other flavor; this one stays the implicit choice
+# No default: `cpu` is the other flavor, and every build names its flavor.
 
 [cactup.runs-on]
 queues = ["local"]
