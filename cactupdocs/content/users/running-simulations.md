@@ -30,7 +30,7 @@ cactup sim create mysim mysim.par --sim-dir /scratch/mysim
 To replace an existing simulation:
 
 ```sh
-cactup sim create mysim mysim.par --force
+cactup sim create mysim mysim.par --overwrite
 ```
 
 ### Parfile substitution

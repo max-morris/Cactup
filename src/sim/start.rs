@@ -85,7 +85,7 @@ fn obtain_sim(
         (None, filename, text, args.clone())
     };
     let knobs = match &sim_file {
-        Some(file) => import::sim_file_for_config(ctx, inst, par, file, Some(&config), args.force)?,
+        Some(file) => import::sim_file_for_config(ctx, inst, par, file, Some(&config), args.no_sim_check || args.force)?,
         None => Default::default(),
     };
     if exists && !(args.overwrite || args.force) {
@@ -106,7 +106,8 @@ fn obtain_sim(
         precheck(&args, &config)?;
     }
     let req = crate::sim::CreateRequest {
-        force: exists,
+        overwrite: args.overwrite || args.force,
+        force: args.force,
         ignore_machine: args.start_flags.ignore_machine || args.force,
         name: &name,
         parfile: par,
@@ -821,11 +822,18 @@ pub fn run(ctx: &Ctx, args: SimRunArgs) -> Res<()> {
     let machine = crate::commands::machine::resolve(ctx)?;
     let inst = Installation::resolve(ctx)?;
     let db = ctx.db.read()?;
-    let placement = vars::Placement::foreground(&machine);
-    let precheck = |start: &SimStartArgs, config: &str| precheck_start(&inst, &machine, &db, start, config, placement, false);
-    let Obtained { sim, created, args: start } = obtain_sim(ctx, &machine, &inst, &args.start, &precheck)?;
+    run_obtained(ctx, &machine, &inst, &db, args)
+}
+
+/// `sim run` in the foreground once the machine, installation and database
+/// are resolved.
+fn run_obtained(ctx: &Ctx, machine: &Machine, inst: &Installation, db: &Database, args: SimRunArgs) -> Res<()> {
+    let placement = vars::Placement::foreground(machine);
+    let precheck = |start: &SimStartArgs, config: &str| precheck_start(inst, machine, db, start, config, placement, false);
+    let Obtained { sim, created, args: start } = obtain_sim(ctx, machine, inst, &args.start, &precheck)?;
     let args = SimRunArgs { start, ..args };
-    let done = run_interactive(&inst, &machine, &db, &sim, &args, ctx.globals.verbose, ctx.globals.hostname.as_deref());
+    let done = run_interactive(inst, machine, db, &sim, &args, ctx.globals.verbose, ctx.globals.hostname.as_deref());
+    // The simulation stays (§8.3): say so, and how to try again.
     done.map_err(|e| if created { created_note(e, &sim) } else { e })
 }
 
@@ -1387,6 +1395,7 @@ mod tests {
 
     fn create_req(parfile: &Path) -> crate::sim::CreateRequest<'_> {
         crate::sim::CreateRequest {
+            overwrite: false,
             force: false,
             ignore_machine: false,
             name: "bbh",
@@ -1421,6 +1430,7 @@ mod tests {
             config: None,
             force: false,
             overwrite: false,
+            no_sim_check: false,
             start_flags: crate::args::StartFlags::default(),
             universe: UniverseFlags { universe: None, no_universe: false },
             topology: TopologyFlags {
@@ -1719,8 +1729,12 @@ mod tests {
             "refused before anything was registered"
         );
 
-        // -f proceeds despite the live build.
+        // --overwrite does not…
         let mut req = create_req(&parfile);
+        req.overwrite = true;
+        let err = format!("{:#}", crate::sim::create(&ctx, &machine, &inst, &req).unwrap_err());
+        assert!(err.contains("pass -f to proceed anyway"), "{err}");
+        // …but -f proceeds despite the live build.
         req.force = true;
         let sim = crate::sim::create(&ctx, &machine, &inst, &req).unwrap();
         assert!(sim.exe().is_file());
@@ -1788,7 +1802,7 @@ mod tests {
         );
         assert!(err.contains("config \"sim\" was built for machine \"elsewhere\""), "{err}");
         let mut req = create_req(&parfile);
-        req.force = true;
+        req.overwrite = true;
         let err = format!("{:#}", crate::sim::create(&ctx, &machine, &inst, &req).unwrap_err());
         assert!(err.contains("built for machine \"elsewhere\""), "{err}");
         req.ignore_machine = true;
@@ -1893,65 +1907,33 @@ mod tests {
     /// same command again uses the simulation that it created.
     #[test]
     fn a_sim_file_stands_in_for_the_parfile_when_the_config_matches_it() {
-        use cactup_ecosystem_common::sim::{Input, Parfile, ParfileKind, RepoPin, RunHints, SimFile, SimMeta, ThornlistText};
+        use cactup_ecosystem_common::sim::{Input, SimFile};
         let tmp = tempfile::tempdir().unwrap();
         let machine = fake_machine(&tmp.path().join("mdb-fake"));
         let inst = fake_installation(&tmp.path().join("inst"));
         let ctx = fake_ctx(&tmp.path().join("db"));
         let db = ctx.db.read().unwrap();
         let built = "a".repeat(40);
-        let list = "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n\
-                    !TARGET = $ROOT\n!TYPE = git\n!URL = https://example.org/carpetx.git\n!NAME = carpetx\n\
-                    !CHECKOUT =\nCarpetX/Driver\n";
-        let cfg_dir = inst.cactus_root().unwrap().join("configs/sim");
-        fs::write(cfg_dir.join("cactup-thornlist.src.th"), list).unwrap();
-        let record = cfg_dir.join("cactup-config.toml");
-        let text = fs::read_to_string(&record).unwrap();
-        fs::write(&record, format!("{text}\n[sources]\ncarpetx = \"{built}\"\n")).unwrap();
-
-        let sim_file = |commit: &str, inputs: Vec<Input>| SimFile {
-            format: 1,
-            sim: SimMeta {
-                name: "bhns".into(),
-                summary: None,
-                description: None,
-                authors: vec![],
-                license: None,
-                contact: None,
-                cactarium: None,
-                root: "Cactus".into(),
-            },
-            thornlist: ThornlistText { filename: "bhns.th".into(), text: list.into(), untracked: vec![] },
-            parfile: Parfile { filename: "bhns.par".into(), kind: ParfileKind::Par, vars: vec![], text: "x\n".into() },
-            inputs,
-            repos: vec![RepoPin {
-                name: "carpetx".into(),
-                url: "https://example.org/carpetx.git".into(),
-                git_ref: None,
-                commit: Some(commit.into()),
-                sha256: None,
-                cactarium: None,
-                dirty: false,
-            }],
-            run: Some(RunHints { tasks: Some(3), cpus_per_task: None, gpus_per_task: None, walltime: Some("2:00:00".into()) }),
-            provenance: None,
-        };
+        build_from_carpetx_at(&inst, &built);
+        let sim_file = carpetx_sim_file;
         let file = tmp.path().join("bhns.sim");
-        let submit = |file_sim: &SimFile, force: bool, queue: Option<&str>| {
+        let submit_with = |file_sim: &SimFile, set: &dyn Fn(&mut SimStartArgs), queue: Option<&str>| {
             fs::write(&file, file_sim.to_toml().unwrap()).unwrap();
             let mut args = start_args("bhns", "1:00:00");
             args.topology.wall_time = None;
             args.topology.queue = queue.map(str::to_owned);
             args.parfile = Some(file.clone());
-            args.force = force;
+            set(&mut args);
             submit_obtained(&ctx, &machine, &inst, &db, &args)
         };
+        let submit = |file_sim: &SimFile, queue: Option<&str>| submit_with(file_sim, &|_| {}, queue);
 
         // Built at another commit: refused, nothing made.
-        let err = format!("{:#}", submit(&sim_file(&"b".repeat(40), vec![]), false, None).unwrap_err());
+        let err = format!("{:#}", submit(&sim_file(&"b".repeat(40), vec![]), None).unwrap_err());
         assert!(err.contains("Config sim does not match"), "{err}");
         assert!(err.contains("carpetx was built at aaaaaaaaaaaa in config sim; the file pins bbbbbbbbbbbb"), "{err}");
         assert!(err.contains("cactup import"), "{err}");
+        assert!(err.contains("Pass --no-sim-check to use config sim anyway."), "{err}");
         assert!(!inst.simulations().unwrap().simulations.contains_key("bhns"));
 
         // An input with no value fails before anything is made too.
@@ -1966,7 +1948,7 @@ mod tests {
             repo_file: None,
         };
         input.description = Some("the EOS".into());
-        let err = format!("{:#}", submit(&sim_file(&built, vec![input]), false, None).unwrap_err());
+        let err = format!("{:#}", submit(&sim_file(&built, vec![input]), None).unwrap_err());
         assert!(err.contains("eos-table") && err.contains("`cactup knob -c KNOB VALUE`"), "{err}");
         assert!(!err.contains("--input"), "sim submit has no --input: {err}");
         assert!(!inst.simulations().unwrap().simulations.contains_key("bhns"));
@@ -1974,31 +1956,154 @@ mod tests {
         // So does a run hint that does not parse.
         let mut bad_hint = sim_file(&built, vec![]);
         bad_hint.run.as_mut().unwrap().walltime = Some("soon".into());
-        let err = format!("{:#}", submit(&bad_hint, false, None).unwrap_err());
+        let err = format!("{:#}", submit(&bad_hint, None).unwrap_err());
         assert!(err.contains("The .sim suggests wall time \"soon\""), "{err}");
         assert!(!inst.simulations().unwrap().simulations.contains_key("bhns"));
 
         // At the pins: created from its parfile, the hints in its restart,
         // even though its submit was refused…
         let matching = sim_file(&built, vec![]);
-        submit(&matching, false, Some("nosuch")).unwrap_err();
+        submit(&matching, Some("nosuch")).unwrap_err();
         let sim = Simulation::locate(&inst, "bhns").unwrap();
         assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bhns.par")).unwrap(), "x\n");
         // A file with the same parfile but other pins is still checked
         // against the config before the simulation is taken up…
-        let err = format!("{:#}", submit(&sim_file(&"b".repeat(40), vec![]), false, None).unwrap_err());
+        let err = format!("{:#}", submit(&sim_file(&"b".repeat(40), vec![]), None).unwrap_err());
         assert!(err.contains("Config sim does not match"), "{err}");
         // …and the same command again uses it.
-        submit(&matching, false, None).unwrap();
+        submit(&matching, None).unwrap();
         let r = Restart::load(&sim.dir, 0).unwrap();
         assert_eq!(r.meta.tasks, 3);
         assert_eq!(r.meta.walltime.canonical(), "02:00:00");
 
-        // With -f, a mismatch is noted, not refused.
-        let mut forced = sim_file(&"b".repeat(40), vec![]);
-        forced.parfile.text = "y\n".into();
-        submit(&forced, true, None).unwrap();
+        // A mismatched file with another parfile: --overwrite alone does not
+        // accept the mismatch, and --no-sim-check alone does not replace
+        // the simulation.
+        let mut other = sim_file(&"b".repeat(40), vec![]);
+        other.parfile.text = "y\n".into();
+        let err = format!("{:#}", submit_with(&other, &|a| a.overwrite = true, None).unwrap_err());
+        assert!(err.contains("Pass --no-sim-check"), "{err}");
+        let err = format!("{:#}", submit_with(&other, &|a| a.no_sim_check = true, None).unwrap_err());
+        assert!(err.contains("Simulation bhns already exists") && err.contains("Pass --overwrite"), "{err}");
+        assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bhns.par")).unwrap(), "x\n");
+        // Both together: the mismatch is noted, and the simulation replaced.
+        submit_with(&other, &|a| (a.overwrite, a.no_sim_check) = (true, true), None).unwrap();
         assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bhns.par")).unwrap(), "y\n");
+
+        // -f implies both.
+        other.parfile.text = "z\n".into();
+        submit_with(&other, &|a| a.force = true, None).unwrap();
+        assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bhns.par")).unwrap(), "z\n");
+    }
+
+    /// Config `sim` of `inst`, built from a thornlist of one CarpetX thorn
+    /// with carpetx at commit `built`.
+    fn build_from_carpetx_at(inst: &Installation, built: &str) {
+        let cfg_dir = inst.cactus_root().unwrap().join("configs/sim");
+        fs::write(cfg_dir.join("cactup-thornlist.src.th"), CARPETX_LIST).unwrap();
+        let record = cfg_dir.join("cactup-config.toml");
+        let text = fs::read_to_string(&record).unwrap();
+        fs::write(&record, format!("{text}\n[sources]\ncarpetx = \"{built}\"\n")).unwrap();
+    }
+
+    const CARPETX_LIST: &str = "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n\
+        !TARGET = $ROOT\n!TYPE = git\n!URL = https://example.org/carpetx.git\n!NAME = carpetx\n\
+        !CHECKOUT =\nCarpetX/Driver\n";
+
+    /// A .sim of the thornlist of [`build_from_carpetx_at`], pinning carpetx
+    /// at `commit`, with parfile `bhns.par` ("x"), inputs `inputs`, and run
+    /// hints of 3 tasks for two hours.
+    fn carpetx_sim_file(
+        commit: &str,
+        inputs: Vec<cactup_ecosystem_common::sim::Input>,
+    ) -> cactup_ecosystem_common::sim::SimFile {
+        use cactup_ecosystem_common::sim::{Parfile, ParfileKind, RepoPin, RunHints, SimFile, SimMeta, ThornlistText};
+        SimFile {
+            format: 1,
+            sim: SimMeta {
+                name: "bhns".into(),
+                summary: None,
+                description: None,
+                authors: vec![],
+                license: None,
+                contact: None,
+                cactarium: None,
+                root: "Cactus".into(),
+            },
+            thornlist: ThornlistText { filename: "bhns.th".into(), text: CARPETX_LIST.into(), untracked: vec![] },
+            parfile: Parfile { filename: "bhns.par".into(), kind: ParfileKind::Par, vars: vec![], text: "x\n".into() },
+            inputs,
+            repos: vec![RepoPin {
+                name: "carpetx".into(),
+                url: "https://example.org/carpetx.git".into(),
+                git_ref: None,
+                commit: Some(commit.into()),
+                sha256: None,
+                cactarium: None,
+                dirty: false,
+            }],
+            run: Some(RunHints { tasks: Some(3), cpus_per_task: None, gpus_per_task: None, walltime: Some("2:00:00".into()) }),
+            provenance: None,
+        }
+    }
+
+    /// `sim run` with a .sim, end to end: the simulation is made from the
+    /// file, and the machine's run script runs it in the foreground with
+    /// the file's run hints. A second run of the same file finds it started,
+    /// and a file that does not match the config is refused until both
+    /// --overwrite and --no-sim-check (or -f) are given.
+    #[test]
+    fn sim_run_runs_a_sim_file_in_the_foreground() {
+        let tmp = tempfile::tempdir().unwrap();
+        let machine = fake_machine(&tmp.path().join("mdb-fake"));
+        let inst = fake_installation(&tmp.path().join("inst"));
+        let ctx = fake_ctx(&tmp.path().join("db"));
+        let db = ctx.db.read().unwrap();
+        let built = "a".repeat(40);
+        build_from_carpetx_at(&inst, &built);
+        let file = tmp.path().join("bhns.sim");
+        let run = |file_sim: &cactup_ecosystem_common::sim::SimFile, set: &dyn Fn(&mut SimStartArgs)| {
+            fs::write(&file, file_sim.to_toml().unwrap()).unwrap();
+            let mut start = start_args("bhns", "1:00:00");
+            start.topology.wall_time = None;
+            start.parfile = Some(file.clone());
+            set(&mut start);
+            let args = SimRunArgs { start, debug: false, restart_id: None, sim_dir: None };
+            run_obtained(&ctx, &machine, &inst, &db, args)
+        };
+
+        run(&carpetx_sim_file(&built, vec![]), &|_| {}).unwrap();
+        let sim = Simulation::locate(&inst, "bhns").unwrap();
+        let r = Restart::load(&sim.dir, 0).unwrap();
+        assert!(r.meta.foreground && r.meta.terminated && r.meta.finished.is_some());
+        assert_eq!(r.meta.tasks, 3);
+        assert_eq!(r.meta.walltime.canonical(), "02:00:00");
+        assert_eq!(fs::read_to_string(r.dir.join("ran.txt")).unwrap().trim(), "ran bhns tasks=3");
+        assert_eq!(fs::read_to_string(r.dir.join("bhns.par")).unwrap(), "x\n");
+
+        // It has started: the same command again does not take it up.
+        let err = format!("{:#}", run(&carpetx_sim_file(&built, vec![]), &|_| {}).unwrap_err());
+        assert!(err.contains("Simulation bhns already exists") && err.contains("Pass --overwrite"), "{err}");
+        assert_eq!(restart::list_ids(&sim.dir).unwrap(), vec![0]);
+
+        // Built at another commit, with another parfile.
+        let mut other = carpetx_sim_file(&"b".repeat(40), vec![]);
+        other.parfile.text = "y\n".into();
+        let err = format!("{:#}", run(&other, &|a| a.overwrite = true).unwrap_err());
+        assert!(err.contains("Config sim does not match") && err.contains("Pass --no-sim-check"), "{err}");
+        let err = format!("{:#}", run(&other, &|a| a.no_sim_check = true).unwrap_err());
+        assert!(err.contains("Pass --overwrite"), "{err}");
+        assert_eq!(restart::list_ids(&sim.dir).unwrap(), vec![0], "nothing replaced");
+
+        run(&other, &|a| (a.overwrite, a.no_sim_check) = (true, true)).unwrap();
+        let r = Restart::load(&sim.dir, 0).unwrap();
+        assert_eq!(fs::read_to_string(r.dir.join("bhns.par")).unwrap(), "y\n", "a new simulation, from restart 0");
+        assert!(r.meta.terminated);
+
+        other.parfile.text = "z\n".into();
+        run(&other, &|a| a.force = true).unwrap();
+        let r = Restart::load(&sim.dir, 0).unwrap();
+        assert_eq!(fs::read_to_string(r.dir.join("bhns.par")).unwrap(), "z\n");
     }
 
     /// What a sim-home holds beside its simulations: hidden entries left by
@@ -2148,10 +2253,10 @@ mod tests {
         assert!(restart::list_ids(&sim.dir).unwrap().is_empty());
         assert!(set_aside_in(&sims).is_empty(), "{:?}", set_aside_in(&sims));
 
-        // `sim create -f` replaces at once too.
+        // `sim create --overwrite` replaces at once too.
         fs::write(sim.dir.join("notes.txt"), "again\n").unwrap();
         let mut req = create_req(&old_par);
-        req.force = true;
+        req.overwrite = true;
         crate::sim::create(&ctx, &machine, &inst, &req).unwrap();
         assert!(!sim.dir.join("notes.txt").exists());
         assert!(set_aside_in(&sims).is_empty(), "{:?}", set_aside_in(&sims));

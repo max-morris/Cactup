@@ -271,8 +271,9 @@ was at its commit, with no uncommitted changes, when the config was built.
 An installation made from the file passes as long as it still matches it,
 and so does any other installation that happens to. When the config does
 not match, the command says how and makes nothing; `cactup import` builds the
-file at its pins instead, and `-f` uses the config anyway (`-f` also replaces
-an existing simulation, as it does with a parfile).
+file at its pins instead, and `--no-sim-check` uses the config anyway. To
+replace an existing simulation with one made from the file, pass
+`--overwrite`, as with a parfile; `-f` implies both.
 
 The file's inputs are settled as `import` settles them, except that there is
 no `--input`: each is downloaded, or taken from your knob of that name

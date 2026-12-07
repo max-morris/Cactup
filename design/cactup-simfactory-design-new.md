@@ -617,9 +617,13 @@ permanently delete instead of trash). Each use is defined at its command below.
 Where a single command has more than one thing to force, `-f` is a **generic
 "bypass all nagging"** umbrella that implies the specific flags; the specific
 flags exist for callers who want to force exactly one thing. On `sim submit`/`sim
-run`: `--overwrite` (replace an existing sim on implicit create) and
-`--force-queue` (bypass the optionlist↔queue compatibility check, §4.4) are the
-two specific flags, and `-f` implies both.
+run`: `--overwrite` (replace an existing sim on implicit create),
+`--no-sim-check` (use a config that does not match a `.sim` given in place of
+the parfile, §8.3), `--force-queue` (bypass the optionlist↔queue compatibility
+check, §4.4) and `--ignore-machine` (§7.4) are the specific flags, and `-f`
+implies them all. `sim create` has `--overwrite`, `--no-sim-check` and
+`--ignore-machine`; its `-f` implies them and also proceeds while a build of
+the config is running.
 
 There is no `--basedir` flag. A simulation's directory is fixed at create time
 (defaulting under the installation's sim-home) and may be overridden only then,
@@ -706,9 +710,9 @@ cactup config delete <name>
 cactup config delta [<name>]         (how the sources diverged from the last
                                       build of this config — §3.3)
 
-cactup sim create [-f] <sim> <parfile> [--config C] [--sim-dir P]
-cactup sim submit [-f] [--overwrite] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--checkpt-buffer W]
-cactup sim run    [-f] [--overwrite] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--debug] [--checkpt-buffer W] [--restart-id N --sim-dir P]
+cactup sim create [-f] [--overwrite] [--no-sim-check] <sim> <parfile> [--config C] [--sim-dir P]
+cactup sim submit [-f] [--overwrite] [--no-sim-check] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--checkpt-buffer W]
+cactup sim run    [-f] [--overwrite] [--no-sim-check] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--debug] [--checkpt-buffer W] [--restart-id N --sim-dir P]
 cactup sim stop   <sim> [-f]
 cactup sim clean <sim>
 cactup sim delete <sim> [-f]
@@ -3982,7 +3986,7 @@ live sim *and* no trashed sim references it.
 ### 8.2 `sim create`
 
 ```
-cactup sim create [-f] [--ignore-machine] <sim> <parfile> [--config C] [--sim-dir P]
+cactup sim create [-f] [--overwrite] [--no-sim-check] [--ignore-machine] <sim> <parfile> [--config C] [--sim-dir P]
 ```
 
 Port of `create()` (`simfactory-docs.txt` §14.1):
@@ -4001,9 +4005,11 @@ Port of `create()` (`simfactory-docs.txt` §14.1):
 3. Determine the simulation directory: `--sim-dir <path>` if given, else
    `<sim-home>/<config>/<SimName>` (§8.1). Register it in the per-installation
    `simulations.toml` registry (§8.1).
-4. Create the simulation skeleton (§9). `-f` deletes a pre-existing simulation of
-   the same name first (simfactory fataled instead; cactup's `-f` overwrites per
-   `cactup-simfactory-design.txt`).
+4. Create the simulation skeleton (§9). `--overwrite` (or `-f`) replaces a
+   pre-existing simulation of the same name, or a directory standing where the
+   new one goes (simfactory fataled instead; cactup overwrites per
+   `cactup-simfactory-design.txt`). Only `-f` proceeds while a build of the
+   config is running.
 5. Write the cactup simulation metadata (§9.3), and hard-link the executable from
    `<sim-home>/CACHE/exe/<build-id>` into the sim's `.cactup/exe` (populating the
    cache entry for this `build-id` first if it isn't cached yet, and
@@ -4030,7 +4036,7 @@ No restart is created yet (matches simfactory).
 
 ```
 cactup sim submit [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] [<sim>] <TOPOLOGY…>
-cactup sim submit [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>   # implicit create
+cactup sim submit [-f] [--overwrite] [--no-sim-check] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>   # implicit create
 ```
 
 Port of `submit()` (`simfactory-docs.txt` §14.2):
@@ -4047,8 +4053,10 @@ Port of `submit()` (`simfactory-docs.txt` §14.2):
   that fallback).
   An installation made from the file (its `simfile` provenance) passes only
   while it still matches; any other that matches passes too. A mismatch
-  makes nothing and points at `cactup import`; `-f` turns it into a note
-  (`-f` keeps its other meanings: it also replaces an existing simulation).
+  makes nothing and points at `cactup import`; `--no-sim-check` (or `-f`,
+  which implies it) turns it into a note. It does not replace an existing
+  simulation: that is `--overwrite`'s, which in turn does not accept a
+  mismatch.
   The inputs are settled as §8.9's import settles them, without `--input`
   (a missing value points at the knob), and the file's run hints fill in the
   TOPOLOGY flags that are not given: all of it before anything is made or
@@ -4186,7 +4194,7 @@ job starts, or mid-run — leaves at most one stale symlink, which the next
 
 ```
 cactup sim run [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <TOPOLOGY…> [--debug]
-cactup sim run [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>
+cactup sim run [-f] [--overwrite] [--no-sim-check] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>
 ```
 
 Port of `run()` / `userRun` / `submitRun` (`simfactory-docs.txt` §14.3): runs
