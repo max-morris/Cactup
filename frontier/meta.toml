@@ -5,7 +5,7 @@
 #   - sshopts dropped (remote subsystem is gone, D1/D2).
 #   - basedir (/lustre/orion/@ALLOCATION@/scratch/@USER@/simulations) cannot be
 #     expressed: meta.toml [paths] values substitute only @USER@ (design §4.2),
-#     not @ALLOCATION@. simulation-home/test-home are therefore omitted (see
+#     not the allocation knob. simulation-home/test-home are therefore omitted (see
 #     [paths]) and must be set per user.
 
 # last-tested-on: 06/12/2024
@@ -24,7 +24,7 @@ hostname    = "frontier.olcf.ornl.gov"
 install-home = "/autofs/nccs-svm1_home1/@USER@"
 # The old basedir was
 #   /lustre/orion/@ALLOCATION@/scratch/@USER@/simulations
-# which embeds @ALLOCATION@ — not expressible in meta.toml paths (only @USER@
+# which embeds the allocation — not expressible in meta.toml paths (only @USER@
 # is substituted here). Set simulation-home explicitly in a per-user override;
 # until then the ~/.cactup/simulations fallback applies.
 #simulation-home = "/lustre/orion/<allocation>/scratch/@USER@/simulations"
