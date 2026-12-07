@@ -30,7 +30,7 @@ cactup sim create mysim mysim.par --sim-dir /scratch/mysim
 To replace an existing simulation:
 
 ```sh
-cactup sim create mysim mysim.par --force
+cactup sim create mysim mysim.par --overwrite
 ```
 
 ### Parfile substitution
@@ -98,6 +98,12 @@ This implicitly creates the simulation and submits it in one command. If the sim
 cactup sim submit mysim
 ```
 
+When the active config has exactly one simulation, the name can be left out:
+
+```sh
+cactup sim submit
+```
+
 ## Implicit creation with submit/run
 
 Both `sim submit` and `sim run` can create the simulation if it doesn't exist:
@@ -112,7 +118,7 @@ This creates `mysim` and submits it in one step. Use `--overwrite` to replace an
 cactup sim submit mysim mysim.par --overwrite
 ```
 
-A submit that fails before its job is queued leaves nothing behind, whether cactup refused the request (a queue that the config can't use, a topology that doesn't fit, a parfile that doesn't substitute) or the scheduler refused the job. A simulation that it was to create is removed again, and one that `--overwrite` was to replace stays as it was, so fix the command and run it again. The same holds for `sim run` up to the moment that the run starts, and for a submit to an existing simulation: a refused job leaves no restart behind.
+A simulation that `sim submit` creates stays even when its submit fails, whether cactup refused the request (a queue that the config can't use, a topology that doesn't fit, a parfile that doesn't substitute) or the scheduler refused the job. Only the restart made for the refused job is taken back. Fix what was wrong and run the same command again: a simulation that has never started is used as it is, as long as it was made from the same parfile and the config has not been rebuilt since. Otherwise the command stops and says why; `--overwrite` replaces it. With `--overwrite`, cactup first checks the config, the queue and the topology, so a request refused there leaves the old simulation as it was; past those checks, the old one is replaced as soon as the new one is created, whatever happens next.
 
 ## Topology and resource control
 

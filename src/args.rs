@@ -1455,8 +1455,18 @@ pub(crate) struct ImportArgs {
     #[clap(short, long)]
     pub alias: Option<String>,
     /// Install new sources even if an installation already matches the pins.
-    #[clap(long)]
+    #[clap(long, conflicts_with = "in_place")]
     pub new_installation: bool,
+    /// Import into an existing installation instead of a new one
+    ///
+    /// The installation named by -I, else the active one. Unless it has the
+    /// file's code already, it is refetched to the commits pinned by the
+    /// file, and the file's thornlist replaces its live thornlist: thorns
+    /// that the file does not name leave it, for every config built from
+    /// it. Packages added with `cactup add` stay. Repos with uncommitted
+    /// changes are left as they are and stop the import.
+    #[clap(long, conflicts_with_all = ["alias", "install_prefix", "no_symlink"])]
+    pub in_place: bool,
     /// Name of the config to build (default: the .sim's name).
     #[clap(long, value_name = "NAME")]
     pub config: Option<String>,
@@ -1609,8 +1619,19 @@ pub(crate) enum SimCommand {
     // §8.2
     /// Create a simulation from a parfile
     Create {
-        #[clap(short, long, help = "Replace an existing simulation of the same name (implies --ignore-machine).")]
+        /// Skip all checks
+        ///
+        /// Implies --overwrite, --no-sim-check and --ignore-machine, and
+        /// proceeds while a build of the config is running.
+        #[clap(short, long)]
         force: bool,
+        /// Replace an existing simulation of the same name.
+        #[clap(long)]
+        overwrite: bool,
+        // §8.3
+        /// Use a config that does not match the .sim given in place of the parfile.
+        #[clap(long)]
+        no_sim_check: bool,
         // §7.4
         /// Use a config that was built for another machine, at your own risk.
         #[clap(long)]
@@ -1618,7 +1639,11 @@ pub(crate) enum SimCommand {
         /// The simulation name.
         sim: String,
         // §6.2
-        /// The parfile (.par, or computed .py).
+        /// The parfile (.par, or computed .py), or a .sim file
+        ///
+        /// A .sim must match the config: the thorns that it builds, from
+        /// the same repositories, built at the commits that it pins. Its
+        /// inputs are set on the simulation.
         parfile: PathBuf,
         /// Config to attach (default: active config).
         #[clap(long, value_name = "CONFIG")]
@@ -1719,24 +1744,34 @@ pub(crate) enum SimCommand {
 
 // §3, §8.3, §8.8
 /// Shared surface of `sim submit` and `sim run`.
-#[derive(clap::Args, Debug)]
+#[derive(clap::Args, Debug, Clone)]
 pub(crate) struct SimStartArgs {
-    /// The simulation name.
-    pub sim: String,
+    /// The simulation name (default: the only simulation of the active config).
+    pub sim: Option<String>,
     // §8.3
-    /// Parfile (creates the simulation if it does not exist).
+    /// Parfile or .sim file (creates the simulation if it does not exist)
+    ///
+    /// A .sim must match the config: the thorns that it builds, from the
+    /// same repositories, built at the commits that it pins. Its inputs
+    /// are set on the simulation, and its suggested tasks, CPUs and GPUs
+    /// per task, and walltime fill in the options not given.
     pub parfile: Option<PathBuf>,
     /// Config for the implicit create (default: active config).
     #[clap(long, value_name = "CONFIG")]
     pub config: Option<String>,
     /// Skip all confirmations and checks
     ///
-    /// Implies --overwrite, --force-queue and --ignore-machine.
+    /// Implies --overwrite, --no-sim-check, --force-queue and
+    /// --ignore-machine.
     #[clap(short, long)]
     pub force: bool,
     /// Replace an existing simulation on implicit create.
     #[clap(long)]
     pub overwrite: bool,
+    // §8.3
+    /// Use a config that does not match the .sim given in place of the parfile.
+    #[clap(long)]
+    pub no_sim_check: bool,
     // §4.4
     /// Do not warn that the sources changed since the config was built.
     #[clap(short, long)]

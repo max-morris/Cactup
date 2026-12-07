@@ -601,9 +601,13 @@ fn submit_impl(
     };
 
     // Everything up to the rendered build-submit script, which may refuse
-    // the submit (a required allocation unset). A refusal discards the
-    // attempt `prepare` just staged, as `sim submit` and `test submit` leave
-    // nothing behind: a husk would show in `build list` and take the id.
+    // the submit (a required allocation unset). A refusal there, or by the
+    // scheduler's submit command below, discards the attempt `prepare` just
+    // staged, as `sim submit` and `test submit` leave nothing behind: a husk
+    // would show in `build list` and take the id. Never when a job may be
+    // queued for it: a blocking submit that did not end in an outcome (an
+    // interrupt, say: the job id may only come at its end), or a submit
+    // whose output yielded no job id.
     let staged = (|| -> Res<_> {
         // §3: the build submit variable set — topology/walltime on top of what
         // `prepare` already froze (MAKEJOBS, USER, SOURCEDIR, CONFIGURATION,
@@ -709,7 +713,15 @@ fn submit_impl(
     // Held until the job is recorded: a job that starts at once waits for
     // it before it writes the record (`BuildAttempt::store_meta_keeping_job`).
     let record_lock = BuildAttempt::record_lock(&attempt.dir)?;
-    let submitted = sched.submit(&vset, uni)?;
+    let submitted = match sched.submit(&vset, uni) {
+        Ok(submitted) => submitted,
+        Err(e) if e.downcast_ref::<crate::scheduler::UnparsedJobId>().is_some() => return Err(e),
+        Err(e) => {
+            drop(record_lock);
+            discard_unsubmitted(&attempt);
+            return Err(e);
+        }
+    };
     attempt.meta.set_job(&submitted);
     let job_id = submitted.id;
     attempt.meta.submitted = true;
@@ -2078,14 +2090,15 @@ mod tests {
     }
 
     /// A build-submit script that refuses (a machine requiring an allocation,
-    /// none set) leaves no attempt behind, so the next good submit is
-    /// attempt 0, as `sim submit` and `test submit` leave nothing either.
+    /// none set), or a scheduler that refuses the job (a bad account), leaves
+    /// no attempt behind, so the next good submit is attempt 0, as `sim
+    /// submit` and `test submit` leave nothing either.
     #[test]
     fn a_refused_build_submit_leaves_no_attempt() {
         let tmp = tempfile::tempdir().unwrap();
         let cactus = tmp.path().join("inst/Cactus");
         let dir = tmp.path().join("mdb/fake");
-        let machine = fake_submit_machine(&dir, &completing_make_body(&cactus, "sim"), "make-jobs = 4", false);
+        let mut machine = fake_submit_machine(&dir, &completing_make_body(&cactus, "sim"), "make-jobs = 4", false);
         fs::create_dir_all(cactus.join("thornlists")).unwrap();
         fs::write(cactus.join("thornlists").join(crate::installation::LIVE_THORNLIST), "A/B\n").unwrap();
         let inst = Installation::new("et", tmp.path().join("inst"));
@@ -2101,6 +2114,32 @@ mod tests {
 
         fs::remove_file(scripts.join("default.py")).unwrap();
         fs::rename(scripts.join("default.sh.off"), scripts.join("default.sh")).unwrap();
+        let good = machine.meta.scheduler.submit.replace("echo 'sbatch: error: Invalid account' >&2; exit 1".to_owned());
+        let err = submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost"))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("Invalid account"), "{err:#}");
+        assert!(!BuildAttempt::attempt_dir(&config_dir, 0).exists(), "no attempt left behind");
+
+        // A submit that went through but printed no job id keeps its
+        // attempt: the job may be queued, and it would look for it.
+        machine.meta.scheduler.submit = Some("echo 'no id here'".to_owned());
+        let err = submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost"))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("Could not parse a job id"), "{err:#}");
+        assert!(BuildAttempt::attempt_dir(&config_dir, 0).exists(), "the attempt stays");
+        fs::remove_dir_all(BuildAttempt::attempt_dir(&config_dir, 0)).unwrap();
+
+        // Nor does a blocking submit that ends without an outcome: its job
+        // id may only come at its end, so a job may be queued for it.
+        machine.meta.scheduler.blocking_submit = Some("echo 'sbatch: error: lost' >&2; exit 1".to_owned());
+        let mut block = submit_args("sim", bare_topology());
+        block.block = true;
+        submit_impl(&inst, &machine, &Database::new(), &block, Some("subhost")).unwrap_err();
+        assert!(BuildAttempt::attempt_dir(&config_dir, 0).exists(), "the attempt stays");
+        fs::remove_dir_all(BuildAttempt::attempt_dir(&config_dir, 0)).unwrap();
+        machine.meta.scheduler.blocking_submit = None;
+
+        machine.meta.scheduler.submit = good;
         submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost")).unwrap();
         assert!(BuildAttempt::open(&config_dir, 0).unwrap().meta.submitted, "the good submit is attempt 0");
     }

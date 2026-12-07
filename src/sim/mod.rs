@@ -288,7 +288,10 @@ fn simulation_id(name: &str, machine: &str, hostname: &str) -> String {
 /// What a caller asked [`create`] for, apart from the already-resolved
 /// context (ctx / machine / installation). §8.2
 pub struct CreateRequest<'a> {
-    /// Replace an existing simulation of the same name.
+    /// Replace an existing simulation of the same name, and a directory
+    /// that stands where the new one goes.
+    pub overwrite: bool,
+    /// Proceed while a build of the config is running (`-f`).
     pub force: bool,
     /// Attach a config built for another machine anyway (§7.4).
     pub ignore_machine: bool,
@@ -313,17 +316,12 @@ pub fn create(
     Ok(sim)
 }
 
-/// A simulation made by [`create_provisional`] and not kept yet. The
-/// implicit create of `sim submit`/`sim run NAME PARFILE` (§8.3) holds one
-/// until its job is queued or its run starts, and undoes it when the command
-/// fails first: a refused submit leaves nothing behind, and a simulation
-/// that it was to replace (`-f`/`--overwrite`) is put back as it was.
+/// A simulation made by [`create_provisional`] and not kept yet: [`create`]
+/// keeps it at once. What it replaced (`-f`/`--overwrite`) is set aside, not
+/// removed, until then, so a create that fails part way puts it back.
 #[derive(Debug)]
-#[must_use = "keep or undo the simulation"]
-pub struct Provisional {
-    name: String,
-    dir: PathBuf,
-    sim_home: PathBuf,
+#[must_use = "keep the simulation"]
+struct Provisional {
     replaced: Replaced,
 }
 
@@ -378,7 +376,7 @@ fn put_back(
 
 impl Provisional {
     /// Keep the simulation: remove what it replaced, and say that it exists.
-    pub fn keep(self, sim: &Simulation) {
+    fn keep(self, sim: &Simulation) {
         for (_, aside) in &self.replaced.aside {
             if let Err(e) = fs::remove_dir_all(aside) {
                 eprintln!("{} cannot remove the replaced '{}': {e}", "warning:".yellow(), aside.display());
@@ -391,30 +389,17 @@ impl Provisional {
             sim.meta.configuration.bold()
         );
     }
-
-    /// Remove the simulation again, and put back what it replaced.
-    pub fn undo(self, inst: &Installation) -> Res<()> {
-        let locked = inst.locked()?;
-        let mut registry = locked.simulations()?;
-        put_back(&mut registry.simulations, &self.name, Some(&self.dir), &self.replaced)?;
-        locked.set_simulations(&registry)?;
-        drop(locked);
-        // Its link into the executable cache is gone: reap what that orphaned
-        // (best effort, as at create).
-        let _ = cache::gc(&self.sim_home, None);
-        Ok(())
-    }
 }
 
 /// [`create`], up to keeping the simulation: see [`Provisional`]. A create
 /// that fails part way through is undone here.
-pub fn create_provisional(
+fn create_provisional(
     ctx: &Ctx,
     machine: &Machine,
     inst: &Installation,
     req: &CreateRequest,
 ) -> Res<(Simulation, Provisional)> {
-    let CreateRequest { force, ignore_machine, name, parfile, config, sim_dir } = *req;
+    let CreateRequest { overwrite, force, ignore_machine, name, parfile, config, sim_dir } = *req;
     let inst_meta = inst.meta()?;
     let sim_home = inst_meta.sim_home()?.to_owned();
     let cactus_root = inst.cactus_root()?;
@@ -472,16 +457,13 @@ pub fn create_provisional(
     let locked = inst.locked()?;
     let mut registry = locked.simulations()?;
 
-    // What stands in the way is moved aside, not removed: a submit that
-    // fails puts it back (§8.3), and keeping the new simulation removes it.
+    // What stands in the way is moved aside, not removed: a create that
+    // fails part way puts it back, and keeping the new simulation removes it.
     let mut replaced = Replaced::default();
     let preexisting = registry.simulations.get_full(name).map(|(i, _, e)| (i, e.clone()));
     if let Some((index, old)) = preexisting {
-        if !force {
-            bail!(
-                "Simulation \"{name}\" already exists at '{}' (use -f to replace it)",
-                old.dir.display()
-            );
+        if !overwrite {
+            bail!("Simulation \"{name}\" already exists at '{}'\nPass --overwrite to replace it.", old.dir.display());
         }
         if old.dir.is_dir() {
             replaced.set_aside(&old.dir)?;
@@ -490,10 +472,10 @@ pub fn create_provisional(
         replaced.entry = Some((index, old));
     }
     if dir.exists() {
-        if !force {
+        if !overwrite {
             // Nothing was moved yet: only a registered simulation is, and
-            // that one needs `force` too.
-            bail!("Directory '{}' already exists (use -f to replace it)", dir.display());
+            // that one needs `overwrite` too.
+            bail!("Directory '{}' already exists\nPass --overwrite to replace it.", dir.display());
         }
         if let Err(e) = replaced.set_aside(&dir) {
             // Nothing was made: `dir` is still what stood there.
@@ -604,7 +586,7 @@ pub fn create_provisional(
     drop(locked);
 
     sim.log("create", &format!("created simulation (config {config}, build-id {})", sim.meta.build_id));
-    let made = Provisional { name: name.to_owned(), dir, sim_home, replaced };
+    let made = Provisional { replaced };
     Ok((sim, made))
 }
 

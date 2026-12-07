@@ -617,9 +617,13 @@ permanently delete instead of trash). Each use is defined at its command below.
 Where a single command has more than one thing to force, `-f` is a **generic
 "bypass all nagging"** umbrella that implies the specific flags; the specific
 flags exist for callers who want to force exactly one thing. On `sim submit`/`sim
-run`: `--overwrite` (replace an existing sim on implicit create) and
-`--force-queue` (bypass the optionlist↔queue compatibility check, §4.4) are the
-two specific flags, and `-f` implies both.
+run`: `--overwrite` (replace an existing sim on implicit create),
+`--no-sim-check` (use a config that does not match a `.sim` given in place of
+the parfile, §8.3), `--force-queue` (bypass the optionlist↔queue compatibility
+check, §4.4) and `--ignore-machine` (§7.4) are the specific flags, and `-f`
+implies them all. `sim create` has `--overwrite`, `--no-sim-check` and
+`--ignore-machine`; its `-f` implies them and also proceeds while a build of
+the config is running.
 
 There is no `--basedir` flag. A simulation's directory is fixed at create time
 (defaulting under the installation's sim-home) and may be overridden only then,
@@ -706,9 +710,9 @@ cactup config delete <name>
 cactup config delta [<name>]         (how the sources diverged from the last
                                       build of this config — §3.3)
 
-cactup sim create [-f] <sim> <parfile> [--config C] [--sim-dir P]
-cactup sim submit [-f] [--overwrite] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--checkpt-buffer W]
-cactup sim run    [-f] [--overwrite] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--debug] [--checkpt-buffer W] [--restart-id N --sim-dir P]
+cactup sim create [-f] [--overwrite] [--no-sim-check] <sim> <parfile> [--config C] [--sim-dir P]
+cactup sim submit [-f] [--overwrite] [--no-sim-check] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--checkpt-buffer W]
+cactup sim run    [-f] [--overwrite] [--no-sim-check] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--debug] [--checkpt-buffer W] [--restart-id N --sim-dir P]
 cactup sim stop   <sim> [-f]
 cactup sim clean <sim>
 cactup sim delete <sim> [-f]
@@ -3581,7 +3585,15 @@ build submit` force either explicitly. `build list`, `build show`, `build log`,
 `build stop`, and `build prune` monitor and manage the resulting **build
 attempts** the same way their `sim` equivalents (§8.6, §8.7) monitor a
 simulation — full command shapes are in §3. `<name>` defaults to the active
-config everywhere, matching `config show`/`config delta` (§3.3).
+config everywhere, matching `config show`/`config delta` (§3.3). A submit
+refused before its job is queued, by the build-submit script or by the
+scheduler's submit command (an account it does not take), removes the
+attempt that it staged, as `sim submit` removes its restart: it neither
+shows in `build list` nor takes the id, and the next submit goes ahead. An
+attempt for which a job may be queued stays: a submit whose output yields no
+job id (`scheduler::UnparsedJobId`), and a blocking submit that ends without
+an outcome (interrupted, or failing: `sbatch --wait` may hold the job id
+back until the job is over).
 
 **Blocking submission (`--block`).** `cactup build submit --block` (and a bare
 `cactup build` that auto-selects submit) waits for the queued build to finish
@@ -3982,7 +3994,7 @@ live sim *and* no trashed sim references it.
 ### 8.2 `sim create`
 
 ```
-cactup sim create [-f] [--ignore-machine] <sim> <parfile> [--config C] [--sim-dir P]
+cactup sim create [-f] [--overwrite] [--no-sim-check] [--ignore-machine] <sim> <parfile> [--config C] [--sim-dir P]
 ```
 
 Port of `create()` (`simfactory-docs.txt` §14.1):
@@ -4001,9 +4013,11 @@ Port of `create()` (`simfactory-docs.txt` §14.1):
 3. Determine the simulation directory: `--sim-dir <path>` if given, else
    `<sim-home>/<config>/<SimName>` (§8.1). Register it in the per-installation
    `simulations.toml` registry (§8.1).
-4. Create the simulation skeleton (§9). `-f` deletes a pre-existing simulation of
-   the same name first (simfactory fataled instead; cactup's `-f` overwrites per
-   `cactup-simfactory-design.txt`).
+4. Create the simulation skeleton (§9). `--overwrite` (or `-f`) replaces a
+   pre-existing simulation of the same name, or a directory standing where the
+   new one goes (simfactory fataled instead; cactup overwrites per
+   `cactup-simfactory-design.txt`). Only `-f` proceeds while a build of the
+   config is running.
 5. Write the cactup simulation metadata (§9.3), and hard-link the executable from
    `<sim-home>/CACHE/exe/<build-id>` into the sim's `.cactup/exe` (populating the
    cache entry for this `build-id` first if it isn't cached yet, and
@@ -4029,28 +4043,61 @@ No restart is created yet (matches simfactory).
 ### 8.3 `sim submit`
 
 ```
-cactup sim submit [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <TOPOLOGY…>
-cactup sim submit [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>   # implicit create
+cactup sim submit [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] [<sim>] <TOPOLOGY…>
+cactup sim submit [-f] [--overwrite] [--no-sim-check] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>   # implicit create
 ```
 
 Port of `submit()` (`simfactory-docs.txt` §14.2):
+- Without `<sim>` (and so without a parfile), the one simulation of the
+  installation's active config is started (`sim run` too); with none, or
+  several, the command stops and says which.
+- **A `.sim` in place of the parfile** (here, in `sim run` and in `sim
+  create`): the config's binary must have been built from the file's code:
+  every thorn that the file builds in the config's thornlist snapshot, from
+  the same repository, and every repo pinned by the file at that commit,
+  clean, in the config record's `sources` (a config built before cactup
+  kept either is compared with the installation as it is now, as `import -I`
+  compares it; a snapshot that cannot be read or parsed is an error, never
+  that fallback).
+  An installation made from the file (its `simfile` provenance) passes only
+  while it still matches; any other that matches passes too. A mismatch
+  makes nothing and points at `cactup import`; `--no-sim-check` (or `-f`,
+  which implies it) turns it into a note. It does not replace an existing
+  simulation: that is `--overwrite`'s, which in turn does not accept a
+  mismatch.
+  The inputs are settled as §8.9's import settles them, without `--input`
+  (a missing value points at the knob), and the file's run hints fill in the
+  TOPOLOGY flags that are not given: all of it before anything is made or
+  taken up, so the same command again checks the file again. The parfile is
+  written to `<installation>/imports/` as import writes it, and the inputs
+  become the simulation's own knobs (set again when it is taken up).
 - If `<sim>` doesn't exist and a parfile is given, create it first (the
   `create-submit` fusion). If `<sim>` **does** exist and a parfile is *also*
   given, that is an **error** unless `--overwrite`/`-f` is passed — cactup
   will not silently ignore a parfile that contradicts an existing sim.
-- **All or nothing.** A simulation created by the fusion is provisional
-  (`sim::Provisional`) until its first job is queued (for `sim run`, until the
-  run starts): any failure before that removes it again, registry entry and
-  all, and the simulation that `--overwrite`/`-f` was to replace, set aside
-  beside its directory rather than removed, is put back with its registry
-  entry in its place. Keeping the new simulation removes the old one, and
-  only then is "Created simulation" printed. A job refused by the scheduler
-  in an existing simulation takes its restart back the same way (its
-  `-active` link and its directory), so no active restart without a job is
-  left to refuse the next submit; restarts already queued by the same
-  command (a chain) stay. A job that the scheduler queued although its
-  `submit` command failed is not detected: its directory is gone, so its run
-  fails at start, unless a later submit has made that restart again.
+- **The create stands.** A simulation created by the fusion is kept at
+  once, whatever its submit does next: a submit (or run) refused by cactup
+  or by the scheduler leaves it, and says so; while it has no restart, the
+  error ends saying to run the same command again. The same command again
+  uses it, rather than asking for `--overwrite`, when it has no restart and
+  was made from the same parfile (name and bytes) for the same config, at
+  the build that is current now (`build-id`: a rebuild since would leave it
+  with the old executable). Otherwise the command stops naming which of
+  these differs. `--overwrite`/`-f` first runs the checks that need no
+  simulation (the config, the queue and the topology, and for a submit the
+  scripts serving the queue), so a request refused there leaves the old
+  simulation as it was; past them it replaces the old simulation when the
+  new one is made, whatever the start does next. The old one is set aside
+  only for the create itself, so a create that fails part way puts it back
+  (`sim::Provisional`). A job refused by the
+  scheduler takes its restart back (its `-active` link and its directory),
+  so no active restart without a job is left to refuse the next submit;
+  restarts already queued by the same command (a chain) stay. A job that the
+  scheduler queued although its `submit` command failed is not detected: its
+  directory is gone, so its run fails at start, unless a later submit has
+  made that restart again. (A provisional create, undone by a failed
+  submit, was tried and dropped: a simulation that vanished after an error
+  confused more than one left behind.)
 - Validate the built config's `runs-on` queues and `gpu` flag against the
   chosen queue (§4.4 / D12); error on mismatch unless `--force-queue`/`-f`. Before that,
   the config and the simulation must both have been built for the resolved
@@ -4155,7 +4202,7 @@ job starts, or mid-run — leaves at most one stale symlink, which the next
 
 ```
 cactup sim run [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <TOPOLOGY…> [--debug]
-cactup sim run [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>
+cactup sim run [-f] [--overwrite] [--no-sim-check] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>
 ```
 
 Port of `run()` / `userRun` / `submitRun` (`simfactory-docs.txt` §14.3): runs
@@ -5145,6 +5192,62 @@ difference; without, cactup looks for one: first each installation's last
 fetch record (`fetch-state.toml`) must name every pinned commit, and only
 those are probed on disk, the active installation first. `--new-installation`
 skips the search.
+
+`--in-place` imports into an existing installation instead: the one named by
+`-I`, else the active one. One that has the file's code is used as it is;
+any other is refetched (§3.2) from the file's thornlist, pinned as `install
+--simfile` pins it and written to `<installation>/imports/<thornlist name>`,
+with `--replace-thornlist` (a hand-edited live list is kept in a snapshot, as
+a refetch keeps it) but never over local changes: the packages that `cactup
+add` put on it are composed onto the new base as usual, a repo with
+uncommitted changes is skipped, and the import then stops, naming each
+difference that remains and the refetch with `--overwrite-modified` that
+would remove it (a checkout from elsewhere is a package added with `cactup
+add` standing in for one of the file's repos: the message names `cactup
+remove` instead). The DB's `current_thornlist` names the written list and
+`current_release` is cleared; the install-time provenance is untouched. The
+live list becomes the file's thornlist plus the added packages, so every
+other config built from it loses the thorns that the file does not name at
+its next build: the live list is replaced, not merged, because thorns the
+file never had could change the simulation's own config. The user docs and
+the help say so. It conflicts with `--new-installation`, `--alias`,
+`--install-prefix` and `--no-symlink`. The "already exists" refusal for the
+default alias names `-I <alias> --in-place`, since `--in-place` alone takes
+the active installation.
+
+**The summary.** Whatever happens, `import` ends with what it changed, one
+line per step done: the installation (installed at its path, refetched to
+the commits pinned by the file, or used as it was; an install or a refetch
+that stopped part way, or a refetch that left differences, is listed as
+such, since it may have changed the tree), the config (built, or already
+built: its `build-id` unchanged), the simulation (created at its directory,
+or used as it was), the start (each restart made, with its job, or run in
+the foreground, or not started), and the knobs set during the import (the
+install's questions). A finished import ends with the submit command when
+nothing was started. A failed one says at which step it stopped and lists
+what it did before that ("Nothing was changed." when nothing). Its error
+follows, and ends with the way on: the submit or run command again when
+the start failed; `--sim` or `--config` when the simulation or the config
+of that name cannot be used; else, when it stopped while fetching the
+sources, building or creating the simulation after something was done, the
+import again once the cause is fixed: the same command, or with `-I <alias>`
+when the same command would not find the installation that it made
+(`--new-installation`, or a file with no commit pins).
+
+**The config is checked.** After the build, the config must have the
+file's code (`config_differences`, as for a `.sim` given to `sim submit`):
+a config of that name built earlier from a thornlist of its own is rebuilt
+from that list, which may lack the file's thorns. A mismatch stops the
+import before the simulation is made.
+
+**Run again.** The same import, run again after one that stopped, goes on
+from where that one stopped: it finds the installation that it made (it has
+the file's code), builds the config unless it is built already, and uses the
+simulation that it created while that has never started (the same parfile,
+for the same build of the same config), setting the inputs given now. A
+simulation of that name that cannot be used (started, made from another
+parfile or for another config, or older than the config's build) stops it,
+naming why; `--sim` names a new one.
 
 `cactup sim unpack <file.sim> [--dir D] [-f]` goes the other way, for whoever
 works with loose files: it writes the thornlist and the parfile under the

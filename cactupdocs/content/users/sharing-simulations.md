@@ -243,6 +243,40 @@ installation do not matter. Name the installation with `-I` to insist on it
 (the import then stops if it differs, saying how), or pass
 `--new-installation` to install a fresh copy anyway.
 
+To import into an installation that you already have, even one at other
+commits, pass `--in-place`: the installation named with `-I` (else the
+active one) is refetched to the commits pinned by the file, keeping the
+packages that you added to it. The file's thornlist then replaces the
+installation's live thornlist, so thorns that the file does not name leave
+it: the next build of any other config made from the live thornlist builds
+without them, and the installation no longer counts as being on its
+release. (Adding the installation's other thorns would build the
+simulation's config from code that the file never had.) Use `--in-place`
+on an installation kept for this simulation, or on one whose other configs
+you can rebuild from the file's thorns. A repository with uncommitted
+changes is never overwritten: the import stops and says which, and how to
+refetch over them.
+
+Whether it finishes or not, `import` ends with a summary of what it changed:
+the installation that it made, refetched or used (or a refetch or an install
+that stopped part way), the config that it built, the simulation that it
+created, what it started, and the knobs that you set at its questions. A
+failed import says at which step it stopped; what it lists was done before
+that. Its error then says how to go on.
+
+When an import stops, fix the cause and run the command that its error
+names: usually the same command again. It goes on from where it stopped:
+it uses the installation that it made, builds the config unless that is
+done, and uses the simulation that it created as long as it has never
+started and the config has not been rebuilt since. A build job refused by
+the queue (a wrong `--allocation`, say) leaves nothing to clean up. Two
+cases need `-I NAME` added, which the error says: an import made with
+`--new-installation`, and a file that pins no commits. A config of the same
+name that was built from a thornlist of its own, without the file's code,
+stops the import after the build; build another with `--config`. A
+simulation of that name that cannot be used stops it too; name a new one
+with `--sim`.
+
 You can also just install the sources:
 
 ```sh
@@ -253,6 +287,34 @@ Every repository is checked out at its pinned commit, and `cactup inst
 refetch` will never move it. Every pinned download is checked against its
 hash: a file that has changed on the server since is refused, and the old
 copy, if any, stays.
+
+### A .sim in place of a parfile
+
+With the sources already built, a `.sim` goes wherever a parfile goes:
+
+```sh
+cactup sim submit bbh bbh.sim -n 2
+cactup sim run bbh bbh.sim
+cactup sim create bbh bbh.sim
+```
+
+The config (`--config`, else the active one) must have been built from the
+file's code: every thorn that the file builds is in the thornlist that the
+config was built from, from the same repository, and each pinned repository
+was at its commit, with no uncommitted changes, when the config was built.
+An installation made from the file passes as long as it still matches it,
+and so does any other installation that happens to. When the config does
+not match, the command says how and makes nothing; `cactup import` builds the
+file at its pins instead, and `--no-sim-check` uses the config anyway. To
+replace an existing simulation with one made from the file, pass
+`--overwrite`, as with a parfile; `-f` implies both.
+
+The file's inputs are settled as `import` settles them, except that there is
+no `--input`: each is downloaded, or taken from your knob of that name
+(`cactup knob -c KNOB VALUE`), or asked for. Its suggested tasks, CPUs and
+GPUs per task and wall time fill in the options that you don't give. All of
+this happens before anything is made, and again when the same command is
+run after a failed start, before it uses the simulation that it made.
 
 ## Cactarium
 
