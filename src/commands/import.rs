@@ -45,8 +45,8 @@ pub fn dispatch(ctx: &Ctx, args: ImportArgs) -> Res<()> {
     let interactive = !args.yes && std::io::stdin().is_terminal();
 
     // 1. The inputs, before anything long runs.
-    let repo = repo_source(ctx, &sim_file, &args.inputs)?;
-    let knobs = settle_inputs(ctx, &sim_file.inputs, &args.inputs, interactive, args.yes, repo.as_ref())?;
+    let repo = repo_source(ctx, &sim_file, &args.inputs, Asker::Import)?;
+    let knobs = settle_inputs(ctx, &sim_file.inputs, &args.inputs, interactive, args.yes, repo.as_ref(), Asker::Import)?;
 
     // 2. The sources, at their pins.
     if let Some(alias) = &existing {
@@ -196,7 +196,15 @@ fn differences(inst: &Installation, sim: &SimFile) -> Res<Vec<String>> {
 /// cactup recorded either is compared with the installation as it is now.
 pub(crate) fn config_differences(inst: &Installation, cfg: &crate::build::ConfigMeta, sim: &SimFile) -> Res<Vec<String>> {
     let snapshot = inst.cactus_root()?.join("configs").join(&cfg.name).join(crate::build::THORNLIST_SNAPSHOT);
-    let built = std::fs::read_to_string(&snapshot).ok().and_then(|text| crate::thornlist::parse(&text).ok());
+    // Only a config built before cactup kept the snapshot has none; one
+    // that cannot be read or parsed is an error, never the live tree.
+    let built = match std::fs::read_to_string(&snapshot) {
+        Ok(text) => Some(
+            crate::thornlist::parse(&text).with_context(|| format!("'{}' does not parse", snapshot.display()))?,
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("Failed to read '{}'", snapshot.display())),
+    };
     match (built, &cfg.sources) {
         (Some(list), Some(sources)) => compare(inst, sim, &list, Some((&cfg.name, sources))),
         _ => differences(inst, sim),
@@ -373,22 +381,22 @@ pub(crate) fn sim_file_for_config(
         let canonical = |p: &Path| std::fs::canonicalize(p).ok();
         let recorded = ctx.db.read()?.installations.get(&inst.alias).and_then(|e| e.simfile.clone());
         let made_from_it = recorded.and_then(|f| canonical(Path::new(&f))).is_some_and(|f| Some(f) == canonical(file));
-        let head = if made_from_it {
-            format!("Installation {} was made from '{}', but config {config} no longer matches it:", inst.alias, file.display())
-        } else {
-            format!("Config {config} does not match '{}':", file.display())
-        };
+        let head = format!("Config {config} does not match '{}':", file.display());
         let lines = differences.join("\n  ");
+        let made = match made_from_it {
+            true => format!("\nInstallation {} was made from it.", inst.alias),
+            false => String::new(),
+        };
         if !force {
             bail!(
-                "{head}\n  {lines}\nImport it with `cactup import {}` to build it at its pins, or pass -f.",
+                "{head}\n  {lines}{made}\nImport it with `cactup import {}` to build it at its pins.\nPass -f to use config {config} anyway.",
                 paste_word(&file.display().to_string())
             );
         }
-        println!("{} {head}\n  {lines}", "note:".yellow().bold());
+        println!("{} {head}\n  {lines}{made}", "note:".yellow().bold());
     }
-    let repo = repo_source(ctx, sim_file, &[])?;
-    settle_inputs(ctx, &sim_file.inputs, &[], std::io::stdin().is_terminal(), false, repo.as_ref())
+    let repo = repo_source(ctx, sim_file, &[], Asker::Start)?;
+    settle_inputs(ctx, &sim_file.inputs, &[], std::io::stdin().is_terminal(), false, repo.as_ref(), Asker::Start)
 }
 
 /// `word` as it can be pasted into a shell and read back as itself: bare when
@@ -804,15 +812,20 @@ fn print_published(published: &cactup_ecosystem_common::api::Published) {
 /// Where the `.sim`'s `repo-file` inputs come from, when it has any not
 /// given with `--input`: the repository that Cactarium publishes it from, at
 /// the commit of the version named by its `cactarium` stamp.
-pub(crate) fn repo_source(ctx: &Ctx, sim: &SimFile, given: &[String]) -> Res<Option<crate::inputs::RepoSource>> {
+pub(crate) fn repo_source(
+    ctx: &Ctx,
+    sim: &SimFile,
+    given: &[String],
+    asker: Asker,
+) -> Res<Option<crate::inputs::RepoSource>> {
     let given_knob = |knob: &str| given.iter().any(|g| g.split_once('=').is_some_and(|(k, _)| k == knob));
     let Some(first) = sim.inputs.iter().find(|i| i.repo_file.is_some() && !given_knob(&i.knob)) else { return Ok(None) };
     let Some(slug) = &sim.sim.cactarium else {
         bail!(
             "Input {} is a file in the simulation's repository, which this .sim does not name\n\
-             Import it as owner/name, or pass --input {}=VALUE.",
+             Import it as owner/name, or {}.",
             first.knob,
-            first.knob
+            asker.give(&first.knob)
         );
     };
     repo_source_at(&crate::cactarium::Client::for_command(ctx)?, slug).map(Some)
@@ -834,6 +847,26 @@ fn repo_source_at(client: &crate::cactarium::Client, slug: &impl std::fmt::Displ
     Ok(crate::inputs::RepoSource { url, commit })
 }
 
+/// Which command settles a `.sim`'s inputs, for the way to give a value
+/// that is missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// `import`, which takes `--input`.
+    Import,
+    /// `sim submit`/`run`/`create` with a `.sim`, which take the knob.
+    Start,
+}
+
+impl Asker {
+    /// How to give input `knob` a value, as the end of a hint.
+    fn give(self, knob: &str) -> String {
+        match self {
+            Asker::Import => format!("pass --input {knob}=VALUE"),
+            Asker::Start => format!("set it with `cactup knob -c {knob} VALUE`"),
+        }
+    }
+}
+
 fn settle_inputs(
     ctx: &Ctx,
     inputs: &[Input],
@@ -841,6 +874,7 @@ fn settle_inputs(
     interactive: bool,
     yes: bool,
     repo: Option<&crate::inputs::RepoSource>,
+    asker: Asker,
 ) -> Res<IndexMap<String, String>> {
     let mut given_values = IndexMap::new();
     for pair in given {
@@ -892,7 +926,11 @@ fn settle_inputs(
         }
     }
     if !missing.is_empty() {
-        bail!("The parfile needs values for: {}\nPass each as --input KNOB=VALUE.", missing.join(", "));
+        let hint = match asker {
+            Asker::Import => "Pass each as --input KNOB=VALUE.",
+            Asker::Start => "Set each with `cactup knob -c KNOB VALUE`.",
+        };
+        bail!("The parfile needs values for: {}\n{hint}", missing.join(", "));
     }
     Ok(knobs)
 }
@@ -1118,7 +1156,7 @@ pub(crate) mod tests {
         let ctx = ctx(tmp.path());
         let inputs = [input("kadath-initial-data"), input("eos-table")];
 
-        let err = format!("{:#}", settle_inputs(&ctx, &inputs, &[], false, false, None).unwrap_err());
+        let err = format!("{:#}", settle_inputs(&ctx, &inputs, &[], false, false, None, Asker::Import).unwrap_err());
         assert!(
             err.contains("kadath-initial-data") && err.contains("eos-table") && err.contains("--input"),
             "{err}"
@@ -1131,13 +1169,13 @@ pub(crate) mod tests {
             })
             .unwrap();
         let knobs =
-            settle_inputs(&ctx, &inputs, &["kadath-initial-data=/id/bhns.info".to_owned()], false, false, None)
+            settle_inputs(&ctx, &inputs, &["kadath-initial-data=/id/bhns.info".to_owned()], false, false, None, Asker::Import)
                 .unwrap();
         assert_eq!(knobs.len(), 1, "the global eos-table is used as is, not copied: {knobs:?}");
         assert_eq!(knobs["kadath-initial-data"], "/id/bhns.info");
 
         let err =
-            format!("{:#}", settle_inputs(&ctx, &inputs, &["nope=1".to_owned()], false, false, None).unwrap_err());
+            format!("{:#}", settle_inputs(&ctx, &inputs, &["nope=1".to_owned()], false, false, None, Asker::Import).unwrap_err());
         assert!(err.contains("no input nope"), "{err}");
     }
 

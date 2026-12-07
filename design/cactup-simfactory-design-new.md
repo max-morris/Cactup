@@ -3932,27 +3932,39 @@ Port of `submit()` (`simfactory-docs.txt` §14.2):
   create`): the config's binary must have been built from the file's code:
   every thorn that the file builds in the config's thornlist snapshot, from
   the same repository, and every repo pinned by the file at that commit,
-  clean, in the config record's `sources` (a config without both is
-  compared with the installation as it is now, as `import -I` compares it).
+  clean, in the config record's `sources` (a config built before cactup
+  kept either is compared with the installation as it is now, as `import -I`
+  compares it; a snapshot that cannot be read or parsed is an error, never
+  that fallback).
   An installation made from the file (its `simfile` provenance) passes only
   while it still matches; any other that matches passes too. A mismatch
-  makes nothing and points at `cactup import`; `-f` turns it into a note.
-  The inputs are settled as §8.9's import settles them, without `--input`,
-  before the create; the parfile is written to `<installation>/imports/`
-  as import writes it, and the inputs become the simulation's own knobs.
-  The file's run hints fill in the TOPOLOGY flags that are not given.
+  makes nothing and points at `cactup import`; `-f` turns it into a note
+  (`-f` keeps its other meanings: it also replaces an existing simulation).
+  The inputs are settled as §8.9's import settles them, without `--input`
+  (a missing value points at the knob), and the file's run hints fill in the
+  TOPOLOGY flags that are not given: all of it before anything is made or
+  taken up, so the same command again checks the file again. The parfile is
+  written to `<installation>/imports/` as import writes it, and the inputs
+  become the simulation's own knobs (set again when it is taken up).
 - If `<sim>` doesn't exist and a parfile is given, create it first (the
   `create-submit` fusion). If `<sim>` **does** exist and a parfile is *also*
   given, that is an **error** unless `--overwrite`/`-f` is passed — cactup
   will not silently ignore a parfile that contradicts an existing sim.
 - **The create stands.** A simulation created by the fusion is kept at
-  once, whatever its submit does next: a submit refused by cactup or by the
-  scheduler leaves it, and says so with the command that submits it again.
-  The same command again (same name, same parfile bytes, same config) uses
-  it, rather than asking for `--overwrite`, while it has no restart.
-  `--overwrite`/`-f` replaces the old simulation when the new one is made;
-  the old one is set aside only for the create itself, so a create that
-  fails part way puts it back (`sim::Provisional`). A job refused by the
+  once, whatever its submit does next: a submit (or run) refused by cactup
+  or by the scheduler leaves it, and says so; while it has no restart, the
+  error ends saying to run the same command again. The same command again
+  uses it, rather than asking for `--overwrite`, when it has no restart and
+  was made from the same parfile (name and bytes) for the same config, at
+  the build that is current now (`build-id`: a rebuild since would leave it
+  with the old executable). Otherwise the command stops naming which of
+  these differs. `--overwrite`/`-f` first runs the checks that need no
+  simulation (the config, the queue and the topology, and for a submit the
+  scripts serving the queue), so a request refused there leaves the old
+  simulation as it was; past them it replaces the old simulation when the
+  new one is made, whatever the start does next. The old one is set aside
+  only for the create itself, so a create that fails part way puts it back
+  (`sim::Provisional`). A job refused by the
   scheduler takes its restart back (its `-active` link and its directory),
   so no active restart without a job is left to refuse the next submit;
   restarts already queued by the same command (a chain) stay. A job that the

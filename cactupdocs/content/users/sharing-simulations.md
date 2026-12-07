@@ -271,12 +271,15 @@ was at its commit, with no uncommitted changes, when the config was built.
 An installation made from the file passes as long as it still matches it,
 and so does any other installation that happens to. When the config does
 not match, the command says how and makes nothing; `cactup import` builds the
-file at its pins instead, and `-f` uses the config anyway.
+file at its pins instead, and `-f` uses the config anyway (`-f` also replaces
+an existing simulation, as it does with a parfile).
 
 The file's inputs are settled as `import` settles them, except that there is
-no `--input`: each is downloaded, or taken from your knob of that name, or
-asked for. Its suggested tasks, CPUs and GPUs per task and wall time fill
-in the options that you don't give.
+no `--input`: each is downloaded, or taken from your knob of that name
+(`cactup knob -c KNOB VALUE`), or asked for. Its suggested tasks, CPUs and
+GPUs per task and wall time fill in the options that you don't give. All of
+this happens before anything is made, and again when the same command is
+run after a failed start, before it uses the simulation that it made.
 
 ## Cactarium
 
