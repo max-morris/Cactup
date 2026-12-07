@@ -799,6 +799,84 @@ pub fn set_topology_vars(v: &mut VarSet, topo: &Topology, default_job_name: &str
     v.set("JOB_NAME", topo.job_name.clone().unwrap_or_else(|| default_job_name.to_owned()));
 }
 
+/// The topology variables that describe one node of the layout (§8.5). On
+/// an uneven layout they describe a node of `TASKS_PER_NODE` tasks, which
+/// not every node gets. `MAX_CPUS_PER_NODE` and `MAX_GPUS_PER_NODE` are not
+/// among them: they describe the hardware, not the layout.
+const PER_NODE_VARS: [&str; 3] = ["TASKS_PER_NODE", "CPUS_PER_NODE", "GPUS_PER_NODE"];
+
+/// A file rendered for a job, and the variables that it read.
+pub struct FileReads {
+    /// As shown to the user: `submitscripts/default.sh`, a parfile's name.
+    pub file: String,
+    pub names: std::collections::BTreeSet<String>,
+}
+
+impl Topology {
+    /// Whether some node gets fewer than `TASKS_PER_NODE` tasks: an explicit
+    /// `--tasks` (or a script's `tasks`) that does not come to `NODES ×
+    /// TASKS_PER_NODE`.
+    pub fn is_uneven(&self) -> bool {
+        u64::from(self.tasks) != u64::from(self.nodes) * u64::from(self.tpn)
+    }
+}
+
+/// The warning due when the layout is uneven and a rendered file reads a
+/// per-node variable: a request built from one assumes `TASKS_PER_NODE`
+/// tasks on every node, `NODES × TASKS_PER_NODE` in all, not `TASKS`.
+/// `GPUS_PER_NODE` counts only on a GPU run; elsewhere it is 0, and a line
+/// that it feeds is dropped.
+pub fn uneven_layout_warning(topo: &Topology, files: &[FileReads]) -> Option<String> {
+    if !topo.is_uneven() {
+        return None;
+    }
+    let tpn = u64::from(topo.tpn);
+    let value = |name: &str| match name {
+        "TASKS_PER_NODE" => Some(tpn),
+        "CPUS_PER_NODE" => Some(tpn * u64::from(topo.cpus)),
+        _ => Some(tpn * u64::from(topo.gpus_per_task)).filter(|&n| n > 0),
+    };
+    let rows: Vec<(&str, String)> = files
+        .iter()
+        .filter_map(|f| {
+            let read: Vec<String> = PER_NODE_VARS
+                .iter()
+                .filter(|name| f.names.contains(**name))
+                .filter_map(|name| value(name).map(|v| format!("{name}={v}")))
+                .collect();
+            (!read.is_empty()).then(|| (f.file.as_str(), read.join(" ")))
+        })
+        .collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let full = u64::from(topo.nodes) * tpn;
+    let warn = "warning:".yellow().bold();
+    let fact = format!(
+        "{} {} not divisible into {} of {} each",
+        count(topo.tasks, "task"),
+        if topo.tasks == 1 { "is" } else { "are" },
+        count(topo.nodes, "node"),
+        count(topo.tpn, "task"),
+    );
+    let assume = format!("these values assume {} on every node, {full} in all", count(topo.tpn, "task"));
+    let mut out = format!("{warn} {}\n{warn} {}\n", fact.bold(), assume.bold());
+    let width = rows.iter().map(|(file, _)| file.len()).max().unwrap_or(0);
+    for (file, read) in rows {
+        out.push_str(&format!("  {file:width$}  {read}\n"));
+    }
+    let each = count(topo.tpn, "task");
+    out.push_str(&format!("Pass --tasks {full} to give every node {each}, or change --nodes or --tpn."));
+    Some(out)
+}
+
+/// Print [`uneven_layout_warning`] to stderr when one is due.
+pub fn warn_uneven_layout(topo: &Topology, files: &[FileReads]) {
+    if let Some(warning) = uneven_layout_warning(topo, files) {
+        eprintln!("{warning}");
+    }
+}
+
 /// The WALLTIME family alone (§6.3), with no checkpoint pair: a build never
 /// checkpoints, so exposing CHECKPOINT_WALLTIME* to a buildsubmitscript would
 /// be a name it could reference and never have made sense of — the same
@@ -1285,6 +1363,52 @@ mod tests {
         assert_eq!(topo(&f).gpus_per_task, 1);
         f.gpus_per_task = Some(64);
         assert_eq!(topo(&f).gpus_per_task, 64);
+    }
+
+    #[test]
+    fn an_uneven_layout_read_per_node_is_warned_about() {
+        let machine = test_machine();
+        let db = Database::new();
+        let fit = test_fit(false, &[]);
+        let topo_for = |tasks: u32| {
+            let mut f = flags();
+            (f.tasks, f.cpus) = (Some(tasks), Some(8));
+            resolve_topology(&f, &machine, &db, Some(&fit), false).unwrap()
+        };
+        let reads = |file: &str, names: &[&str]| FileReads {
+            file: file.to_owned(),
+            names: names.iter().map(|n| (*n).to_owned()).collect(),
+        };
+        let files = [
+            reads("submitscripts/default.sh", &["NODES", "TASKS_PER_NODE", "CPUS_PER_NODE", "GPUS_PER_NODE"]),
+            reads("runscripts/default.sh", &["TASKS", "MAX_CPUS_PER_NODE"]),
+            reads("run.par", &["TASKS_PER_NODE"]),
+        ];
+
+        // 16 cores a node at 8 a task: 5 tasks take 3 nodes of 2 tasks each,
+        // room for 6.
+        let topo = topo_for(5);
+        assert_eq!((topo.nodes, topo.tpn, topo.tasks), (3, 2, 5));
+        assert!(topo.is_uneven());
+        let warning = uneven_layout_warning(&topo, &files).expect("an uneven layout read per node warns");
+        for line in [
+            "5 tasks are not divisible into 3 nodes of 2 tasks each",
+            "these values assume 2 tasks on every node, 6 in all",
+            "  submitscripts/default.sh  TASKS_PER_NODE=2 CPUS_PER_NODE=16\n",
+            "  run.par                   TASKS_PER_NODE=2\n",
+            "Pass --tasks 6 to give every node 2 tasks, or change --nodes or --tpn.",
+        ] {
+            assert!(warning.contains(line), "missing {line:?} in:\n{warning}");
+        }
+        // The hardware's MAX_CPUS_PER_NODE is no layout value, and on a CPU
+        // run GPUS_PER_NODE is 0: neither is listed.
+        assert!(!warning.contains("runscripts/") && !warning.contains("GPUS_PER_NODE"), "{warning}");
+        assert_eq!(uneven_layout_warning(&topo, &files[1..2]), None, "nothing read per node");
+
+        // 6 tasks fill the 3 nodes: no warning, whatever is read.
+        let topo = topo_for(6);
+        assert!(!topo.is_uneven());
+        assert_eq!(uneven_layout_warning(&topo, &files), None);
     }
 
     #[test]

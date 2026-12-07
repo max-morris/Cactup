@@ -15,12 +15,12 @@ use crate::mdb::{Machine, Phase, ScriptKind, Universe, HOST_UNIVERSE};
 use crate::scheduler::Scheduler;
 use crate::sim::restart::{freeze_knobs, freeze_vars, thaw_vars, UniverseSpec, NO_JOB_ID};
 use crate::sim::start::{
-    generate_script, resolve_run_universe, resolve_submit_universe, script_command,
+    generate_script_reading, resolve_run_universe, resolve_submit_universe, script_command,
     spawn_and_wait, write_executable, Identity,
 };
 use crate::sim::vars::{
     apply_tasks_default, default_checkpt_buffer, resolve_topology, set_machine_vars,
-    set_topology_vars, set_walltime_vars, BinaryFit, Placement, Topology,
+    set_topology_vars, set_walltime_vars, warn_uneven_layout, BinaryFit, FileReads, Placement, Topology,
 };
 use crate::template::VarSet;
 use crate::testsuite::{
@@ -185,6 +185,8 @@ struct Rendered {
     run_script: String,
     /// The submit-phase variables and submit script; `None` for `test run`.
     submit: Option<(VarSet, String)>,
+    /// The variables read by each script, for the uneven-layout warning.
+    reads: Vec<FileReads>,
 }
 
 fn start_impl(
@@ -333,13 +335,15 @@ fn start_impl(
             &scratch_home,
         )?;
         vset.set_knobs(db.knob_snapshot());
-        let run_script = generate_script(machine, ScriptKind::Run, &run_script_name, &vset, Phase::Run, run_uni_name)?;
+        let (run_script, run_reads) =
+            generate_script_reading(machine, ScriptKind::Run, &run_script_name, &vset, Phase::Run, run_uni_name)?;
+        let mut reads = vec![run_reads];
         let submit = match &sub_script_name {
             Some(sub_script_name) => {
                 // Submit-phase ENV_SETUP under the submit universe (§6.1).
                 let mut submit_vars = vset.clone();
                 submit_vars.set("ENV_SETUP", machine.meta.phase_env(submit_uni_name, Phase::Submit));
-                let script = generate_script(
+                let (script, submit_reads) = generate_script_reading(
                     machine,
                     ScriptKind::Submit,
                     sub_script_name,
@@ -347,11 +351,12 @@ fn start_impl(
                     Phase::Submit,
                     submit_uni_name,
                 )?;
+                reads.insert(0, submit_reads);
                 Some((submit_vars, script))
             }
             None => None,
         };
-        Ok(Rendered { results_id, vset, run_script, submit })
+        Ok(Rendered { results_id, vset, run_script, submit, reads })
     };
     // Rendered before anything is created, registered or stopped, for the
     // result set this run would get: a script that refuses (a required
@@ -362,6 +367,8 @@ fn start_impl(
         (true, Some(active)) => active,
         _ => next_results_id(&run_dir)?,
     })?;
+    // Once per run: a render again under the lock has the same layout.
+    warn_uneven_layout(&topo, &rendered.reads);
 
     fs::create_dir_all(run_dir.join(".cactup"))
         .with_context(|| format!("Failed to create '{}'", run_dir.display()))?;

@@ -138,6 +138,24 @@ $ cactup sim submit mysim -T 100 -c 1 -q gpu2
 Asking for 50 nodes: at most 2 tasks per node (the queue's 2 GPUs per node at 1 GPU per task) for 100 tasks; pass -n to choose
 ```
 
+The tasks don't always split evenly. `-T 130 -c 1` on 64-CPU nodes is 3 nodes
+of 44 tasks each, room for 132. A script that asks the scheduler for a count per
+node (`--ntasks-per-node`, or cores or GPUs per node) asks for 44 on every node.
+When that happens, cactup warns you and names each script and the value that it
+read:
+
+```console
+$ cactup sim submit mysim -T 130 -c 1
+Asking for 3 nodes: at most 64 tasks per node (the queue's 64 CPUs per node at 1 CPU per task) for 130 tasks; pass -n to choose
+warning: 130 tasks are not divisible into 3 nodes of 44 tasks each
+warning: these values assume 44 tasks on every node, 132 in all
+  submitscripts/default.sh  TASKS_PER_NODE=44
+Pass --tasks 132 to give every node 44 tasks, or change --nodes or --tpn.
+```
+
+Use a task count that gives every node the same number of tasks unless you
+know how the machine's scheduler places the remainder.
+
 Node counts are derived only from a node size declared by the machine database (in a machine that you created yourself, per queue). If cactup had to detect it from the machine that it runs on (a login node), it keeps one node unless you give `-n` or `-t`.
 
 An explicit `-n` always wins. If the tasks can't fit on the nodes that you asked for, `sim submit` refuses before anything reaches the scheduler, and says how many nodes would work:

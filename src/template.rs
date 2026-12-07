@@ -50,6 +50,7 @@
 use crate::Res;
 use anyhow::{Context, anyhow, bail};
 use indexmap::IndexMap;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::ops::Range;
 use std::path::Path;
@@ -810,9 +811,11 @@ struct Pass<'a> {
     /// it ends and the offset in `out` just past it.
     copied: Vec<(usize, usize)>,
     /// Source lines (1-based) an empty `-OR-DROP-LINE` token removes.
-    drops: std::collections::BTreeSet<usize>,
+    drops: BTreeSet<usize>,
     /// [`Syntax::line_joins`], computed the first time a drop token needs it.
     joins: std::cell::OnceCell<Vec<LineJoin>>,
+    /// The variables read by the text so far.
+    reads: BTreeSet<&'a str>,
 }
 
 impl Pass<'_> {
@@ -943,6 +946,13 @@ impl VarSet {
     /// Substitute every `@NAME@` token in `text` per the module-level rules,
     /// leaving the comments of `syntax` untouched.
     pub fn substitute(&self, text: &str, syntax: Syntax) -> Res<String> {
+        self.substitute_impl(text, syntax, false).map(|(out, _)| out)
+    }
+
+    /// [`Self::substitute`], also returning the names of the variables that
+    /// the text read (`@NAME@` and `@VAR-OR-DROP-LINE(NAME)@`; never one
+    /// inside a comment).
+    pub fn substitute_reading(&self, text: &str, syntax: Syntax) -> Res<(String, BTreeSet<String>)> {
         self.substitute_impl(text, syntax, false)
     }
 
@@ -951,12 +961,41 @@ impl VarSet {
     /// knob that is unset — except an unset `@ENV(…)@`, which is judged on
     /// the environment the real substitution will run in (a compute node's,
     /// typically — §6.2), not this one's. Lets `sim submit` reject a parfile
-    /// before the job is queued rather than hours later.
-    pub fn check(&self, text: &str, syntax: Syntax) -> Res<()> {
-        self.substitute_impl(text, syntax, true).map(drop)
+    /// before the job is queued rather than hours later. Returns the names
+    /// of the variables that the text reads, as `substitute_reading` does.
+    pub fn check(&self, text: &str, syntax: Syntax) -> Res<BTreeSet<String>> {
+        self.substitute_impl(text, syntax, true).map(|(_, reads)| reads)
     }
 
-    fn substitute_impl(&self, text: &str, syntax: Syntax, env_lenient: bool) -> Res<String> {
+    /// The variables of this set that a `.py` script names: each one spelled
+    /// as a whole word outside a full-line `#` comment. A script gets every
+    /// variable as a global, so its source is the only record of what it
+    /// reads; a name built at run time goes unseen.
+    pub fn py_reads(&self, source: &str) -> BTreeSet<String> {
+        let code: Vec<&str> = source.lines().filter(|l| !l.trim_start().starts_with('#')).collect();
+        let word = |b: u8| b == b'_' || b.is_ascii_alphanumeric();
+        let names = |line: &str| -> Vec<String> {
+            let b = line.as_bytes();
+            let mut found = Vec::new();
+            let mut i = 0;
+            while i < b.len() {
+                if word(b[i]) && (i == 0 || !word(b[i - 1])) {
+                    let end = (i..b.len()).find(|&j| !word(b[j])).unwrap_or(b.len());
+                    let name = &line[i..end];
+                    if self.vars.contains_key(name) {
+                        found.push(name.to_owned());
+                    }
+                    i = end;
+                } else {
+                    i += 1;
+                }
+            }
+            found
+        };
+        code.into_iter().flat_map(names).collect()
+    }
+
+    fn substitute_impl(&self, text: &str, syntax: Syntax, env_lenient: bool) -> Res<(String, BTreeSet<String>)> {
         let comments = syntax.comments(text);
         let mut pass = Pass {
             text,
@@ -965,8 +1004,9 @@ impl VarSet {
             newlines: text.match_indices('\n').map(|(i, _)| i).collect(),
             out: String::with_capacity(text.len()),
             copied: Vec::new(),
-            drops: std::collections::BTreeSet::new(),
+            drops: BTreeSet::new(),
             joins: std::cell::OnceCell::new(),
+            reads: BTreeSet::new(),
         };
         let mut done = 0;
         for span in &comments {
@@ -976,7 +1016,8 @@ impl VarSet {
             done = span.end;
         }
         self.substitute_range(&mut pass, done..text.len(), env_lenient)?;
-        Ok(pass.finish())
+        let reads = std::mem::take(&mut pass.reads).into_iter().map(str::to_owned).collect();
+        Ok((pass.finish(), reads))
     }
 
     /// Substitute `text[range]` — a comment-free stretch — onto `out`.
@@ -1012,7 +1053,10 @@ impl VarSet {
                     return Err(stray_at(text, pos, syntax));
                 }
                 match self.vars.get(name) {
-                    Some(v) => pass.out.push_str(&v.canonical()),
+                    Some(v) => {
+                        pass.out.push_str(&v.canonical());
+                        pass.reads.insert(name);
+                    }
                     None => bail!("Unknown substitution variable @{name}@ on line {at}"),
                 }
                 continue;
@@ -1022,6 +1066,7 @@ impl VarSet {
             // its line (§6.1).
             if name == "VAR" && matches!(cur.peek(), Some(b'(') | Some(b'-')) {
                 let (var, value) = self.var_drop_token(&mut cur, at)?;
+                pass.reads.insert(var);
                 pass.check_drop_line(pos, &DropToken::Var(var))?;
                 if value.is_empty() {
                     pass.drops.insert(pass.line_at(pos));
@@ -1278,6 +1323,38 @@ mod tests {
     fn substitutes_tokens() {
         let out = vars().substitute("srun -N @NODES@ -p @QUEUE@ gpu=@GPU@", Syntax::Plain).unwrap();
         assert_eq!(out, "srun -N 4 -p checkpt gpu=0");
+    }
+
+    #[test]
+    fn a_substitution_names_the_variables_that_it_read() {
+        let mut v = vars();
+        v.set("TASKS_PER_NODE", 3u64);
+        v.set("GPUS_PER_NODE", 0u64);
+        let text = "#SBATCH -N @NODES@\n\
+                    #SBATCH --gres=gpu:@VAR-OR-DROP-LINE(GPUS_PER_NODE)@\n\
+                    echo @@QUEUE@@ # @TASKS_PER_NODE@ in a comment is not read\n";
+        let (out, reads) = v.substitute_reading(text, Syntax::Shell).unwrap();
+        assert!(!out.contains("gres"), "the empty drop-line token still drops its line: {out}");
+        assert_eq!(reads.into_iter().collect::<Vec<_>>(), ["GPUS_PER_NODE", "NODES"]);
+        // `check` reads the same as the substitution would.
+        let reads = v.check("-N @NODES@ -p @QUEUE@", Syntax::Plain).unwrap();
+        assert_eq!(reads.into_iter().collect::<Vec<_>>(), ["NODES", "QUEUE"]);
+    }
+
+    #[test]
+    fn a_py_script_reads_the_variables_spelled_in_its_code() {
+        let mut v = vars();
+        v.set("TASKS_PER_NODE", 3u64);
+        v.set("CPUS_PER_NODE", 24u64);
+        v.set("MAX_CPUS_PER_NODE", 48u64);
+        let source = "# CPUS_PER_NODE, in a comment line, is not read\n\
+                      mem = typed['MAX_CPUS_PER_NODE'] * 2\n\
+                      print(f\"#SBATCH --ntasks-per-node={TASKS_PER_NODE} -N {NODES}\")\n\
+                      x = NODESX + TASKS_PER_NODE_2\n";
+        let reads = v.py_reads(source);
+        // Whole words only: MAX_CPUS_PER_NODE is not CPUS_PER_NODE, and
+        // NODESX is not NODES.
+        assert_eq!(reads.into_iter().collect::<Vec<_>>(), ["MAX_CPUS_PER_NODE", "NODES", "TASKS_PER_NODE"]);
     }
 
     #[test]
