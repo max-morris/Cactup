@@ -1347,7 +1347,7 @@ fn every_command_that_asks_cactarium_follows_the_flag() {
             }),
         ),
         ("import", Box::new(|s| drop(crate::commands::import::download_published(&s.ctx, "max/bbh")))),
-        ("import inputs", Box::new(move |s| drop(crate::commands::import::repo_source(&s.ctx, &sim, &[])))),
+        ("import inputs", Box::new(move |s| drop(crate::commands::import::repo_source(&s.ctx, &sim, &[], crate::commands::import::Asker::Import)))),
         ("stack", Box::new(|s| drop(crate::cactarium::stack_release_text(&s.ctx, "o/s@head")))),
     ];
     for flag in [false, true] {

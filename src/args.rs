@@ -1597,7 +1597,7 @@ pub(crate) enum SimCommand {
     // §8.2
     /// Create a simulation from a parfile
     Create {
-        #[clap(short, long, help = "Replace an existing simulation of the same name (implies --ignore-machine).")]
+        #[clap(short, long, help = "Replace an existing simulation of the same name (implies --ignore-machine; with a .sim, also uses a config that does not match it).")]
         force: bool,
         // §7.4
         /// Use a config that was built for another machine, at your own risk.
@@ -1728,7 +1728,9 @@ pub(crate) struct SimStartArgs {
     pub config: Option<String>,
     /// Skip all confirmations and checks
     ///
-    /// Implies --overwrite, --force-queue and --ignore-machine.
+    /// Implies --overwrite, --force-queue and --ignore-machine. With a .sim
+    /// in place of the parfile, it also uses a config that does not match
+    /// the file.
     #[clap(short, long)]
     pub force: bool,
     /// Replace an existing simulation on implicit create.
