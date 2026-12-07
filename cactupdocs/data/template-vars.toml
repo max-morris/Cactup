@@ -26,7 +26,7 @@ description = "Absolute path of the exact cactup build rendering the script (~/.
 description = "CPUs (cores) for the whole job: TASKS × CPUS_PER_TASK"
 
 [CPUS_PER_NODE]
-description = "CPUs (cores) used by the job on each node: TASKS_PER_NODE × CPUS_PER_TASK"
+description = "CPUs (cores) used by the job on each node, the busiest one if TASKS does not divide evenly: TASKS_PER_NODE × CPUS_PER_TASK"
 
 [CPUS_PER_TASK]
 description = "Threads (CPUs) per MPI task"
@@ -50,7 +50,7 @@ description = "Whether the run uses GPUs (1/0)"
 description = "GPUs for the whole job: TASKS × GPUS_PER_TASK; 0 on a non-GPU run"
 
 [GPUS_PER_NODE]
-description = "GPUs used by the job on each node: TASKS_PER_NODE × GPUS_PER_TASK; 0 on a non-GPU run"
+description = "GPUs used by the job on each node, the busiest one if TASKS does not divide evenly: TASKS_PER_NODE × GPUS_PER_TASK; 0 on a non-GPU run"
 
 [GPUS_PER_TASK]
 description = "GPUs per MPI task; 0 on a non-GPU run"

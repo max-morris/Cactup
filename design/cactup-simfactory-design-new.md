@@ -2741,7 +2741,11 @@ when set, else its `[queues.<q>]` key — §4.2),
 `CPUS_PER_NODE` (`TASKS_PER_NODE × CPUS_PER_TASK`), `GPUS`
 (`TASKS × GPUS_PER_TASK`) and `GPUS_PER_NODE` (`TASKS_PER_NODE ×
 GPUS_PER_TASK`); the GPU pair is 0 on a CPU run, so
-`@VAR-OR-DROP-LINE(GPUS_PER_NODE)@` drops a GPU directive. A scheduler
+`@VAR-OR-DROP-LINE(GPUS_PER_NODE)@` drops a GPU directive. When an explicit
+`TASKS` does not divide evenly over `NODES`, `TASKS_PER_NODE` is the count on
+the busiest node (§8.5), so the `_PER_NODE` pair describes that node and
+`NODES × CPUS_PER_NODE` can exceed `CPUS`: the whole job's count is `CPUS` or
+`GPUS`, never a product of `NODES`. A scheduler
 directive is read by the scheduler, never by a shell, and the engine has no
 arithmetic (D7), so without them a `--gres=gpu:N` per node or a task per core
 forced a `.py` script. They are facts of the invocation, worked out by

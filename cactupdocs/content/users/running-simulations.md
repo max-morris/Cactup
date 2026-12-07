@@ -196,7 +196,8 @@ not from cactup itself.
 
 `--gpus-per-task` applies only to GPU runs; passing it when the run isn't using
 GPUs is an error rather than being silently ignored. On a non-GPU run the
-`@GPUS_PER_TASK@` script variable is `0`.
+`@GPUS_PER_TASK@` script variable is `0`, and so are `@GPUS@` and
+`@GPUS_PER_NODE@`.
 
 ## Walltime and checkpointing
 

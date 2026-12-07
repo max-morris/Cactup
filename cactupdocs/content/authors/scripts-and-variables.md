@@ -526,7 +526,7 @@ mangles. When the variables that you were handed describe a job that your machin
 actually run, `raise CactupError(...)`:
 
 ```python
-gpus = typed['GPUS_PER_TASK'] * typed['TASKS_PER_NODE']
+gpus = typed['GPUS_PER_NODE']
 if gpus > gres:
     raise CactupError(
         f"this layout binds {gpus} GPUs per node but {QUEUE} only reserves {gres}.\n"
@@ -683,7 +683,10 @@ leaves the line out there:
 ```
 
 `@CPUS@` and `@CPUS_PER_NODE@` are the same products for cores, for a site
-that counts one SLURM task per core (`-n @CPUS@`). A directive line cannot
+that counts one SLURM task per core (`-n @CPUS@`). When `--tasks` does not
+divide evenly over the nodes, `@TASKS_PER_NODE@` is the count on the busiest
+node, and so are both `_PER_NODE` products: ask for the whole job with `@CPUS@`
+or `@GPUS@`, never `NODES × CPUS_PER_NODE`. A directive line cannot
 compute anything, since the scheduler reads it and not a shell; a run script
 can, when the job runs: `$(( @NODES@ * @MAX_CPUS_PER_NODE@ ))`.
 
