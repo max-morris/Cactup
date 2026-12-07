@@ -454,8 +454,8 @@ fn create_provisional(
     let locked = inst.locked()?;
     let mut registry = locked.simulations()?;
 
-    // What stands in the way is moved aside, not removed: a submit that
-    // fails puts it back (§8.3), and keeping the new simulation removes it.
+    // What stands in the way is moved aside, not removed: a create that
+    // fails part way puts it back, and keeping the new simulation removes it.
     let mut replaced = Replaced::default();
     let preexisting = registry.simulations.get_full(name).map(|(i, _, e)| (i, e.clone()));
     if let Some((index, old)) = preexisting {

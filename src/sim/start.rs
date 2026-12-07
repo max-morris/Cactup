@@ -30,24 +30,38 @@ struct Obtained {
     sim: Simulation,
     /// Created by this command.
     created: bool,
-    /// The run hints of a `.sim` given in place of the parfile.
-    run: Option<cactup_ecosystem_common::sim::RunHints>,
+    /// The command's arguments, with the run hints of a `.sim` given in
+    /// place of the parfile filling in the topology that they leave out.
+    args: SimStartArgs,
 }
 
 /// Locate `<sim>`, or create it when a parfile makes that meaningful — the
 /// `create-submit` fusion (§8.3). An existing sim + a parfile is an error
-/// unless `--overwrite`/`-f` (never silently ignore a contradicting parfile).
+/// unless `--overwrite`/`-f` (never silently ignore a contradicting parfile),
+/// or the same command again: a simulation that never started, made from the
+/// same parfile for the same build of the same config, is used as it is.
 /// A simulation created here is kept whatever happens next: a submit that
 /// fails leaves it, to be submitted again. A `.sim` may stand in for the
-/// parfile: see [`import::sim_file_for_config`].
-fn obtain_sim(ctx: &Ctx, machine: &Machine, inst: &Installation, args: &SimStartArgs) -> Res<Obtained> {
+/// parfile: see [`import::sim_file_for_config`]; it is checked, its inputs
+/// settled and its run hints applied before anything is made or reused.
+/// `precheck` runs on the arguments and the config before an existing
+/// simulation is replaced, so a start that is refused anyway leaves it.
+fn obtain_sim(
+    ctx: &Ctx,
+    machine: &Machine,
+    inst: &Installation,
+    args: &SimStartArgs,
+    precheck: &dyn Fn(&SimStartArgs, &str) -> Res<()>,
+) -> Res<Obtained> {
     let name = match &args.sim {
         Some(name) => name.clone(),
         None => only_simulation(inst)?,
     };
     let exists = inst.simulations()?.simulations.contains_key(&name);
     let par = match (&args.parfile, exists) {
-        (None, true) => return Ok(Obtained { sim: Simulation::locate(inst, &name)?, created: false, run: None }),
+        (None, true) => {
+            return Ok(Obtained { sim: Simulation::locate(inst, &name)?, created: false, args: args.clone() });
+        }
         // A parfile typed where the name goes.
         (None, false) if [".par", ".py", ".sim"].iter().any(|x| name.ends_with(x)) && Path::new(&name).is_file() => bail!(
             "No simulation named \"{name}\"\nName the simulation before the parfile: `<sim> {name}`."
@@ -56,39 +70,65 @@ fn obtain_sim(ctx: &Ctx, machine: &Machine, inst: &Installation, args: &SimStart
         (None, false) => bail!("No simulation named \"{name}\"; pass a parfile to create it"),
         (Some(par), _) => par,
     };
+    let config = match &args.config {
+        Some(c) => c.clone(),
+        None => inst.meta()?.active_config()?.to_owned(),
+    };
+    let (sim_file, filename, text, args) = if import::is_sim_file(par) {
+        let file = import::read_sim_file(par)?;
+        let args = with_run_hints(args, file.run.as_ref())?;
+        let (filename, text) = (file.parfile.filename.clone(), file.parfile.text.clone().into_bytes());
+        (Some(file), filename, text, args)
+    } else {
+        let filename = par.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = fs::read(par).with_context(|| format!("Failed to read '{}'", par.display()))?;
+        (None, filename, text, args.clone())
+    };
+    let knobs = match &sim_file {
+        Some(file) => import::sim_file_for_config(ctx, inst, par, file, Some(&config), args.force)?,
+        None => Default::default(),
+    };
     if exists && !(args.overwrite || args.force) {
-        // The same command again, after a submit that failed: the
-        // simulation it created is used as it is.
-        let existing = Simulation::locate(inst, &name)?;
-        let (filename, text, run) = if import::is_sim_file(par) {
-            let file = import::read_sim_file(par)?;
-            (file.parfile.filename, file.parfile.text.into_bytes(), file.run)
-        } else {
-            let filename = par.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            (filename, fs::read(par).with_context(|| format!("Failed to read '{}'", par.display()))?, None)
-        };
-        if never_started_from(inst, &existing, &filename, &text, args.config.as_deref())? {
-            println!("Using simulation {}, created from the same parfile and never started.", existing.name.bold());
-            return Ok(Obtained { sim: existing, created: false, run });
+        // The same command again, after a start that failed: the simulation
+        // that it created is used as it is.
+        let mut existing = Simulation::locate(inst, &name)?;
+        if let Some(why) = why_not_reusable(inst, &existing, &filename, &text, &config)? {
+            bail!("Simulation {name} already exists\n{why}.\nPass --overwrite to replace it.");
         }
-        bail!("Simulation \"{name}\" already exists; pass --overwrite or -f to replace it");
+        println!("Using simulation {}.", existing.name.bold());
+        println!("It has the same parfile and build, and it never started.");
+        if !knobs.is_empty() {
+            existing.set_knobs(knobs)?;
+        }
+        return Ok(Obtained { sim: existing, created: false, args });
+    }
+    if exists {
+        precheck(&args, &config)?;
     }
     let req = crate::sim::CreateRequest {
         force: exists,
         ignore_machine: args.start_flags.ignore_machine || args.force,
         name: &name,
         parfile: par,
-        config: args.config.as_deref(),
+        config: Some(&config),
         sim_dir: None,
     };
-    if !import::is_sim_file(par) {
-        return Ok(Obtained { sim: crate::sim::create(ctx, machine, inst, &req)?, created: true, run: None });
+    let sim = match &sim_file {
+        Some(file) => import::create_from_sim(ctx, machine, inst, file, knobs, &req)?,
+        None => crate::sim::create(ctx, machine, inst, &req)?,
+    };
+    Ok(Obtained { sim, created: true, args })
+}
+
+/// The lines that end a start that failed after it created simulation
+/// `sim`: that it stays, and, while it has never started, that the same
+/// command takes it up again.
+fn created_note(e: anyhow::Error, sim: &Simulation) -> anyhow::Error {
+    let started = restart::list_ids(&sim.dir).map_or(true, |ids| !ids.is_empty());
+    match started {
+        true => anyhow!("{e:#}\nSimulation {} was created.", sim.name),
+        false => anyhow!("{e:#}\nSimulation {} was created.\nRun the same command again once that is fixed.", sim.name),
     }
-    let sim_file = import::read_sim_file(par)?;
-    let knobs = import::sim_file_for_config(ctx, inst, par, &sim_file, args.config.as_deref(), args.force)?;
-    let sim = import::create_from_sim(ctx, machine, inst, &sim_file, knobs, &req)?;
-    let run = sim_file.run;
-    Ok(Obtained { sim, created: true, run })
 }
 
 /// `args` with the run hints of a `.sim` filling in the topology flags that
@@ -118,17 +158,33 @@ fn only_simulation(inst: &Installation) -> Res<String> {
     }
 }
 
-/// Whether `sim` has no restart yet and was created from exactly parfile
-/// `filename` holding `text`, for `config` (default: the active config).
-fn never_started_from(inst: &Installation, sim: &Simulation, filename: &str, text: &[u8], config: Option<&str>) -> Res<bool> {
-    let config = match config {
-        Some(c) => c.to_owned(),
-        None => inst.meta()?.active_config()?.to_owned(),
-    };
-    if config != sim.meta.configuration || filename != sim.meta.parfile || !restart::list_ids(&sim.dir)?.is_empty() {
-        return Ok(false);
+/// Why `sim` cannot be taken up by a start from parfile `filename`
+/// holding `text`, for config `config`: `None` when it never started and
+/// was created from exactly that parfile, for the build of that config that
+/// is current now.
+pub(crate) fn why_not_reusable(
+    inst: &Installation,
+    sim: &Simulation,
+    filename: &str,
+    text: &[u8],
+    config: &str,
+) -> Res<Option<String>> {
+    if config != sim.meta.configuration {
+        return Ok(Some(format!("It is for config {}", sim.meta.configuration)));
     }
-    Ok(fs::read(sim.cactup_dir().join("par").join(&sim.meta.parfile)).is_ok_and(|kept| kept == text))
+    if !restart::list_ids(&sim.dir)?.is_empty() {
+        return Ok(Some("It has started".to_owned()));
+    }
+    let same = filename == sim.meta.parfile
+        && fs::read(sim.cactup_dir().join("par").join(&sim.meta.parfile)).is_ok_and(|kept| kept == text);
+    if !same {
+        return Ok(Some("It was created from another parfile".to_owned()));
+    }
+    let current = ConfigMeta::load(&inst.cactus_root()?, config)?.map(|c| c.build_id);
+    if current.as_deref() != Some(sim.meta.build_id.as_str()) {
+        return Ok(Some(format!("Config {config} was rebuilt after it was created")));
+    }
+    Ok(None)
 }
 
 /// Resolve the RUN universe per the §4.8 precedence:
@@ -330,18 +386,38 @@ pub fn submit(ctx: &Ctx, args: SimStartArgs) -> Res<()> {
 
 /// `sim submit` once the machine, installation and database are resolved.
 fn submit_obtained(ctx: &Ctx, machine: &Machine, inst: &Installation, db: &Database, args: &SimStartArgs) -> Res<()> {
-    let Obtained { sim, created, run } = obtain_sim(ctx, machine, inst, args)?;
-    let args = &with_run_hints(args, run.as_ref())?;
-    let done = submit_impl(inst, machine, db, &sim, args, ctx.globals.verbose, ctx.globals.hostname.as_deref());
-    match done {
-        // The simulation stays (§8.3): say so, and how to try again.
-        Err(e) if created => Err(anyhow!(
-            "{e:#}\nSimulation {} was created.\nSubmit it again with `cactup sim submit {}`.",
-            sim.name,
-            sim.name
-        )),
-        done => done,
+    let placement = vars::Placement::submit(machine);
+    let precheck = |args: &SimStartArgs, config: &str| precheck_start(inst, machine, db, args, config, placement, true);
+    let Obtained { sim, created, args } = obtain_sim(ctx, machine, inst, args, &precheck)?;
+    let done = submit_impl(inst, machine, db, &sim, &args, ctx.globals.verbose, ctx.globals.hostname.as_deref());
+    // The simulation stays (§8.3): say so, and how to try again.
+    done.map_err(|e| if created { created_note(e, &sim) } else { e })
+}
+
+/// What a start for config `config` checks before anything is made, run
+/// before `--overwrite` replaces a simulation: the config, the queue and
+/// the topology, placed as `placement` says, and for a submit the scripts
+/// that serve the queue.
+fn precheck_start(
+    inst: &Installation,
+    machine: &Machine,
+    db: &Database,
+    args: &SimStartArgs,
+    config: &str,
+    placement: vars::Placement,
+    submit: bool,
+) -> Res<()> {
+    let cactus_root = inst.cactus_root()?;
+    let cfg = ConfigMeta::load(&cactus_root, config)?.ok_or_else(|| config_missing_error(&cactus_root, machine, config))?;
+    let force_queue = args.start_flags.force_queue || args.force;
+    let fit = vars::BinaryFit::for_config(machine, &cfg)?;
+    let topo = vars::resolve_topology(&args.topology, machine, db, Some(&fit), force_queue, placement)?;
+    if submit {
+        let cfg_universe = cfg.universe.as_deref().unwrap_or(HOST_UNIVERSE);
+        machine.meta.scripts(ScriptKind::Submit).route(&topo.queue, cfg_universe, false)?;
+        machine.meta.scripts(ScriptKind::Run).route(&topo.queue, cfg_universe, false)?;
     }
+    Ok(())
 }
 
 /// The submission itself, to simulation `sim`, which exists.
@@ -745,10 +821,12 @@ pub fn run(ctx: &Ctx, args: SimRunArgs) -> Res<()> {
     let machine = crate::commands::machine::resolve(ctx)?;
     let inst = Installation::resolve(ctx)?;
     let db = ctx.db.read()?;
-    let Obtained { sim, run, .. } = obtain_sim(ctx, &machine, &inst, &args.start)?;
-    let mut args = args;
-    args.start = with_run_hints(&args.start, run.as_ref())?;
-    run_interactive(&inst, &machine, &db, &sim, &args, ctx.globals.verbose, ctx.globals.hostname.as_deref())
+    let placement = vars::Placement::foreground(&machine);
+    let precheck = |start: &SimStartArgs, config: &str| precheck_start(&inst, &machine, &db, start, config, placement, false);
+    let Obtained { sim, created, args: start } = obtain_sim(ctx, &machine, &inst, &args.start, &precheck)?;
+    let args = SimRunArgs { start, ..args };
+    let done = run_interactive(&inst, &machine, &db, &sim, &args, ctx.globals.verbose, ctx.globals.hostname.as_deref());
+    done.map_err(|e| if created { created_note(e, &sim) } else { e })
 }
 
 /// The interactive foreground path (§8.4): fresh restart, run universe
@@ -1753,14 +1831,14 @@ mod tests {
         fs::write(&parfile, "changed\n").unwrap();
         let mut args = start_args("bbh", "1:00:00");
         args.parfile = Some(parfile.clone());
-        let err = obtain_sim(&ctx, &machine, &inst, &args).unwrap_err().to_string();
+        let err = obtain_sim(&ctx, &machine, &inst, &args, &|_, _| Ok(())).unwrap_err().to_string();
         assert!(err.contains("--overwrite"), "{err}");
         // …and recreates with it.
         args.overwrite = true;
-        assert!(obtain_sim(&ctx, &machine, &inst, &args).unwrap().created, "a simulation made anew");
+        assert!(obtain_sim(&ctx, &machine, &inst, &args, &|_, _| Ok(())).unwrap().created, "a simulation made anew");
         // No sim and no parfile → guidance.
         let args2 = start_args("ghost", "1:00:00");
-        let err = obtain_sim(&ctx, &machine, &inst, &args2).unwrap_err().to_string();
+        let err = obtain_sim(&ctx, &machine, &inst, &args2, &|_, _| Ok(())).unwrap_err().to_string();
         assert!(err.contains("parfile"), "{err}");
     }
 
@@ -1777,11 +1855,11 @@ mod tests {
         let mut unnamed = start_args("bbh", "1:00:00");
         unnamed.sim = None;
 
-        let err = obtain_sim(&ctx, &machine, &inst, &unnamed).unwrap_err().to_string();
+        let err = obtain_sim(&ctx, &machine, &inst, &unnamed, &|_, _| Ok(())).unwrap_err().to_string();
         assert!(err.contains("Config sim has no simulation"), "{err}");
 
         crate::sim::create(&ctx, &machine, &inst, &create_req(&parfile)).unwrap();
-        let obtained = obtain_sim(&ctx, &machine, &inst, &unnamed).unwrap();
+        let obtained = obtain_sim(&ctx, &machine, &inst, &unnamed, &|_, _| Ok(())).unwrap();
         assert_eq!((obtained.sim.name.as_str(), obtained.created), ("bbh", false));
 
         // A simulation of another config does not count…
@@ -1794,18 +1872,18 @@ mod tests {
             registry.simulations.get_mut("elsewhere").unwrap().config = "other".to_owned();
             locked.set_simulations(&registry).unwrap();
         }
-        assert_eq!(obtain_sim(&ctx, &machine, &inst, &unnamed).unwrap().sim.name, "bbh");
+        assert_eq!(obtain_sim(&ctx, &machine, &inst, &unnamed, &|_, _| Ok(())).unwrap().sim.name, "bbh");
 
         // …a second one of the active config does.
         req.name = "second";
         crate::sim::create(&ctx, &machine, &inst, &req).unwrap();
-        let err = obtain_sim(&ctx, &machine, &inst, &unnamed).unwrap_err().to_string();
+        let err = obtain_sim(&ctx, &machine, &inst, &unnamed, &|_, _| Ok(())).unwrap_err().to_string();
         assert!(err.contains("Config sim has 2 simulations: bbh, second"), "{err}");
 
         // A parfile typed where the name goes is pointed out.
         let mut misplaced = start_args(&parfile.display().to_string(), "1:00:00");
         misplaced.parfile = None;
-        let err = obtain_sim(&ctx, &machine, &inst, &misplaced).unwrap_err().to_string();
+        let err = obtain_sim(&ctx, &machine, &inst, &misplaced, &|_, _| Ok(())).unwrap_err().to_string();
         assert!(err.contains("Name the simulation before the parfile"), "{err}");
     }
 
@@ -1889,7 +1967,15 @@ mod tests {
         };
         input.description = Some("the EOS".into());
         let err = format!("{:#}", submit(&sim_file(&built, vec![input]), false, None).unwrap_err());
-        assert!(err.contains("eos-table"), "{err}");
+        assert!(err.contains("eos-table") && err.contains("`cactup knob -c KNOB VALUE`"), "{err}");
+        assert!(!err.contains("--input"), "sim submit has no --input: {err}");
+        assert!(!inst.simulations().unwrap().simulations.contains_key("bhns"));
+
+        // So does a run hint that does not parse.
+        let mut bad_hint = sim_file(&built, vec![]);
+        bad_hint.run.as_mut().unwrap().walltime = Some("soon".into());
+        let err = format!("{:#}", submit(&bad_hint, false, None).unwrap_err());
+        assert!(err.contains("The .sim suggests wall time \"soon\""), "{err}");
         assert!(!inst.simulations().unwrap().simulations.contains_key("bhns"));
 
         // At the pins: created from its parfile, the hints in its restart,
@@ -1898,6 +1984,10 @@ mod tests {
         submit(&matching, false, Some("nosuch")).unwrap_err();
         let sim = Simulation::locate(&inst, "bhns").unwrap();
         assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bhns.par")).unwrap(), "x\n");
+        // A file with the same parfile but other pins is still checked
+        // against the config before the simulation is taken up…
+        let err = format!("{:#}", submit(&sim_file(&"b".repeat(40), vec![]), false, None).unwrap_err());
+        assert!(err.contains("Config sim does not match"), "{err}");
         // …and the same command again uses it.
         submit(&matching, false, None).unwrap();
         let r = Restart::load(&sim.dir, 0).unwrap();
@@ -1941,15 +2031,24 @@ mod tests {
         args.parfile = Some(parfile.clone());
         args.topology.queue = Some("nosuch".to_owned());
         let err = format!("{:#}", submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err());
-        assert!(err.contains("Simulation bbh was created."), "{err}");
-        assert!(err.contains("`cactup sim submit bbh`"), "{err}");
+        assert!(err.ends_with("Simulation bbh was created.\nRun the same command again once that is fixed."), "{err}");
         assert!(inst.simulations().unwrap().simulations.contains_key("bbh"), "registered");
         let sim = Simulation::locate(&inst, "bbh").unwrap();
         assert!(restart::list_ids(&sim.dir).unwrap().is_empty(), "no restart");
 
+        // A rebuild of its config since: it is not taken up, since its
+        // executable is the old build's.
+        let record = tmp.path().join("inst/Cactus/configs/sim/cactup-config.toml");
+        let text = fs::read_to_string(&record).unwrap();
+        let built = Simulation::locate(&inst, "bbh").unwrap().meta.build_id;
+        fs::write(&record, text.replace(&format!("\"{built}\""), "\"build-9999\"")).unwrap();
+        args.topology.queue = None;
+        let err = format!("{:#}", submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err());
+        assert!(err.contains("Config sim was rebuilt after it was created"), "{err}");
+        fs::write(&record, &text).unwrap();
+
         // The same command with the queue put right submits it, with no
         // --overwrite: it was made from this parfile and never started.
-        args.topology.queue = None;
         submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap();
         assert_eq!(restart::list_ids(&sim.dir).unwrap(), vec![0]);
 
@@ -2006,10 +2105,12 @@ mod tests {
         assert_eq!(restart::active_id(&sim.dir).unwrap(), Some(0));
     }
 
-    /// `--overwrite` replaces the old simulation when the new one is
-    /// created, whatever its submit does next; nothing set aside stays.
+    /// `--overwrite` checks the queue and topology before it replaces the
+    /// old simulation, which a refusal there leaves as it was. Past those
+    /// checks the new one replaces it, whatever its submit does next, and
+    /// nothing set aside stays.
     #[test]
-    fn an_overwrite_replaces_the_old_simulation_even_when_its_submit_fails() {
+    fn an_overwrite_replaces_the_old_simulation_only_past_the_cheap_checks() {
         let tmp = tempfile::tempdir().unwrap();
         let machine = fake_machine(&tmp.path().join("mdb-fake"));
         let inst = fake_installation(&tmp.path().join("inst"));
@@ -2031,9 +2132,19 @@ mod tests {
         args.parfile = Some(new_par.clone());
         args.overwrite = true;
         args.topology.queue = Some("nosuch".to_owned());
-        submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err();
+        let err = format!("{:#}", submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err());
+        assert!(err.contains("nosuch") && !err.contains("was created"), "{err}");
+        assert!(sim.dir.join("notes.txt").exists(), "the old simulation stays");
+        assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bbh.par")).unwrap(), "old\n");
+
+        // A parfile that cannot be substituted is found only once the
+        // simulation is made: the old one is replaced by then.
+        fs::write(&new_par, "@NO_SUCH_VARIABLE@\n").unwrap();
+        args.topology.queue = None;
+        let err = format!("{:#}", submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err());
+        assert!(err.contains("Simulation bbh was created."), "{err}");
         assert!(!sim.dir.join("notes.txt").exists());
-        assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bbh.par")).unwrap(), "new\n");
+        assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bbh.par")).unwrap(), "@NO_SUCH_VARIABLE@\n");
         assert!(restart::list_ids(&sim.dir).unwrap().is_empty());
         assert!(set_aside_in(&sims).is_empty(), "{:?}", set_aside_in(&sims));
 
