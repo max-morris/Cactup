@@ -1441,7 +1441,16 @@ mod tests {
             "To build in the queue by default, set [build] default-action = \"submit\" in '{}'.",
             dir.join("meta.toml").display()
         );
-        assert_eq!(made.notes, ["Slurm partitions: workq [default], gpu4 (4 GPUs), debug.".to_owned(), hint]);
+        // No partition names its CPU, so generic's -march=native goes.
+        let want = [
+            "Slurm partitions: workq [default], gpu4 (4 GPUs), debug.".to_owned(),
+            "No CPU model in the node features of workq, gpu4, debug.".to_owned(),
+            "The flavors build for any x86-64 CPU.".to_owned(),
+            hint,
+        ];
+        assert_eq!(made.notes, want);
+        let flavor = fs::read_to_string(dir.join("optionlists/default.toml")).unwrap();
+        assert!(!flavor.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("-march=native")), "{flavor}");
     }
 
     /// The CPU flavor serves every queue and is the default; the CUDA

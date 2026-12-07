@@ -30,9 +30,10 @@ if typed["GPUS_PER_TASK"] > 0:
 lines.append("#SBATCH --job-name={0}".format(JOB_NAME))
 if CHAINED_JOB_ID:
     lines.append("#SBATCH --dependency=afterany:{0}".format(CHAINED_JOB_ID))
-if EMAIL:
-    lines.append("#SBATCH --mail-type=ALL")
-    lines.append("#SBATCH --mail-user={0}".format(EMAIL))
+mail = knob("mail", "")
+if mail:
+    lines.append("#SBATCH --mail-type={0}".format(knob("mail-type", "ALL")))
+    lines.append("#SBATCH --mail-user={0}".format(mail))
 lines.append("#SBATCH --no-requeue")
 lines.append("#SBATCH --output={0}".format(STDOUT_FILE))
 lines.append("#SBATCH --error={0}".format(STDERR_FILE))
