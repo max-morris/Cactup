@@ -57,7 +57,7 @@ universe = "et-sing"
 # optionlist sets coerce-run-universe = false accordingly.
 [universes.et-sing]
 wrapper-argv = [
-    "srun", "-u", "-A", "@ALLOCATION@", "-p", "checkpt",
+    "srun", "-u", "-A", "@KNOB-OPTIONAL(allocation)@", "-p", "checkpt",
     "-n", "1", "--cpus-per-task", "48",
     "singularity", "exec",
     "--bind", "/ddnA", "--bind", "/ddnB", "--bind", "/var/spool",

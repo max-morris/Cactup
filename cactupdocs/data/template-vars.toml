@@ -1,11 +1,8 @@
 [ALIAS]
 description = "Installation alias"
 
-[ALLOCATION]
-description = "Account/allocation to charge: the allocation knob, which -a sets for one command (prefer @KNOB(allocation)@ or @KNOB-OR-DROP-LINE(allocation)@)"
-
 [CHAINED_JOB_ID]
-description = "Job id of the previous segment in a chained multi-segment walltime run"
+description = "Job id of the previous segment in a chained multi-segment walltime run; empty for the first (use @VAR-OR-DROP-LINE(CHAINED_JOB_ID)@)"
 
 [CHECKPOINT_WALLTIME]
 description = "Checkpoint-hint deadline (hard walltime minus buffer)"
@@ -30,9 +27,6 @@ description = "Threads (CPUs) per MPI task"
 
 [DEBUGGER]
 description = "Debugger launch command"
-
-[EMAIL]
-description = "Notification email address"
 
 [ENV_SETUP]
 description = "Resolved environment-setup shell block for the phase, followed by its provisioning steps"
@@ -60,12 +54,6 @@ description = "Scheduler job name"
 
 [MACHINE]
 description = "Machine name"
-
-[MAIL]
-description = "Notification email address"
-
-[MAIL_TYPE]
-description = "Notification type"
 
 [MAKEJOBS]
 description = "Parallel make jobs"
@@ -152,7 +140,7 @@ description = "Selected tests/thorns/arrangements"
 description = "SMT threads per core"
 
 [USER]
-description = "Username"
+description = "Login name of whoever runs cactup"
 
 [WALLTIME]
 description = "Per-job segment walltime"

@@ -114,7 +114,40 @@ the user-facing `cactup build`/`build run`/`build submit` split that this feeds.
 
 ## Template variables
 
-cactup expands `@VAR@` tokens in scripts at runtime. Variables include:
+cactup expands `@…@` tokens in scripts, optionlists and parfiles. A token
+reads from one of three places, which differ in who sets the value and how
+long it lasts:
+
+| | Written | Holds | Set by |
+|---|---|---|---|
+| **Variable** | `@NAME@`, `@VAR-OR-DROP-LINE(NAME)@` | a fact of this one invocation: a submit, a run, a build, a test | cactup, as it works out the invocation |
+| **Knob** | `@KNOB(name)@` and its forms | a choice of the user's, kept across invocations | the user: `cactup knob`, `-K name=value` for one command |
+| **Environment variable** | `@ENV(NAME)@` and its forms | whatever the process rendering the text has in its environment | the shell, the module system, the scheduler |
+
+- A **variable** belongs to one invocation, and cactup works out its value
+  for it: the topology (`@NODES@`, `@TASKS@`, `@GPUS_PER_TASK@`), the
+  walltime, the paths of this simulation or test, the restart number, the
+  job to chain to, who runs it (`@USER@`) and where (`@MACHINE@`,
+  `@HOSTNAME@`). The names are a fixed list (below); an unknown one is an
+  error. A variable is never something the user configures: a value that the
+  user chooses and that holds across commands is a knob.
+- A **knob** belongs to the user. It holds from one command to the next
+  (`cactup knob allocation ACCOUNT`), a command can override it
+  (`-K allocation=ACCOUNT`, or the shorthand `-a ACCOUNT`), and anyone can
+  add one (`cactup knob -c name VALUE`). The account to charge, the address
+  for job mail and the mail type are knobs: `@KNOB(allocation)@`,
+  `@KNOB-OR-DROP-LINE(mail)@`, `@KNOB-OPTIONAL(mail-type, ALL)@`. The values in force when a job is
+  submitted are frozen into it, so the job reads what the user saw.
+- An **environment variable** belongs to the process doing the rendering,
+  and is read at that moment, never frozen. A queued job's scripts, its run
+  script included, are rendered on the login node at submit, and its parfile
+  on the compute node when the job starts, so the two can see different
+  values for one simulation (`@ENV(SLURM_JOB_ID)@` exists only in the
+  second).
+
+Variables, knobs and environment variables keep their own names: `@NODES@`
+is upper case, `@KNOB(mail-type)@` kebab case, and `@ENV(HOME)@` whatever the
+environment calls it.
 
 ### Substitution rules
 
@@ -123,6 +156,9 @@ The same engine expands submit/run scripts, build submit scripts, optionlists,
 
 - `@NAME@` — the variable's value. An unknown name is an error, never a
   silent leak (this catches the `@QEUEUE@` class of typo).
+- `@VAR-OR-DROP-LINE(NAME)@` — the variable's value too, but when that is an
+  empty string, `0` or false, the **whole line** is removed instead (see
+  drop-line tokens below).
 - `@@` — a literal `@`. The result is never re-scanned, so `@@NAME@@` yields
   the literal text `@NAME@`.
 - A lone `@` that is neither of the above is an error.
@@ -175,7 +211,29 @@ next directive", so a machine where an account is optional writes:
 With an allocation set (`cactup knob allocation ACCOUNT`, or `-a ACCOUNT` for
 one command) the line reads `#SBATCH -A ACCOUNT`; with none, it is not there at
 all. A machine that requires an account writes `@KNOB(allocation)@` instead,
-and a submit with none refuses before anything is queued. The rules:
+and a submit with none refuses before anything is queued.
+
+Any variable has a drop-line form as well, `@VAR-OR-DROP-LINE(NAME)@`. It drops
+its line when the value is an empty string, the number `0` or false, so the
+usual conditional directives need no Python:
+
+```bash
+#SBATCH -d afterany:@VAR-OR-DROP-LINE(CHAINED_JOB_ID)@
+#SBATCH --gpus-per-task=@VAR-OR-DROP-LINE(GPUS_PER_TASK)@
+#SBATCH --mail-type=@KNOB-OPTIONAL(mail-type, ALL)@ --mail-user=@KNOB-OR-DROP-LINE(mail)@
+```
+
+The dependency line goes when there is no job to chain to (the first
+segment of a chain), the GPU line when the job uses none, and the mail line
+when no address is set (both options share the line, so they go together).
+`VAR` has no other form: `@NAME@` is already the required one, and a
+variable always has a value.
+
+The `mail-type` knob has no default of its own, since its words are the
+scheduler's (`ALL` or `END,FAIL` for Slurm, `abe` for PBS): a script names
+its scheduler's default with `@KNOB-OPTIONAL(mail-type, ALL)@`.
+
+The rules, for every drop-line token:
 
 - If a line has several drop-line tokens and any of them is empty, the line
   goes. The other tokens on it are still checked (an unknown `@NAME@` is
@@ -196,7 +254,8 @@ and a submit with none refuses before anything is queued. The rules:
   can't use one. Use a shell expansion there instead:
   `alloc='@KNOB-OPTIONAL(allocation)@'`, then `${alloc:+-A "$alloc"}`.
 
-Drop-line tokens need MDB generation 5 or later.
+`@KNOB-OR-DROP-LINE(…)@` and `@ENV-OR-DROP-LINE(…)@` need MDB generation 5
+or later, `@VAR-OR-DROP-LINE(NAME)@` generation 6 or later.
 
 The **default value** is written one of three ways:
 
@@ -234,6 +293,12 @@ cactup updates itself while the job is queued (see
 Always call cactup through `@CACTUP@` in scripts, never by a bare `cactup`.
 
 {{cactup:template-vars}}
+
+MDB generation 6 removed four variables, each of which only copied a knob:
+`ALLOCATION`, `EMAIL`, `MAIL` and `MAIL_TYPE`. Read `@KNOB(allocation)@`,
+`@KNOB(mail)@` and `@KNOB(mail-type)@` instead, in the form that fits
+(`-OPTIONAL`, `-OR-DROP-LINE`), or `knob("…", default)` in a `.py` script.
+`@USER@` is now always the login name of whoever runs cactup.
 
 ### Examples of variable expansion
 
@@ -375,6 +440,12 @@ block for submitscripts), and that expanded text *is* the script.
 
 ### Python (`.py`)
 
+Reach for Python when the script must compute something: a count from two
+variables, a value chosen by queue, a refusal for a layout the site rejects.
+A line that is there only when a variable or knob is set needs no Python; a
+`.sh` script writes it with `@VAR-OR-DROP-LINE(NAME)@` or
+`@KNOB-OR-DROP-LINE(name)@`.
+
 `.py` scripts are **not** `@VAR@`-substituted. cactup runs the file with
 `python3`, handing it the variable set as JSON on stdin; a prelude binds every
 variable as a **module global in canonical string form** (named exactly like the
@@ -409,9 +480,8 @@ plain `os.environ`. The same conventions hold for a `.py` **parfile**.
 An account directive never goes out empty: `#SBATCH -A ` with nothing after it
 makes sbatch read the next directive as the account. Read the allocation from
 the `allocation` knob: `-a ACCOUNT` sets it for one command, and it already
-holds a simulation's own value where there is one. (`ALLOCATION` and
-`@ALLOCATION@` still work, as aliases of that knob, but new scripts should not
-need them.) In a `.sh` script, where the site does not require an account:
+holds a simulation's own value where there is one. In a `.sh` script, where
+the site does not require an account:
 
 ```bash
 #SBATCH -A @KNOB-OR-DROP-LINE(allocation)@

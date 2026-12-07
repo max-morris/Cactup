@@ -34,9 +34,10 @@ lines.append("#SBATCH --cpus-per-task {0}".format(CPUS_PER_TASK))
 if CHAINED_JOB_ID:
     lines.append("#SBATCH -d afterany:{0}".format(CHAINED_JOB_ID))
 lines.append("#SBATCH -J {0}".format(SHORT_SIMULATION_NAME))
-if EMAIL:
-    lines.append("#SBATCH --mail-type=ALL")
-    lines.append("#SBATCH --mail-user={0}".format(EMAIL))
+mail = knob("mail", "")
+if mail:
+    lines.append("#SBATCH --mail-type={0}".format(knob("mail-type", "ALL")))
+    lines.append("#SBATCH --mail-user={0}".format(mail))
 lines.append("#SBATCH -o {0}".format(STDOUT_FILE))
 lines.append("#SBATCH -e {0}".format(STDERR_FILE))
 

@@ -275,10 +275,17 @@ cactup sim submit mysim --job-name my-run-123
 
 A **knob** is a value that cactup remembers for you on this machine. The
 **standard knobs** — `allocation`, `queue`, `build-queue`, `mail`,
-`mail-type`, `user`, `email`, `wisdom-frequency`, `wisdom-kind` — are the
-defaults behind the
+`mail-type`, `wisdom-frequency`, `wisdom-kind` — are the defaults behind the
 flags above: `-a` beats the `allocation` knob, which beats the machine's
-default.
+default. `-a`, `--mail` and `--mail-type` are shorthand for `-K allocation=`,
+`-K mail=` and `-K mail-type=`.
+
+Releases before December 2026 also had `user` and `email` knobs. Both are
+retired: cactup takes the user from whoever runs it, and `mail` is now the one
+notification address. It falls back to a stored `email`, then to
+`git config user.email`. `cactup knob` lists a retired knob that is still
+stored. `cactup knob delete email` moves a stored `email` to `mail` when no
+`mail` is stored, and removes it otherwise.
 
 Three more standard knobs configure how cactup updates itself —
 `autoupdate` (`auto`, the default, `notify` or `off`), `update-url` and
@@ -336,7 +343,7 @@ need not exist yet.
 ```sh
 cactup -K queue=gpu sim submit mysim                       # like -q gpu
 cactup sim submit bhns bhns.par -K kadath-initial-data /work/me/ID/other.info
-cactup -K allocation=hpc_yyy -K mail-type=none sim submit mysim
+cactup -K allocation=hpc_yyy -K mail-type=NONE sim submit mysim
 ```
 
 Flags placed after the subcommand work too, and the flag repeats. The
@@ -350,16 +357,27 @@ Receive email updates:
 
 ```sh
 cactup sim submit mysim --mail user@example.com       # Send email to...
-cactup sim submit mysim --mail-type all               # ...on all events (default)
+cactup sim submit mysim --mail-type END,FAIL          # ...at the end or on failure
 ```
 
-Mail type options:
+With no `--mail`, the `mail` knob is used, which defaults to
+`git config user.email`. Set it blank (`cactup knob mail ""`) for no email at
+all. Some machines' scripts give the scheduler no address, so it mails the
+account that submitted the job whatever `mail` says; a `mail-type` of `NONE`
+(`n` on PBS) stops that.
+
+The mail type is passed to the scheduler as you write it, so it uses the
+scheduler's own words. With neither `--mail-type` nor the `mail-type` knob,
+the machine's script picks its scheduler's default (`ALL` on Slurm, `abe` on
+PBS). On Slurm:
 
 ```sh
---mail-type all         # Begin, end, fail, requeue
---mail-type begin,end   # Only at start and finish
---mail-type fail        # Only on failure
+--mail-type ALL         # Begin, end, fail, requeue
+--mail-type BEGIN,END   # Only at start and finish
+--mail-type FAIL        # Only on failure
 ```
+
+On PBS it is letters: `a` (abort), `b` (begin), `e` (end), or `n` for none.
 
 ## Output redirection
 
@@ -583,7 +601,7 @@ cactup sim run mysim
 
 ```sh
 cactup sim submit mysim mysim.par -n 4 -w 2:00:00 \
-  --mail me@example.com --mail-type all
+  --mail me@example.com --mail-type ALL
 ```
 
 ### GPU-accelerated run on 2 nodes with 4 CPUs per task

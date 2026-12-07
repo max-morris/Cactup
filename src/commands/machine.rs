@@ -778,7 +778,7 @@ fn create_machine_of(
         remember(db, &name, &hostname, session_key())?;
     }
 
-    // The user/email/allocation knobs (§4.7, §5) — global, since this
+    // The mail/allocation knobs (§4.7, §5) — global, since this
     // `~/.cactup` lives on the machine being created. Only knobs never set
     // before are prompted for (silent takes the derived defaults). A blank
     // answer is stored blank, so the question is not asked again; a silent
@@ -786,11 +786,10 @@ fn create_machine_of(
     let snapshot = db.read()?;
     let mut answers = Vec::new();
     for (knob, question) in [
-        ("user", "Your username on this machine?"),
-        ("email", "Your email (for job notifications)?"),
+        ("mail", "Your email (for job notifications)?"),
         ("allocation", "Your default allocation/account (empty for none)?"),
     ] {
-        if snapshot.knob(knob).is_none() {
+        if !snapshot.knob_answered(knob) {
             let default = snapshot.knob_or_default(knob).unwrap_or_default();
             if silent && default.is_empty() {
                 continue;
@@ -805,7 +804,7 @@ fn create_machine_of(
                 // A silent run's derived default is re-checked under the
                 // lock, so it never overwrites a value set since the
                 // snapshot; an answer the user just typed always wins.
-                if !silent || db.knob(knob).is_none() {
+                if !silent || !db.knob_answered(knob) {
                     db.set_knob(knob, value);
                 }
             }

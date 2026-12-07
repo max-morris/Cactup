@@ -11,7 +11,7 @@
 #   @NUM_PROCS@*@NUM_THREADS@ -> typed["TASKS"] * typed["CPUS_PER_TASK"]
 #   -o/-e use STDOUT_FILE/STDERR_FILE (same @RUNDIR@/@SIMULATION_NAME@.{out,err}
 #     defaults, but they honor cactup's -o/-e flags)
-#   mail directives guarded by `if EMAIL:` (the old script emitted them always)
+#   mail directives guarded by `if mail:` (the old script emitted them always)
 #   -A only when an allocation is set (the old ini declared no allocation)
 #   @SIMFACTORY@ run --basedir=… -> @CACTUP@ sim run --installation/--sim-dir/
 #     --machine (the compute-node re-invocation locator)
@@ -32,9 +32,10 @@ lines.append("#SBATCH -N {0} -n {1}".format(NODES, alloc_tasks))
 if CHAINED_JOB_ID:
     lines.append("#SBATCH -d afterany:{0}".format(CHAINED_JOB_ID))
 lines.append("#SBATCH -J {0}".format(SHORT_SIMULATION_NAME))
-if EMAIL:
-    lines.append("#SBATCH --mail-type=ALL")
-    lines.append("#SBATCH --mail-user={0}".format(EMAIL))
+mail = knob("mail", "")
+if mail:
+    lines.append("#SBATCH --mail-type={0}".format(knob("mail-type", "ALL")))
+    lines.append("#SBATCH --mail-user={0}".format(mail))
 lines.append("#SBATCH -o {0}".format(STDOUT_FILE))
 lines.append("#SBATCH -e {0}".format(STDERR_FILE))
 

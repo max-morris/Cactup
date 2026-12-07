@@ -12,8 +12,9 @@
 //! A step preserves behavior or refuses: it applies mechanical edits, notes
 //! a difference that can only surface as a loud error, and stops where the
 //! machine could quietly act differently. It never applies an optional
-//! recommendation, never edits a script, and never writes a key the target
-//! generation's first binary lacks. `STEPS[i]` migrates generation i+1 to
+//! recommendation, edits a script only by swapping one template token for
+//! another in a `.sh` file (never a `.py` one), and never writes a key the
+//! target generation's first binary lacks. `STEPS[i]` migrates generation i+1 to
 //! i+2; every generation bump adds one (`every_generation_has_a_migration`).
 //!
 //! An overlay newer than the binary is refused, never downgraded. One with
@@ -75,6 +76,11 @@ pub static STEPS: &[Step] = &[
     // 4 → 5: scripts untouched: `@ALLOCATION@`/`ALLOCATION` still work, and
     // their new meaning comes from the binary, whatever the overlay says.
     Step { run: raise, optional: true },
+    // 5 → 6: the variables that only copied a knob are gone, and the mail
+    // knobs changed; `@VAR-OR-DROP-LINE(NAME)@` is new (a stray `@` in
+    // generation 5, so no overlay holds one). Rewriting a `.py` script as
+    // `.sh` is the optional step.
+    Step { run: generation_5_to_6, optional: true },
 ];
 
 /// Why the transaction did not finish: a step (or a file the steps need)
@@ -150,6 +156,246 @@ fn generation_2_to_3(overlay: &mut Overlay) -> Result<Vec<String>, Stop> {
         ));
     }
     Ok(notes)
+}
+
+/// The variables generation 6 removed: each only copied a knob.
+const REMOVED_VARIABLES: [&str; 4] = ["ALLOCATION", "EMAIL", "MAIL", "MAIL_TYPE"];
+
+/// The knob read standing in for each removed variable. Generation 5 bound
+/// `ALLOCATION` to the effective allocation knob, empty when unset, and
+/// `MAIL_TYPE` to the effective `mail-type` knob, `all` when unset (`-a` and
+/// `-M` now reach those knobs through the overlay): those two are exact.
+/// `EMAIL` (the `email` knob, else git's address) and `MAIL` (`--mail` or
+/// the `mail` knob, else empty) both become the `mail` knob, which takes
+/// `--mail`, then `mail`, then a stored `email`, then git's address: the
+/// in-repo machines made the same change. `MAIL` differs where no `mail` is
+/// set, which the step notes (`MAIL_NOW_DEFAULTS`).
+const KNOB_SPELLINGS: [(&str, &str); 4] = [
+    ("@ALLOCATION@", "@KNOB-OPTIONAL(allocation)@"),
+    ("@EMAIL@", "@KNOB-OPTIONAL(mail)@"),
+    ("@MAIL@", "@KNOB-OPTIONAL(mail)@"),
+    ("@MAIL_TYPE@", "@KNOB-OPTIONAL(mail-type, all)@"),
+];
+
+/// The note for a rewritten `@MAIL@`, which was empty with no `mail` knob.
+const MAIL_NOW_DEFAULTS: &str = "@MAIL@ was empty without a mail knob; its knob read falls back to git's address";
+
+/// The knobs whose value generation 6 changed: `email` and `user` are
+/// retired, `mail` gained the git identity as its default, and `mail-type`
+/// lost `all` as its own.
+const CHANGED_KNOBS: [&str; 4] = ["email", "user", "mail", "mail-type"];
+
+/// 5 → 6.
+/// - A read of a changed knob could quietly expand to something else (a
+///   mail line dropped, or written where it was not): the step stops.
+/// - A removed variable in `meta.toml`, an optionlist or a `.sh` script is
+///   spelled as its knob read (`KNOB_SPELLINGS`), a token swapped for a
+///   token. A universe wrapper renders late, on the compute node of a
+///   queued build, so a note alone would not do there.
+/// - A removed variable in a `.py` script fails loudly at submit, where every
+///   script is rendered (a NameError): it is noted. Python is not rewritten
+///   by pattern. One that a `.py` script reads softly
+///   (`globals().get("EMAIL", "")`) would quietly come back empty: the step
+///   stops.
+// Reads the files as generation 5 wrote them, leniently: string values of
+// the TOML files, and the scripts' text with whole-line comments skipped by
+// the engine's own rule (`#` then a letter, digit, `$` or `@` is a
+// directive, which is substituted). Text that only looks like a read costs
+// a hand edit; a read missed costs a quiet change.
+fn generation_5_to_6(overlay: &mut Overlay) -> Result<Vec<String>, Stop> {
+    let knob_names = CHANGED_KNOBS.join("|");
+    let removed_names = REMOVED_VARIABLES.join("|");
+    let token_read = regex::Regex::new(&format!(r"@KNOB(?:-OPTIONAL|-OR-DROP-LINE)?\(\s*({knob_names})\s*[,)]"))
+        .expect("valid pattern");
+    let py_read = regex::Regex::new(&format!(r#"\bknobs?\s*(?:\(|\.get\(|\[)\s*["']({knob_names})["']"#))
+        .expect("valid pattern");
+    let variable = regex::Regex::new(&format!("@({removed_names})@")).expect("valid pattern");
+    let py_variable = regex::Regex::new(&format!(r"\b({removed_names})\b")).expect("valid pattern");
+    let py_soft = regex::Regex::new(&format!(r#"["']({removed_names})["']"#)).expect("valid pattern");
+    let changed_knob = |rel: &str, knob: &str| {
+        Stop::Found(format!("{rel} reads the {knob} knob, whose value generation 6 changed"))
+    };
+
+    // Every TOML string value: a changed knob stops the step.
+    for file in std::iter::once(&overlay.meta).chain(&overlay.optionlists) {
+        let table: toml::Table = file.doc.to_string().parse().unwrap_or_default();
+        let mut strings = Vec::new();
+        collect_strings(&toml::Value::Table(table), &mut strings);
+        if let Some(found) = token_read.captures(&strings.join("\n")) {
+            return Err(changed_knob(&file.rel, &found[1]));
+        }
+    }
+
+    // Every script: a changed knob or a soft read stops the step; a `.py`
+    // script naming a removed variable is noted, as is a `.sh` script that
+    // is not UTF-8 (it is not rewritten).
+    let mut removed = Vec::new();
+    for (rel, text) in &overlay.scripts {
+        let python = rel.ends_with(".py");
+        let code = text
+            .lines()
+            .filter(|line| {
+                let line = line.trim_start();
+                let comment = line.starts_with('#')
+                    && (python
+                        || line[1..].bytes().next().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == b'$' || c == b'@')));
+                !comment
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (reads, vars) = if python { (&py_read, &py_variable) } else { (&token_read, &variable) };
+        if let Some(found) = reads.captures(&code) {
+            return Err(changed_knob(rel, &found[1]));
+        }
+        if python && let Some(found) = py_soft.captures(&code) {
+            return Err(Stop::Found(format!(
+                "{rel} reads {} by name, which generation 6 removed, so it would come back empty",
+                &found[1]
+            )));
+        }
+        if !python && overlay.script_originals.contains_key(rel) {
+            continue;
+        }
+        let mut names: Vec<&str> = vars.captures_iter(&code).map(|c| c.get(1).unwrap().as_str()).collect();
+        names.sort();
+        names.dedup();
+        if !names.is_empty() {
+            removed.push(format!("{rel} ({})", names.join(", ")));
+        }
+    }
+
+    // The rewrite, and a note for each file that it changed.
+    let mut notes = Vec::new();
+    let mut spelled_note = |rel: &str, tokens: &std::collections::BTreeSet<&'static str>| {
+        let tokens: Vec<&str> = tokens.iter().copied().collect();
+        let listed = match tokens.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => tokens.concat(),
+        };
+        notes.push(format!("{rel} now reads knobs for {listed}, removed by generation 6"));
+        if tokens.contains(&"@MAIL@") {
+            notes.push(format!("{rel}: {MAIL_NOW_DEFAULTS}"));
+        }
+    };
+    for file in std::iter::once(&mut overlay.meta).chain(overlay.optionlists.iter_mut()) {
+        let tokens = std::cell::RefCell::new(std::collections::BTreeSet::new());
+        let rewrite = |s: &str| {
+            let (new, found) = spell_as_knobs(s);
+            tokens.borrow_mut().extend(found);
+            (new != s).then_some(new)
+        };
+        if rewrite_strings(file.doc.as_item_mut(), &rewrite) > 0 {
+            spelled_note(&file.rel, &tokens.borrow());
+        }
+    }
+    let mut scripts_spelled = false;
+    for (rel, text) in overlay.scripts.iter_mut().filter(|(rel, _)| rel.ends_with(".sh")) {
+        if !overlay.script_originals.contains_key(rel) {
+            continue;
+        }
+        let (new, found) = spell_as_knobs(text);
+        if new != *text {
+            *text = new;
+            spelled_note(rel, &found.into_iter().collect());
+            scripts_spelled = true;
+        }
+    }
+    if scripts_spelled {
+        notes.push("Generation 6, step 2, gives forms that drop a directive's line when its knob is empty".to_owned());
+    }
+    if !removed.is_empty() {
+        notes.push(format!(
+            "variables that generation 6 removed, which fail at submit (generation 6, step 2): {}",
+            removed.join(", ")
+        ));
+    }
+    Ok(notes)
+}
+
+/// `text` with every removed variable spelled as its knob read
+/// (`KNOB_SPELLINGS`), and the tokens that it replaced. It scans as the
+/// engine does: `@@` is a literal `@`, and a computed token
+/// (`@KNOB-OPTIONAL(…)@`) runs to its `)@`, so only a real `@NAME@` changes.
+fn spell_as_knobs(text: &str) -> (String, Vec<&'static str>) {
+    let mut out = String::with_capacity(text.len());
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('@') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + 1..];
+        if let Some(after) = tail.strip_prefix('@') {
+            out.push_str("@@");
+            rest = after;
+            continue;
+        }
+        let name_len = tail.bytes().take_while(|b| *b == b'_' || b.is_ascii_uppercase() || b.is_ascii_digit()).count();
+        let after = &tail[name_len..];
+        if let Some(past) = after.strip_prefix('@') {
+            let token = &rest[at..at + name_len + 2];
+            match KNOB_SPELLINGS.iter().find(|(spelled, _)| *spelled == token) {
+                Some((spelled, knob)) => {
+                    out.push_str(knob);
+                    found.push(*spelled);
+                }
+                None => out.push_str(token),
+            }
+            rest = past;
+            continue;
+        }
+        if matches!(after.bytes().next(), Some(b'(' | b'-'))
+            && let Some(close) = after.find(")@")
+        {
+            let end = at + 1 + name_len + close + 2;
+            out.push_str(&rest[at..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        out.push('@');
+        rest = tail;
+    }
+    out.push_str(rest);
+    (out, found)
+}
+
+/// Every string value in `value`, depth first.
+fn collect_strings(value: &toml::Value, out: &mut Vec<String>) {
+    match value {
+        toml::Value::String(s) => out.push(s.clone()),
+        toml::Value::Array(items) => items.iter().for_each(|item| collect_strings(item, out)),
+        toml::Value::Table(table) => table.values().for_each(|item| collect_strings(item, out)),
+        _ => {}
+    }
+}
+
+/// Replace every string value under `item` for which `rewrite` gives a new
+/// one, in place, keeping its comments and spacing; how many it replaced.
+fn rewrite_strings(item: &mut toml_edit::Item, rewrite: &dyn Fn(&str) -> Option<String>) -> usize {
+    match item {
+        toml_edit::Item::Value(value) => rewrite_value(value, rewrite),
+        toml_edit::Item::Table(table) => table.iter_mut().map(|(_, item)| rewrite_strings(item, rewrite)).sum(),
+        toml_edit::Item::ArrayOfTables(tables) => tables
+            .iter_mut()
+            .flat_map(|table| table.iter_mut().map(|(_, item)| rewrite_strings(item, rewrite)).collect::<Vec<_>>())
+            .sum(),
+        toml_edit::Item::None => 0,
+    }
+}
+
+fn rewrite_value(value: &mut toml_edit::Value, rewrite: &dyn Fn(&str) -> Option<String>) -> usize {
+    match value {
+        toml_edit::Value::String(s) => match rewrite(s.value()) {
+            Some(new) => {
+                let decor = s.decor().clone();
+                *s = toml_edit::Formatted::new(new);
+                *s.decor_mut() = decor;
+                1
+            }
+            None => 0,
+        },
+        toml_edit::Value::Array(items) => items.iter_mut().map(|v| rewrite_value(v, rewrite)).sum(),
+        toml_edit::Value::InlineTable(table) => table.iter_mut().map(|(_, v)| rewrite_value(v, rewrite)).sum(),
+        _ => 0,
+    }
 }
 
 /// What in a setup looks like it makes or fetches something, which
@@ -436,8 +682,8 @@ impl TomlFile {
 }
 
 /// What the steps work on: `meta.toml` and every optionlist as editable
-/// documents (comments kept), and the script files, for checks only —
-/// scripts are never edited.
+/// documents (comments kept), and the script files. A step edits a script
+/// only by swapping one template token for another.
 pub struct Overlay {
     pub name: String,
     pub dir: PathBuf,
@@ -448,6 +694,9 @@ pub struct Overlay {
     /// with their text, read once here so a file that cannot be read is a
     /// condition to clear (like any other read), not a refusal.
     pub scripts: std::collections::BTreeMap<String, String>,
+    /// The scripts as read, for those that are UTF-8: only these may be
+    /// edited, and `commit` writes the ones whose text changed.
+    pub script_originals: std::collections::BTreeMap<String, String>,
 }
 
 impl Overlay {
@@ -465,6 +714,7 @@ impl Overlay {
             optionlists.push(TomlFile::parse(format!("optionlists/{stem}.toml"), text)?);
         }
         let mut scripts = std::collections::BTreeMap::new();
+        let mut script_originals = std::collections::BTreeMap::new();
         for kind in ["submitscripts", "runscripts", "buildsubmitscripts"] {
             let entries = match fs::read_dir(dir.join(kind)) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -473,12 +723,15 @@ impl Overlay {
             for entry in entries.flatten() {
                 if entry.path().is_file() {
                     let bytes = fs::read(entry.path()).map_err(|e| unreadable(&entry.path(), e))?;
-                    let text = String::from_utf8_lossy(&bytes).into_owned();
-                    scripts.insert(format!("{kind}/{}", entry.file_name().to_string_lossy()), text);
+                    let rel = format!("{kind}/{}", entry.file_name().to_string_lossy());
+                    if let Ok(text) = std::str::from_utf8(&bytes) {
+                        script_originals.insert(rel.clone(), text.to_owned());
+                    }
+                    scripts.insert(rel, String::from_utf8_lossy(&bytes).into_owned());
                 }
             }
         }
-        Ok(Overlay { name: name.to_owned(), dir: dir.to_owned(), meta, optionlists, scripts })
+        Ok(Overlay { name: name.to_owned(), dir: dir.to_owned(), meta, optionlists, scripts, script_originals })
     }
 
     /// Stamp `[cactup] mdb-generation`, keeping the line's layout and
@@ -1078,6 +1331,13 @@ fn commit(overlay: &Overlay) -> Res<()> {
     for file in &overlay.optionlists {
         if let Some(text) = file.changed() {
             write_atomic(&overlay.dir.join(&file.rel), &text)?;
+            written += 1;
+            fault_point(written)?;
+        }
+    }
+    for (rel, original) in &overlay.script_originals {
+        if let Some(text) = overlay.scripts.get(rel).filter(|text| *text != original) {
+            write_atomic(&overlay.dir.join(rel), text)?;
             written += 1;
             fault_point(written)?;
         }
@@ -1986,6 +2246,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn removed_variables_are_spelled_as_knob_reads_as_the_engine_scans() {
+        let spell = |text: &str| spell_as_knobs(text).0;
+        assert_eq!(
+            spell("#SBATCH -A @ALLOCATION@ --mail-user=@EMAIL@ x=@MAIL@ t=@MAIL_TYPE@"),
+            "#SBATCH -A @KNOB-OPTIONAL(allocation)@ --mail-user=@KNOB-OPTIONAL(mail)@ \
+             x=@KNOB-OPTIONAL(mail)@ t=@KNOB-OPTIONAL(mail-type, all)@"
+        );
+        assert_eq!(spell_as_knobs("@EMAIL@ @MAIL@ @EMAIL@").1, ["@EMAIL@", "@MAIL@", "@EMAIL@"]);
+        // Escapes, other variables, computed tokens and stray `@`s stay.
+        for same in [
+            "a@@EMAIL@@b",
+            "@NODES@EMAIL@",
+            "@KNOB-OPTIONAL(mail, \"x@@y\")@EMAIL@",
+            "user@example.org",
+            "@ENV(HOME)@",
+            "trailing @",
+        ] {
+            assert_eq!(spell(same), same);
+        }
+        assert_eq!(spell("@@@EMAIL@"), "@@@KNOB-OPTIONAL(mail)@");
+    }
+
+    #[test]
     fn every_snapshot_migrates() {
         for n in 1..MDB_GENERATION {
             for source in machine_dirs(&fixtures().join(format!("gen-{n}"))) {
@@ -2003,27 +2286,43 @@ pub(crate) mod tests {
                 if n == 2 {
                     assert_same_environment(&format!("gen-2/{name}"), &original, &home.mdb.load(&name).unwrap());
                 }
-                // Only the stamp changes, and from generation 2 the setup
-                // names, each in place.
+                // Only the stamp changes, from generation 2 the setup names,
+                // and the removed variables, spelled as knob reads (5 → 6),
+                // each in place.
                 let renamed = |old: &str| {
-                    SETUP_RENAMES.iter().fold(old.to_owned(), |line, (from, to)| line.replacen(from, to, 1))
+                    let line = if n == 2 {
+                        SETUP_RENAMES.iter().fold(old.to_owned(), |line, (from, to)| line.replacen(from, to, 1))
+                    } else {
+                        old.to_owned()
+                    };
+                    spell_as_knobs(&line).0
                 };
                 for (path, bytes) in before {
                     let now = fs::read(&path).unwrap();
                     if path.ends_with("meta.toml") {
                         let (old, new) = (String::from_utf8(bytes).unwrap(), String::from_utf8(now).unwrap());
                         assert_eq!(old.lines().count(), new.lines().count(), "gen-{n}/{name}");
+                        // A wrapper word `@ALLOCATION@` (db1, qbc) is spelled as its knob.
+                        assert!(!new.contains("\"@ALLOCATION@\""), "gen-{n}/{name}: @ALLOCATION@ left in\n{new}");
+                        if old.contains("\"@ALLOCATION@\"") {
+                            assert!(new.contains("\"@KNOB-OPTIONAL(allocation)@\""), "gen-{n}/{name}");
+                        }
                         let differing: Vec<_> = old.lines().zip(new.lines()).filter(|(a, b)| a != b).collect();
                         let stamps = differing.iter().filter(|(_, b)| b.starts_with("mdb-generation")).count();
                         assert_eq!(stamps, 1, "gen-{n}/{name}: {differing:?}");
                         for (a, b) in &differing {
                             assert!(
-                                b.starts_with("mdb-generation") || (n == 2 && renamed(a) == *b),
+                                b.starts_with("mdb-generation") || renamed(a) == *b,
                                 "gen-{n}/{name}: {a:?} became {b:?}"
                             );
                         }
-                    } else {
+                    } else if path.extension().is_some_and(|e| e == "py") {
                         assert_eq!(now, bytes, "gen-{n}/{name}: '{}' changed", path.display());
+                    } else {
+                        // A `.sh` script or an optionlist: only removed
+                        // variables, each spelled as its knob read.
+                        let (old, new) = (String::from_utf8(bytes).unwrap(), String::from_utf8(now).unwrap());
+                        assert_eq!(spell_as_knobs(&old).0, new, "gen-{n}/{name}: '{}'", path.display());
                     }
                 }
             }
@@ -2164,6 +2463,13 @@ pub(crate) mod tests {
                     let meta = fs::read_to_string(dir.join("meta.toml")).unwrap();
                     let keys: Vec<&str> = meta.lines().filter_map(|l| l.split_once('=')).map(|(k, _)| k.trim()).collect();
                     assert!(!keys.contains(&old) && keys.contains(&new), "{label}: {finding}\n{meta}");
+                }
+                // "holds:<file>=<text>": the file, relative to the overlay,
+                // holds the text after the load.
+                Some(("holds", spec)) => {
+                    let (file, text) = spec.split_once('=').unwrap_or_else(|| panic!("{label}: {finding}"));
+                    let now = fs::read_to_string(dir.join(file)).unwrap();
+                    assert!(now.contains(text), "{label}: {text:?} not in {file}\n{now}");
                 }
                 // The details of a note or refusal ("build-universe:et-sing")
                 // and the key it names ("environment.env-build-setup"): the
