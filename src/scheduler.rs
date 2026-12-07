@@ -488,9 +488,7 @@ impl<'m> Scheduler<'m> {
             .and_then(|c| c.get(1))
             .map(|m| m.as_str().trim().to_owned())
             .filter(|id| !id.is_empty())
-            .ok_or_else(|| {
-                anyhow!("Could not parse a job id from the submit output via {pattern:?}:\n{output}")
-            })?;
+            .ok_or_else(|| anyhow::Error::new(UnparsedJobId { pattern: pattern.to_owned(), output }))?;
         Ok(self.submitted(job_id))
     }
 
@@ -1121,6 +1119,23 @@ impl<'m> Scheduler<'m> {
         collect_output(output, tolerate_failure)
     }
 }
+
+/// A submit command that succeeded, but whose output did not yield a job id
+/// through the machine's `submit-pattern`: the scheduler may well have
+/// queued the job, so what was staged for it must stay.
+#[derive(Debug)]
+pub struct UnparsedJobId {
+    pattern: String,
+    output: String,
+}
+
+impl std::fmt::Display for UnparsedJobId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Could not parse a job id from the submit output via {:?}:\n{}", self.pattern, self.output)
+    }
+}
+
+impl std::error::Error for UnparsedJobId {}
 
 /// `/bin/sh -c <cmd>` — the one shape every scheduler snippet runs as.
 fn sh_command(cmd: &str) -> Command {

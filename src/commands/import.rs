@@ -25,7 +25,16 @@ use std::path::{Path, PathBuf};
 
 pub fn dispatch(ctx: &Ctx, args: ImportArgs) -> Res<()> {
     let mut summary = Summary::default();
+    let knobs_before = ctx.db.read().map(|db| db.knobs.clone()).unwrap_or_default();
     let result = import(ctx, &args, &mut summary);
+    // Knobs answered at the install's prompts.
+    if let Ok(db) = ctx.db.read() {
+        let set: Vec<&str> =
+            db.knobs.iter().filter(|(k, v)| knobs_before.get(*k) != Some(v)).map(|(k, _)| k.as_str()).collect();
+        if !set.is_empty() {
+            summary.did("knobs", format!("set {}", set.join(", ")));
+        }
+    }
     summary.print(result.is_ok());
     // The way on ends the error, below the scheduler's or the build's words.
     result.map_err(|e| match summary.next_after_failure() {
@@ -44,10 +53,14 @@ struct Summary {
     done: Vec<(&'static str, String)>,
     /// A line to end with: the command that goes on from here.
     next: Option<String>,
+    /// How to run the import again so that it goes on from where it
+    /// stopped, when the same command would not find the installation that
+    /// it made.
+    rerun: Option<String>,
 }
 
-/// The steps after which the same import, run again, goes on from where it
-/// stopped: up to the simulation, which it reuses while never started.
+/// The steps after which the import, run again, goes on from where it
+/// stopped: up to the simulation, which it takes up while never started.
 const RESUMABLE: [&str; 3] = ["fetching the sources", "building", "creating the simulation"];
 
 impl Summary {
@@ -67,7 +80,10 @@ impl Summary {
             return Some(next.clone());
         }
         let resumable = !self.done.is_empty() && RESUMABLE.contains(&self.step) && !gix::interrupt::is_triggered();
-        resumable.then(|| "Run the same import again once that is fixed.".to_owned())
+        resumable.then(|| match &self.rerun {
+            Some(rerun) => format!("{rerun} once that is fixed."),
+            None => "Run the same import again once that is fixed.".to_owned(),
+        })
     }
 
     fn print(&self, finished: bool) {
@@ -131,7 +147,10 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
         None => args.alias.clone().unwrap_or_else(|| name.clone()),
     };
     if existing.is_none() && ctx.db.read()?.installations.contains_key(&alias) {
-        bail!("An installation named {alias} already exists\nPass --alias to name the new one, or --in-place to import into it.");
+        bail!(
+            "An installation named {alias} already exists\nPass --alias to name the new one, or `-I {} --in-place` to import into it.",
+            paste_word(&alias)
+        );
     }
     let interactive = !args.yes && std::io::stdin().is_terminal();
 
@@ -149,7 +168,14 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
     match &existing {
         Some(alias) if in_place => {
             let inst = Installation::resolve(&inst_ctx)?;
-            refetch_to_pins(&inst_ctx, &inst, &path, &sim_file)?;
+            // A refetch that stops may have moved some repos already.
+            let remaining = refetch_to_pins(&inst_ctx, &inst, &path, &sim_file).inspect_err(|_| {
+                summary.did("installation", format!("{} refetch stopped part way", alias.bold()));
+            })?;
+            if !remaining.is_empty() {
+                summary.did("installation", format!("{} refetched, but it still differs from the file", alias.bold()));
+                bail!("{}", still_differs(&inst, &remaining, &path, &sim_file));
+            }
             summary.did("installation", format!("{} refetched to the commits pinned by the file", alias.bold()));
         }
         Some(alias) => {
@@ -157,7 +183,7 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
             summary.did("installation", format!("{} used as it was", alias.bold()));
         }
         None => {
-            super::install::dispatch(
+            let installed = super::install::dispatch(
                 ctx,
                 InstallArgs {
                     release: None,
@@ -171,14 +197,28 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
                     symlink_name: None,
                     inputs_settled: true,
                 },
-            )?;
+            );
+            // Its tree may be there in part, not registered; the same
+            // install again finishes it.
+            installed.inspect_err(|_| {
+                summary.did("installation", format!("{} install stopped part way", alias.bold()));
+            })?;
             // `install` reports some refusals (an alias taken meanwhile, say) and
-            // returns without error; nothing below may run on a tree it did not register.
+            // returns without error; nothing below may run on a tree that it did not register.
             let db = ctx.db.read()?;
             let Some(entry) = db.installations.get(&alias) else {
                 bail!("The installation was not created");
             };
             summary.did("installation", format!("{} installed at '{}'", alias.bold(), entry.path));
+            // The same import again would not find it: it installs anew with
+            // --new-installation, and finds no installation for a file
+            // without commit pins.
+            let pinned = sim_file.repos.iter().any(|r| r.commit.is_some());
+            if args.new_installation {
+                summary.rerun = Some(format!("Run the import again with `-I {}` in place of --new-installation", paste_word(&alias)));
+            } else if !pinned {
+                summary.rerun = Some(format!("Run the import again with `-I {}`", paste_word(&alias)));
+            }
         }
     }
     let ctx = inst_ctx;
@@ -200,24 +240,48 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
         }
         _ => summary.did("config", format!("{} built", config.bold())),
     }
+    // A config of that name built before, from a thornlist of its own, is
+    // rebuilt from that list: it must still have the file's code.
+    let inst = Installation::resolve(&ctx)?;
+    let Some(cfg) = crate::build::ConfigMeta::load(&inst.cactus_root()?, &config)? else {
+        bail!("Config {config} was not built");
+    };
+    let differences = config_differences(&inst, &cfg, &sim_file)?;
+    if !differences.is_empty() {
+        summary.next = Some("Run the import again with `--config NAME` to build a config of its own.".to_owned());
+        bail!("Config {config} does not match the file:\n  {}", differences.join("\n  "));
+    }
 
     // 4. The simulation, from the file's parfile, with its knob inputs.
     summary.at("creating the simulation");
-    let inst = Installation::resolve(&ctx)?;
     let machine = super::machine::resolve(&ctx)?;
-    let (sim, created) = simulation_for(&ctx, &machine, &inst, &sim_file, knobs, &sim_name, &config)?;
-    summary.did("simulation", match created {
-        true => format!("{} created at '{}'", sim_name.bold(), sim.dir.display()),
-        false => format!("{} used as it was, never started", sim_name.bold()),
-    });
+    let sim = match simulation_for(&ctx, &machine, &inst, &sim_file, knobs, &sim_name, &config)? {
+        ImportedSim::Created(sim) => {
+            summary.did("simulation", format!("{} created at '{}'", sim_name.bold(), sim.dir.display()));
+            sim
+        }
+        ImportedSim::TakenUp(sim) => {
+            summary.did("simulation", format!("{} used as it was, never started", sim_name.bold()));
+            sim
+        }
+        ImportedSim::Taken(why) => {
+            summary.next = Some("Run the import again with `--sim NAME` to make a new simulation.".to_owned());
+            bail!("Simulation {sim_name} already exists\n{why}.");
+        }
+    };
 
     // 5. Started, or the command that starts it.
     let topology = start_args(&sim_file, args);
-    let words = ["cactup", "-I", alias.as_str(), "sim", "submit", sim_name.as_str()]
-        .into_iter()
-        .map(str::to_owned)
-        .chain(topology);
-    let submit = words.map(|w| paste_word(&w)).collect::<Vec<_>>().join(" ");
+    let command = |verb: &str| {
+        ["cactup", "-I", alias.as_str(), "sim", verb, sim_name.as_str()]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(topology.iter().cloned())
+            .map(|w| paste_word(&w))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let submit = command("submit");
     if !(args.submit || args.run) {
         summary.did("start", "not started".to_owned());
         summary.next = Some(format!("Submit it with `{submit}`."));
@@ -240,8 +304,11 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
         };
         summary.did("start", how);
     }
-    if started.is_err() && args.submit {
-        summary.next = Some(format!("Submit it again with `{submit}`."));
+    if started.is_err() {
+        summary.next = Some(match args.submit {
+            true => format!("Submit it again with `{submit}`."),
+            false => format!("Run it again with `{}`.", command("run")),
+        });
     }
     started
 }
@@ -252,7 +319,7 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
 /// add` put on the installation stay. A hand-edited live thornlist is
 /// replaced (the refetch keeps a copy); a repo with uncommitted changes is
 /// left as it is, and stops the import.
-fn refetch_to_pins(ctx: &Ctx, inst: &Installation, path: &Path, sim_file: &SimFile) -> Res<()> {
+fn refetch_to_pins(ctx: &Ctx, inst: &Installation, path: &Path, sim_file: &SimFile) -> Res<Vec<String>> {
     let (content, _) = super::install::pinned_thornlist(sim_file, path)?;
     let imports = inst.root.join("imports");
     std::fs::create_dir_all(&imports).with_context(|| format!("Failed to create '{}'", imports.display()))?;
@@ -273,17 +340,33 @@ fn refetch_to_pins(ctx: &Ctx, inst: &Installation, path: &Path, sim_file: &SimFi
             dry_run: false,
         },
     )?;
-    let differences = differences(inst, sim_file)?;
-    if !differences.is_empty() {
-        bail!(
-            "Installation {} still differs from the file:\n  {}\nRefetch over local changes with `cactup -I {} inst refetch --overwrite-modified {}`, then import again.",
-            inst.alias,
-            differences.join("\n  "),
+    differences(inst, sim_file)
+}
+
+/// What `import --in-place` says when installation `inst`, refetched from
+/// `.sim` `sim_file` (read from `path`), still has `differences` from it:
+/// they, and how to remove each kind. A repo with uncommitted changes is
+/// refetched over them; a checkout from elsewhere is a package added with
+/// `cactup add`, which the refetch put back on the file's base.
+fn still_differs(inst: &Installation, differences: &[String], path: &Path, sim_file: &SimFile) -> String {
+    let mut out = format!("Installation {} still differs from the file:\n  {}", inst.alias, differences.join("\n  "));
+    if differences.iter().any(|d| d.ends_with("has uncommitted changes there")) {
+        let thornlist = inst.root.join("imports").join(&sim_file.thornlist.filename);
+        out.push_str(&format!(
+            "\nRefetch over the local changes with `cactup -I {} inst refetch --overwrite-modified {}`.",
             paste_word(&inst.alias),
             paste_word(&thornlist.display().to_string())
-        );
+        ));
     }
-    Ok(())
+    if differences.iter().any(|d| d.contains(" comes from ")) {
+        out.push_str("\nA package added with `cactup add` stands in for a repo of the file.");
+        out.push_str(&format!(
+            "\nTake it out with `cactup -I {} remove`, or import {} without --in-place.",
+            paste_word(&inst.alias),
+            paste_word(&path.display().to_string())
+        ));
+    }
+    out
 }
 
 /// The installation to import into without installing: with `-I`, that one,
@@ -489,13 +572,17 @@ pub(crate) fn is_sim_file(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "sim")
 }
 
-/// Simulation `req.name`, made from `.sim` `sim_file` (`req.parfile` is
-/// not read): its parfile written to `<installation>/imports/`, which the
-/// simulation copies, and `knobs`, the values for its inputs, set as its own.
-/// The simulation of import step 4, and whether it was created now: the
-/// one named `name` when the same import made it before and it has never
-/// started (the same parfile, for `config`), else a new one. A simulation
-/// of that name made otherwise stops the import.
+/// The simulation of import step 4: the one named `name` when the same
+/// import made it before and it never started (the same parfile, for the
+/// same build of `config`), with its inputs set again, else a new one. A
+/// simulation of that name that cannot be taken up stops the import.
+pub(crate) enum ImportedSim {
+    Created(crate::sim::Simulation),
+    TakenUp(crate::sim::Simulation),
+    /// Why the simulation of that name cannot be taken up.
+    Taken(String),
+}
+
 pub(crate) fn simulation_for(
     ctx: &Ctx,
     machine: &crate::mdb::Machine,
@@ -504,17 +591,17 @@ pub(crate) fn simulation_for(
     knobs: IndexMap<String, String>,
     name: &str,
     config: &str,
-) -> Res<(crate::sim::Simulation, bool)> {
+) -> Res<ImportedSim> {
     if inst.simulations()?.simulations.contains_key(name) {
         let mut sim = crate::sim::Simulation::locate(inst, name)?;
         let par = &sim_file.parfile;
-        if crate::sim::start::why_not_reusable(inst, &sim, &par.filename, par.text.as_bytes(), config)?.is_some() {
-            bail!("Simulation {name} already exists\nPass --sim to name the new one.");
+        if let Some(why) = crate::sim::start::why_not_reusable(inst, &sim, &par.filename, par.text.as_bytes(), config)? {
+            return Ok(ImportedSim::Taken(why));
         }
         if !knobs.is_empty() {
             sim.set_knobs(knobs)?;
         }
-        return Ok((sim, false));
+        return Ok(ImportedSim::TakenUp(sim));
     }
     let req = crate::sim::CreateRequest {
         overwrite: false,
@@ -525,9 +612,12 @@ pub(crate) fn simulation_for(
         config: Some(config),
         sim_dir: None,
     };
-    Ok((create_from_sim(ctx, machine, inst, sim_file, knobs, &req)?, true))
+    Ok(ImportedSim::Created(create_from_sim(ctx, machine, inst, sim_file, knobs, &req)?))
 }
 
+/// Simulation `req.name`, made from `.sim` `sim_file` (`req.parfile` is
+/// not read): its parfile written to `<installation>/imports/`, which the
+/// simulation copies, and `knobs`, the values for its inputs, set as its own.
 pub(crate) fn create_from_sim(
     ctx: &Ctx,
     machine: &crate::mdb::Machine,
@@ -1329,6 +1419,18 @@ pub(crate) mod tests {
             "Import stopped while building.\nDone before that:\n  installation  bhns installed at '/i'\n"
         );
         assert_eq!(summary.next_after_failure().as_deref(), Some("Run the same import again once that is fixed."));
+        // When the same command would not find the installation that it made.
+        summary.rerun = Some("Run the import again with `-I bhns` in place of --new-installation".to_owned());
+        assert_eq!(
+            summary.next_after_failure().as_deref(),
+            Some("Run the import again with `-I bhns` in place of --new-installation once that is fixed.")
+        );
+        // Nothing to go on from before the installation is there.
+        summary.at("getting the inputs");
+        let mut early = Summary::default();
+        early.at("getting the inputs");
+        assert_eq!(early.next_after_failure(), None);
+        summary.at("building");
         summary.did("config", "bhns built".to_owned());
         summary.did("simulation", "bhns created at '/s'".to_owned());
         summary.did("start", "not started".to_owned());
@@ -1413,17 +1515,43 @@ pub(crate) mod tests {
         std::fs::write(inst.source_thornlist(), "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n").unwrap();
         let file = tmp.path().join("bhns.sim");
 
-        refetch_to_pins(&ctx, &inst, &file, &sim(v1)).unwrap_or_else(|e| panic!("{e:#}"));
+        let left = refetch_to_pins(&ctx, &inst, &file, &sim(v1)).unwrap_or_else(|e| panic!("{e:#}"));
+        assert!(left.is_empty(), "{left:?}");
         assert_eq!(std::fs::read_to_string(root.join("Cactus/Makefile")).unwrap(), "v1\n");
-        refetch_to_pins(&ctx, &inst, &file, &sim(v2)).unwrap_or_else(|e| panic!("{e:#}"));
+        let left = refetch_to_pins(&ctx, &inst, &file, &sim(v2)).unwrap_or_else(|e| panic!("{e:#}"));
+        assert!(left.is_empty(), "{left:?}");
         assert_eq!(std::fs::read_to_string(root.join("Cactus/Makefile")).unwrap(), "v2\n");
         assert!(differences(&inst, &sim(v2)).unwrap().is_empty());
 
         std::fs::write(root.join("Cactus/repos/carpetx/Makefile"), "edited\n").unwrap();
-        let err = format!("{:#}", refetch_to_pins(&ctx, &inst, &file, &sim(v1)).unwrap_err());
-        assert!(err.contains("Installation t still differs from the file"), "{err}");
-        assert!(err.contains("--overwrite-modified"), "{err}");
+        // The repo with uncommitted changes stays as it was, and is what
+        // still differs; the message says how to refetch over it.
+        let left = refetch_to_pins(&ctx, &inst, &file, &sim(v1)).unwrap_or_else(|e| panic!("{e:#}"));
+        assert_eq!(left, ["carpetx has uncommitted changes there"]);
         assert_eq!(std::fs::read_to_string(root.join("Cactus/repos/carpetx/Makefile")).unwrap(), "edited\n");
+        let said = still_differs(&inst, &left, &file, &sim(v1));
+        assert!(said.starts_with("Installation t still differs from the file:\n  carpetx has uncommitted"), "{said}");
+        assert!(said.contains("inst refetch --overwrite-modified"), "{said}");
+        assert!(!said.contains("cactup add"), "{said}");
+        let said = still_differs(&inst, &["carpetx comes from https://example.org/fork.git there".to_owned()], &file, &sim(v1));
+        assert!(said.contains("Take it out with `cactup -I t remove`"), "{said}");
+        assert!(!said.contains("--overwrite-modified"), "{said}");
+
+        // The whole import says the same, and its summary that the
+        // installation was changed, though it stopped.
+        colored::control::set_override(false);
+        std::fs::write(&file, sim(v2).to_toml().unwrap()).unwrap();
+        let argv = ["cactup", "import", &file.display().to_string(), "--in-place", "--yes"].map(str::to_owned);
+        let Ok(Commands::Import(args)) = Args::try_parse_from(argv).map(|a| a.command) else { panic!("import") };
+        let mut summary = Summary::default();
+        let err = format!("{:#}", import(&ctx, &args, &mut summary).unwrap_err());
+        assert!(err.contains("still differs from the file") && err.contains("--overwrite-modified"), "{err}");
+        assert_eq!(
+            summary.render(false),
+            "Import stopped while fetching the sources.\nDone before that:\n  \
+             installation  t refetched, but it still differs from the file\n"
+        );
+        assert_eq!(summary.next_after_failure().as_deref(), Some("Run the same import again once that is fixed."));
     }
 
     fn ctx(dir: &std::path::Path) -> Ctx {

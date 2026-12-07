@@ -3587,9 +3587,13 @@ attempts** the same way their `sim` equivalents (§8.6, §8.7) monitor a
 simulation — full command shapes are in §3. `<name>` defaults to the active
 config everywhere, matching `config show`/`config delta` (§3.3). A submit
 refused before its job is queued, by the build-submit script or by the
-scheduler (an account it does not take), removes the attempt that it staged,
-as `sim submit` removes its restart: it neither shows in `build list` nor
-takes the id, and the next submit goes ahead.
+scheduler's submit command (an account it does not take), removes the
+attempt that it staged, as `sim submit` removes its restart: it neither
+shows in `build list` nor takes the id, and the next submit goes ahead. An
+attempt for which a job may be queued stays: a submit whose output yields no
+job id (`scheduler::UnparsedJobId`), and a blocking submit that ends without
+an outcome (interrupted, or failing: `sbatch --wait` may hold the job id
+back until the job is over).
 
 **Blocking submission (`--block`).** `cactup build submit --block` (and a bare
 `cactup build` that auto-selects submit) waits for the queued build to finish
@@ -5198,29 +5202,52 @@ a refetch keeps it) but never over local changes: the packages that `cactup
 add` put on it are composed onto the new base as usual, a repo with
 uncommitted changes is skipped, and the import then stops, naming each
 difference that remains and the refetch with `--overwrite-modified` that
-would remove it. The DB's `current_thornlist` names the written list; the
-install-time provenance is untouched. It conflicts with `--new-installation`,
-`--alias`, `--install-prefix` and `--no-symlink`.
+would remove it (a checkout from elsewhere is a package added with `cactup
+add` standing in for one of the file's repos: the message names `cactup
+remove` instead). The DB's `current_thornlist` names the written list and
+`current_release` is cleared; the install-time provenance is untouched. The
+live list becomes the file's thornlist plus the added packages, so every
+other config built from it loses the thorns that the file does not name at
+its next build: the live list is replaced, not merged, because thorns the
+file never had could change the simulation's own config. The user docs and
+the help say so. It conflicts with `--new-installation`, `--alias`,
+`--install-prefix` and `--no-symlink`. The "already exists" refusal for the
+default alias names `-I <alias> --in-place`, since `--in-place` alone takes
+the active installation.
 
 **The summary.** Whatever happens, `import` ends with what it changed, one
 line per step done: the installation (installed at its path, refetched to
-the commits pinned by the file, or used as it was), the config (built, or
-already built: its `build-id` unchanged), the simulation (created at its
-directory, or used as it was), and the start (each restart made, with its
-job, or run in the foreground, or not started). A finished import ends with
-the submit command when nothing was started. A failed one says at which step
-it stopped and lists what it did before that ("Nothing was changed." when
-nothing). Its error follows, and ends with the way on: the submit command
-again when the submit failed, or, when it stopped while fetching the
+the commits pinned by the file, or used as it was; an install or a refetch
+that stopped part way, or a refetch that left differences, is listed as
+such, since it may have changed the tree), the config (built, or already
+built: its `build-id` unchanged), the simulation (created at its directory,
+or used as it was), the start (each restart made, with its job, or run in
+the foreground, or not started), and the knobs set during the import (the
+install's questions). A finished import ends with the submit command when
+nothing was started. A failed one says at which step it stopped and lists
+what it did before that ("Nothing was changed." when nothing). Its error
+follows, and ends with the way on: the submit or run command again when
+the start failed; `--sim` or `--config` when the simulation or the config
+of that name cannot be used; else, when it stopped while fetching the
 sources, building or creating the simulation after something was done, the
-same import again once the cause is fixed.
+import again once the cause is fixed: the same command, or with `-I <alias>`
+when the same command would not find the installation that it made
+(`--new-installation`, or a file with no commit pins).
+
+**The config is checked.** After the build, the config must have the
+file's code (`config_differences`, as for a `.sim` given to `sim submit`):
+a config of that name built earlier from a thornlist of its own is rebuilt
+from that list, which may lack the file's thorns. A mismatch stops the
+import before the simulation is made.
 
 **Run again.** The same import, run again after one that stopped, goes on
 from where that one stopped: it finds the installation that it made (it has
 the file's code), builds the config unless it is built already, and uses the
 simulation that it created while that has never started (the same parfile,
-for the same config), setting the inputs given now. A simulation of that
-name made otherwise, or started, stops it; `--sim` names a new one.
+for the same build of the same config), setting the inputs given now. A
+simulation of that name that cannot be used (started, made from another
+parfile or for another config, or older than the config's build) stops it,
+naming why; `--sim` names a new one.
 
 `cactup sim unpack <file.sim> [--dir D] [-f]` goes the other way, for whoever
 works with loose files: it writes the thornlist and the parfile under the

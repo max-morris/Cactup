@@ -1460,9 +1460,11 @@ pub(crate) struct ImportArgs {
     /// Import into an existing installation instead of a new one
     ///
     /// The installation named by -I, else the active one. Unless it has the
-    /// file's code already, it is refetched to the commits pinned by the file. Packages
-    /// added with `cactup add` stay. Repos with uncommitted changes are left
-    /// as they are and stop the import.
+    /// file's code already, it is refetched to the commits pinned by the
+    /// file, and the file's thornlist replaces its live thornlist: thorns
+    /// that the file does not name leave it, for every config built from
+    /// it. Packages added with `cactup add` stay. Repos with uncommitted
+    /// changes are left as they are and stop the import.
     #[clap(long, conflicts_with_all = ["alias", "install_prefix", "no_symlink"])]
     pub in_place: bool,
     /// Name of the config to build (default: the .sim's name).

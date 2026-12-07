@@ -1935,18 +1935,25 @@ mod tests {
             import::simulation_for(&ctx, &machine, &inst, &sim_file(par), knobs, "bhns", "sim")
         };
 
-        let (first, created) = again("x\n", &[]).unwrap();
-        assert!(created);
-        let (second, created) = again("x\n", &[("eos-table", "/t")]).unwrap();
-        assert!(!created);
+        use import::ImportedSim;
+        let why = |got: ImportedSim| match got {
+            ImportedSim::Taken(why) => why,
+            _ => panic!("taken up or created"),
+        };
+        let ImportedSim::Created(first) = again("x\n", &[]).unwrap() else { panic!("not created") };
+        let ImportedSim::TakenUp(second) = again("x\n", &[("eos-table", "/t")]).unwrap() else { panic!("not taken up") };
         assert_eq!(second.dir, first.dir);
         assert_eq!(Simulation::locate(&inst, "bhns").unwrap().meta.knobs.get("eos-table").map(String::as_str), Some("/t"));
 
-        let err = again("y\n", &[]).unwrap_err().to_string();
-        assert!(err.contains("Simulation bhns already exists"), "{err}");
+        assert_eq!(why(again("y\n", &[]).unwrap()), "It was created from another parfile");
+        // A rebuild of the config since: its executable is the old build's.
+        let record = tmp.path().join("inst/Cactus/configs/sim/cactup-config.toml");
+        let text = fs::read_to_string(&record).unwrap();
+        fs::write(&record, text.replace("\"build-sim-1\"", "\"build-sim-2\"")).unwrap();
+        assert_eq!(why(again("x\n", &[]).unwrap()), "Config sim was rebuilt after it was created");
+        fs::write(&record, &text).unwrap();
         fs::create_dir_all(restart::restart_dir(&first.dir, 0)).unwrap();
-        let err = again("x\n", &[]).unwrap_err().to_string();
-        assert!(err.contains("Simulation bhns already exists"), "{err}");
+        assert_eq!(why(again("x\n", &[]).unwrap()), "It has started");
     }
 
     /// A `.sim` in place of the parfile: used when the config was built
