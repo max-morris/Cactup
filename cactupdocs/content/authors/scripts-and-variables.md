@@ -272,8 +272,12 @@ bare default may contain nothing but ASCII letters and digits — a space, `/`,
 default must be spelled `""`.
 
 **Where the value comes from.** `@ENV(…)@` reads the environment of the
-process doing the substitution: the login node for a submit script or
-optionlist, the compute node for a run script or parfile. `@KNOB(…)@` reads
+process doing the substitution. Scripts and optionlists are rendered when
+the command runs, on the login node for a queued job; a run script is
+rendered then too, at submit, and kept for the job. A parfile is rendered
+where the run starts, on the compute node. So a run script reads the job's
+own environment (`SLURM_NODELIST`, `PBS_NODEFILE`) through the shell, as
+`${SLURM_NODELIST}`, never through `@ENV(…)@`. `@KNOB(…)@` reads
 the knobs as they were when the command ran — stored knobs, their derived
 defaults, and any `-K NAME=VALUE` overlay — and that snapshot is frozen into
 the restart/build/test metadata, so a compute-node run sees the same values
@@ -475,7 +479,10 @@ sys.stdout.write("\n".join(lines) + "\n")    # stdout is the generated script
 knob refuses the run with the same message that cactup would print for the token.
 `knob(name, default)` mirrors `@KNOB-OPTIONAL(name, default)@`, and the raw
 `knobs` dict is there when you want `in`/`.get()`. Environment variables are
-plain `os.environ`. The same conventions hold for a `.py` **parfile**.
+plain `os.environ`, read where the script is rendered (see "Where the value
+comes from" above): a `.py` run script that needs the job's environment
+writes a shell expansion into the script that it prints. The same
+conventions hold for a `.py` **parfile**.
 
 An account directive never goes out empty: `#SBATCH -A ` with nothing after it
 makes sbatch read the next directive as the account. Read the allocation from
