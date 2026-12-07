@@ -148,9 +148,9 @@ read:
 $ cactup sim submit mysim -T 130 -c 1
 Asking for 3 nodes: at most 64 tasks per node (the queue's 64 CPUs per node at 1 CPU per task) for 130 tasks; pass -n to choose
 warning: 130 tasks are not divisible into 3 nodes of 44 tasks each
-warning: these values assume 44 tasks on every node, 132 in all
+warning: these values assume 44 tasks on every node
   submitscripts/default.sh  TASKS_PER_NODE=44
-Pass --tasks 132 to give every node 44 tasks, or change --nodes or --tpn.
+Pass --tasks 132 to give every node 44 tasks.
 ```
 
 Use a task count that gives every node the same number of tasks unless you
@@ -176,6 +176,15 @@ cactup sim submit mysim -c 2        # 2 CPUs (threads) per task
 ```
 
 This is useful for hybrid MPI+OpenMP runs. Default is 1 CPU per task.
+
+cactup doesn't stop you from asking a node for more CPUs than it has: threads
+can share a core. It warns you, though, and says what fits:
+
+```console
+$ cactup sim run mysim -T 4 -c 8
+warning: 4 tasks of 8 CPUs each oversubscribe a node of 16 CPUs
+Pass --tasks 2 or fewer.
+```
 
 ### GPU support
 

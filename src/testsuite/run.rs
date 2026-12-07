@@ -20,7 +20,7 @@ use crate::sim::start::{
 };
 use crate::sim::vars::{
     apply_tasks_default, default_checkpt_buffer, resolve_topology, set_machine_vars,
-    set_topology_vars, set_walltime_vars, warn_uneven_layout, BinaryFit, FileReads, Placement, Topology,
+    set_topology_vars, set_walltime_vars, warn_about_layout, BinaryFit, FileReads, Placement, Topology,
 };
 use crate::template::VarSet;
 use crate::testsuite::{
@@ -368,7 +368,7 @@ fn start_impl(
         _ => next_results_id(&run_dir)?,
     })?;
     // Once per run: a render again under the lock has the same layout.
-    warn_uneven_layout(&topo, &rendered.reads);
+    warn_about_layout(&topo, &rendered.reads);
 
     fs::create_dir_all(run_dir.join(".cactup"))
         .with_context(|| format!("Failed to create '{}'", run_dir.display()))?;

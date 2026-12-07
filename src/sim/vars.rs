@@ -27,6 +27,11 @@ pub struct Topology {
     /// rank count (§8.5): so `apply_tasks_default` settles it again for a
     /// script's `tasks`, and `nodes_note` can say why.
     pub derived_nodes: Option<DerivedNodes>,
+    /// The queue's effective `max-cpus-per-node` (`MAX_CPUS_PER_NODE`), kept
+    /// for the checks on the final layout (`apply_tasks_default` can still
+    /// change it). `None` where it was detected on this host and the job runs
+    /// elsewhere: a login node's count says nothing of a compute node.
+    pub max_cpus_per_node: Option<u32>,
     pub queue: String,
     /// The scheduler-facing queue name (§4.2): the queue's `name` override
     /// when set, else `queue` itself. `@QUEUE@` resolves to this; everything
@@ -338,6 +343,7 @@ pub fn resolve_topology(
         gpu,
         gpus_per_task,
         derived_nodes: layout.derived,
+        max_cpus_per_node: hw.max_cpus_per_node.filter(|_| !hw.max_cpus_per_node_detected || placement == Placement::Host),
         scheduler_queue: machine.meta.scheduler_queue_name(&queue)?.to_owned(),
         queue,
         // `-a` reaches here through the knob overlay it is shorthand for
@@ -813,12 +819,47 @@ pub struct FileReads {
 }
 
 impl Topology {
-    /// Whether some node gets fewer than `TASKS_PER_NODE` tasks: an explicit
-    /// `--tasks` (or a script's `tasks`) that does not come to `NODES ×
-    /// TASKS_PER_NODE`.
+    /// Whether the tasks do not divide evenly over the nodes: an explicit
+    /// `--tasks` (or a script's `tasks`) that is no multiple of `NODES`, so
+    /// some node gets fewer than `TASKS_PER_NODE`. More tasks than slots on
+    /// one host (an oversubscribed run or test) is not uneven.
     pub fn is_uneven(&self) -> bool {
-        u64::from(self.tasks) != u64::from(self.nodes) * u64::from(self.tpn)
+        self.tasks % self.nodes.max(1) != 0
     }
+
+    /// The tasks on the busiest node: `TASKS_PER_NODE`, or more where the
+    /// tasks outnumber the layout's slots (a run on one host or in an
+    /// allocation, where nothing refuses them).
+    fn busiest_node_tasks(&self) -> u32 {
+        self.tpn.max(self.tasks.div_ceil(self.nodes.max(1)))
+    }
+}
+
+/// The warning due when the busiest node runs more CPUs of work than it
+/// has: its tasks × `CPUS_PER_TASK` above `MAX_CPUS_PER_NODE`, the room
+/// rule that fills a node (§8.5). Nothing refuses it (threads time-share a
+/// core, and a run on one host or in an allocation is the user's to size),
+/// so it is said instead. GPUs never get here: a node short of them is
+/// refused.
+pub fn oversubscription_warning(topo: &Topology) -> Option<String> {
+    let have = topo.max_cpus_per_node?.max(1);
+    let (busiest, cpus) = (topo.busiest_node_tasks(), topo.cpus.max(1));
+    if u64::from(busiest) * u64::from(cpus) <= u64::from(have) {
+        return None;
+    }
+    let fact = match busiest {
+        1 => format!("1 task of {} oversubscribes a node of {}", count(cpus, "CPU"), count(have, "CPU")),
+        n => format!("{n} tasks of {} each oversubscribe a node of {}", count(cpus, "CPU"), count(have, "CPU")),
+    };
+    let room = have / cpus;
+    let hint = if room == 0 {
+        format!("Pass -c {have} or fewer.")
+    } else if topo.nodes <= 1 || topo.tasks > topo.nodes.saturating_mul(topo.tpn) {
+        format!("Pass --tasks {} or fewer.", topo.nodes.max(1).saturating_mul(room))
+    } else {
+        format!("Pass --tpn {room} or fewer.")
+    };
+    Some(format!("{} {}\n{hint}", "warning:".yellow().bold(), fact.bold()))
 }
 
 /// The warning due when the layout is uneven and a rendered file reads a
@@ -859,20 +900,21 @@ pub fn uneven_layout_warning(topo: &Topology, files: &[FileReads]) -> Option<Str
         count(topo.nodes, "node"),
         count(topo.tpn, "task"),
     );
-    let assume = format!("these values assume {} on every node, {full} in all", count(topo.tpn, "task"));
+    let each = count(topo.tpn, "task");
+    let assume = format!("these values assume {each} on every node");
     let mut out = format!("{warn} {}\n{warn} {}\n", fact.bold(), assume.bold());
     let width = rows.iter().map(|(file, _)| file.len()).max().unwrap_or(0);
     for (file, read) in rows {
         out.push_str(&format!("  {file:width$}  {read}\n"));
     }
-    let each = count(topo.tpn, "task");
-    out.push_str(&format!("Pass --tasks {full} to give every node {each}, or change --nodes or --tpn."));
+    out.push_str(&format!("Pass --tasks {full} to give every node {each}."));
     Some(out)
 }
 
-/// Print [`uneven_layout_warning`] to stderr when one is due.
-pub fn warn_uneven_layout(topo: &Topology, files: &[FileReads]) {
-    if let Some(warning) = uneven_layout_warning(topo, files) {
+/// Print [`oversubscription_warning`] and [`uneven_layout_warning`] to
+/// stderr, each when it is due.
+pub fn warn_about_layout(topo: &Topology, files: &[FileReads]) {
+    for warning in [oversubscription_warning(topo), uneven_layout_warning(topo, files)].into_iter().flatten() {
         eprintln!("{warning}");
     }
 }
@@ -1393,10 +1435,10 @@ mod tests {
         let warning = uneven_layout_warning(&topo, &files).expect("an uneven layout read per node warns");
         for line in [
             "5 tasks are not divisible into 3 nodes of 2 tasks each",
-            "these values assume 2 tasks on every node, 6 in all",
+            "these values assume 2 tasks on every node",
             "  submitscripts/default.sh  TASKS_PER_NODE=2 CPUS_PER_NODE=16\n",
             "  run.par                   TASKS_PER_NODE=2\n",
-            "Pass --tasks 6 to give every node 2 tasks, or change --nodes or --tpn.",
+            "Pass --tasks 6 to give every node 2 tasks.",
         ] {
             assert!(warning.contains(line), "missing {line:?} in:\n{warning}");
         }
@@ -1409,6 +1451,62 @@ mod tests {
         let topo = topo_for(6);
         assert!(!topo.is_uneven());
         assert_eq!(uneven_layout_warning(&topo, &files), None);
+
+        // On one host, more tasks than slots is oversubscription, not an
+        // uneven split: 4 tasks at 8 CPUs on a node of 16 run 2 slots short,
+        // and any task count divides over one node.
+        let mut f = flags();
+        (f.tasks, f.cpus) = (Some(4), Some(8));
+        let topo = resolve_at(&f, &machine, &fit, Placement::Host).unwrap();
+        assert_eq!((topo.nodes, topo.tpn, topo.tasks), (1, 2, 4));
+        assert!(!topo.is_uneven());
+        assert_eq!(uneven_layout_warning(&topo, &files), None);
+    }
+
+    #[test]
+    fn an_oversubscribed_node_is_warned_about() {
+        let machine = test_machine();
+        let fit = test_fit(false, &[]);
+        let warning = |f: &TopologyFlags, placement: Placement| {
+            oversubscription_warning(&resolve_at(f, &machine, &fit, placement).unwrap())
+        };
+        let has = |w: Option<String>, lines: &[&str]| {
+            let w = w.expect("an oversubscribed node warns");
+            for line in lines {
+                assert!(w.contains(line), "missing {line:?} in:\n{w}");
+            }
+        };
+
+        // Filling the node, or leaving it room, is no oversubscription.
+        assert_eq!(warning(&flags(), Placement::Scheduled), None);
+        let mut f = flags();
+        (f.tasks, f.cpus) = (Some(3), Some(4));
+        assert_eq!(warning(&f, Placement::Host), None);
+
+        // One host, 4 tasks at 8 CPUs on 16: more tasks than slots.
+        (f.tasks, f.cpus) = (Some(4), Some(8));
+        has(warning(&f, Placement::Host), &["4 tasks of 8 CPUs each oversubscribe a node of 16 CPUs", "Pass --tasks 2 or fewer."]);
+
+        // A scheduled job with an explicit --tpn above the room.
+        let mut f = flags();
+        (f.nodes, f.tpn, f.cpus) = (Some(2), Some(4), Some(8));
+        has(warning(&f, Placement::Scheduled), &["4 tasks of 8 CPUs each oversubscribe", "Pass --tpn 2 or fewer."]);
+
+        // One task wider than the node.
+        let mut f = flags();
+        f.cpus = Some(32);
+        has(warning(&f, Placement::Scheduled), &["1 task of 32 CPUs oversubscribes a node of 16 CPUs", "Pass -c 16 or fewer."]);
+
+        // A node size detected on this host counts for a run on it, never
+        // for a job on compute nodes.
+        let mut detected = test_machine();
+        detected.meta.hardware.max_cpus_per_node_detected = true;
+        let on = |placement| {
+            let topo = resolve_at(&f, &detected, &fit, placement).unwrap();
+            oversubscription_warning(&topo)
+        };
+        assert_eq!(on(Placement::Scheduled), None);
+        assert!(on(Placement::Host).is_some());
     }
 
     #[test]

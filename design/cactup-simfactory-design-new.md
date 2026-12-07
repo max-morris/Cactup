@@ -4251,7 +4251,11 @@ facts fill any topology the user left unset.
   GPU ceiling, refusing an explicit `--nodes` whose ranks fit its CPUs but not
   its GPUs, gives the same advice. A run inside an allocation or on a single
   host is never refused on the CPU ground: what fits an allocation cactup does
-  not know, and oversubscribing one host's CPUs is a choice. A task asking for
+  not know, and oversubscribing one host's CPUs is a choice. It is warned
+  about instead, as is any layout whose busiest node runs more CPUs of work
+  than `MAX_CPUS_PER_NODE` (an explicit `--tpn` or `-c` past the node, or a
+  testsuite's 2 tasks on a node with room for 1). A count detected on a login
+  node never counts for a job that runs elsewhere. A task asking for
   more GPUs than a node has is refused first, as that: no node count helps it.
   Counts of zero are refused by the parser; a zero from the MDB counts as 1.
 - **Script-route default tasks (§4.2).** When *no* process-layout flag

@@ -605,9 +605,9 @@ fn submit_keeping(
         // the MDB (§8.3.1).
         let (run_script, run_reads) =
             generate_script_reading(machine, ScriptKind::Run, &run_script_name, &vset, Phase::Run, run_uni_name)?;
-        // Every segment has the same layout: one warning for the chain.
+        // Every segment has the same layout: one set of warnings for the chain.
         if seg == 0 {
-            vars::warn_uneven_layout(&topo, &[submit_reads, run_reads, parfile_reads]);
+            vars::warn_about_layout(&topo, &[submit_reads, run_reads, parfile_reads]);
         }
 
         let mut r = Restart {
@@ -899,7 +899,7 @@ fn run_interactive(
     let parfile_reads = check_parfile(sim, &vset)?;
     let (run_script, run_reads) =
         generate_script_reading(machine, ScriptKind::Run, run_script_name, &vset, Phase::Run, run_uni_name)?;
-    vars::warn_uneven_layout(&topo, &[run_reads, parfile_reads]);
+    vars::warn_about_layout(&topo, &[run_reads, parfile_reads]);
     fs::create_dir_all(rdir.join(".cactup"))
         .with_context(|| format!("Failed to create '{}'", rdir.display()))?;
     write_executable(&rdir.join(".cactup").join("run-script"), &run_script)?;

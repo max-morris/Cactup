@@ -968,31 +968,29 @@ impl VarSet {
     }
 
     /// The variables of this set that a `.py` script names: each one spelled
-    /// as a whole word outside a full-line `#` comment. A script gets every
-    /// variable as a global, so its source is the only record of what it
-    /// reads; a name built at run time goes unseen.
+    /// as a whole word in its code or its strings, never in a comment. A
+    /// script gets every variable as a global, so its source is the only
+    /// record of what it reads: a name built at run time goes unseen, and
+    /// one in a string that is never printed still counts.
     pub fn py_reads(&self, source: &str) -> BTreeSet<String> {
-        let code: Vec<&str> = source.lines().filter(|l| !l.trim_start().starts_with('#')).collect();
+        let code = py_without_comments(source);
+        let b = code.as_bytes();
         let word = |b: u8| b == b'_' || b.is_ascii_alphanumeric();
-        let names = |line: &str| -> Vec<String> {
-            let b = line.as_bytes();
-            let mut found = Vec::new();
-            let mut i = 0;
-            while i < b.len() {
-                if word(b[i]) && (i == 0 || !word(b[i - 1])) {
-                    let end = (i..b.len()).find(|&j| !word(b[j])).unwrap_or(b.len());
-                    let name = &line[i..end];
-                    if self.vars.contains_key(name) {
-                        found.push(name.to_owned());
-                    }
-                    i = end;
-                } else {
-                    i += 1;
+        let mut found = BTreeSet::new();
+        let mut i = 0;
+        while i < b.len() {
+            if word(b[i]) && (i == 0 || !word(b[i - 1])) {
+                let end = (i..b.len()).find(|&j| !word(b[j])).unwrap_or(b.len());
+                let name = &code[i..end];
+                if self.vars.contains_key(name) {
+                    found.insert(name.to_owned());
                 }
+                i = end;
+            } else {
+                i += 1;
             }
-            found
-        };
-        code.into_iter().flat_map(names).collect()
+        }
+        found
     }
 
     fn substitute_impl(&self, text: &str, syntax: Syntax, env_lenient: bool) -> Res<(String, BTreeSet<String>)> {
@@ -1307,6 +1305,57 @@ impl VarSet {
     }
 }
 
+/// `source`, a Python program, without its comments: each `#` outside a
+/// string, to the end of its line. Strings stay whole, triple-quoted ones
+/// too, so a `#SBATCH` line in one is text, not a comment.
+fn py_without_comments(source: &str) -> String {
+    let b = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    // `source[kept..i]` is not copied yet. Every byte that this stops at is
+    // ASCII, so each slice falls on a character boundary.
+    let (mut i, mut kept) = (0, 0);
+    // The open string's quote, and whether it is triple.
+    let mut open: Option<(u8, bool)> = None;
+    while i < b.len() {
+        match open {
+            None => match b[i] {
+                b'#' => {
+                    out.push_str(&source[kept..i]);
+                    i = b[i..].iter().position(|&c| c == b'\n').map_or(b.len(), |n| i + n);
+                    kept = i;
+                    continue;
+                }
+                q @ (b'\'' | b'"') => {
+                    let triple = b[i..].starts_with(&[q, q, q]);
+                    open = Some((q, triple));
+                    i += if triple { 3 } else { 1 };
+                    continue;
+                }
+                _ => {}
+            },
+            Some((q, triple)) => {
+                if b[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if triple && b[i..].starts_with(&[q, q, q]) {
+                    open = None;
+                    i += 3;
+                    continue;
+                }
+                // A one-line string ends at its quote, or at the end of a
+                // line that leaves it open (an error Python would report).
+                if !triple && (b[i] == q || b[i] == b'\n') {
+                    open = None;
+                }
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&source[kept..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1348,13 +1397,21 @@ mod tests {
         v.set("CPUS_PER_NODE", 24u64);
         v.set("MAX_CPUS_PER_NODE", 48u64);
         let source = "# CPUS_PER_NODE, in a comment line, is not read\n\
-                      mem = typed['MAX_CPUS_PER_NODE'] * 2\n\
-                      print(f\"#SBATCH --ntasks-per-node={TASKS_PER_NODE} -N {NODES}\")\n\
+                      mem = typed['MAX_CPUS_PER_NODE'] * 2  # nor CPUS_PER_NODE here\n\
+                      print(f\"-N {NODES}\")\n\
                       x = NODESX + TASKS_PER_NODE_2\n";
         let reads = v.py_reads(source);
         // Whole words only: MAX_CPUS_PER_NODE is not CPUS_PER_NODE, and
         // NODESX is not NODES.
-        assert_eq!(reads.into_iter().collect::<Vec<_>>(), ["MAX_CPUS_PER_NODE", "NODES", "TASKS_PER_NODE"]);
+        assert_eq!(reads.into_iter().collect::<Vec<_>>(), ["MAX_CPUS_PER_NODE", "NODES"]);
+        // A `#` in a string is text: directives in a triple-quoted string
+        // are read, and so is a name after a quoted `#`.
+        let source = "print(f\"\"\"#!/bin/bash\n\
+                      #SBATCH --ntasks-per-node={TASKS_PER_NODE}\n\
+                      \"\"\")\n\
+                      tag = '#' + str(typed['CPUS_PER_NODE'])  # QUEUE\n";
+        let reads = v.py_reads(source);
+        assert_eq!(reads.into_iter().collect::<Vec<_>>(), ["CPUS_PER_NODE", "TASKS_PER_NODE"]);
     }
 
     #[test]

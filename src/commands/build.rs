@@ -16,7 +16,7 @@ use crate::sim::cache;
 use crate::sim::restart::{thaw_vars, NO_JOB_ID};
 use crate::sim::start::{generate_script_reading, resolve_submit_universe, write_executable, Identity};
 use crate::sim::vars::{
-    resolve_topology, set_machine_vars, set_topology_vars, set_wall_only_vars, warn_uneven_layout, Placement,
+    resolve_topology, set_machine_vars, set_topology_vars, set_wall_only_vars, warn_about_layout, Placement,
 };
 use crate::Res;
 use anyhow::{bail, Context};
@@ -654,7 +654,7 @@ fn submit_impl(
             Phase::Submit,
             submit_uni_name,
         )?;
-        warn_uneven_layout(&topo, &[reads]);
+        warn_about_layout(&topo, &[reads]);
         Ok((vset, script, submit_uni))
     })();
     let (vset, script, submit_uni) = match staged {
