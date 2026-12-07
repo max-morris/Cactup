@@ -67,7 +67,7 @@ change can break one direction and not the other; either is enough.
 |---|---|
 | `meta.toml` schema | Any key or table that the MDB starts using and that the generation's first binary lacks, **even an optional one**; renaming, removing or retyping a key; a new required key; a changed default or meaning; stricter validation |
 | Scripts and flavors | The shape of a route in `[submitscripts]`, `[runscripts]` or `[buildsubmitscripts]`; the script-kind directories (`submitscripts/`, `runscripts/`, `buildsubmitscripts/`); how `.sh` and `.py` scripts are found; how flavors are discovered in `optionlists/` |
-| Templates | A new, renamed, removed or re-meant `@VAR@`; the `@ENV(…)@` and `@KNOB(…)@` forms (`-OPTIONAL`, `-OR-DROP-LINE`, and any new one); `@@`; how comments pass through; where the environment setup is placed |
+| Templates | A new, renamed, removed or re-meant `@VAR@`; the `@ENV(…)@` and `@KNOB(…)@` forms (`-OPTIONAL`, `-OR-DROP-LINE`, and any new one); a variable's `@VAR-OR-DROP-LINE(NAME)@`; `@@`; how comments pass through; where the environment setup is placed |
 | `.py` scripts | The preamble and the calling protocol |
 | Re-invocations | The flags that generated scripts pass back to cactup: `sim run --sim-dir/--restart-id`, `test run --test-dir/--results-id`, `build run --config-dir/--attempt-id` |
 | Discovery | What `hostname.regexp` and `discover.py` mean |
@@ -102,7 +102,8 @@ Do all of this in **one commit**:
    (`raise`). A step preserves behavior or refuses: it does the mechanical
    edits, notes a change that can only show up later as a loud error, and
    stops where the machine could quietly do something different. It never
-   applies an optional change, never edits a script, and never writes a key
+   applies an optional change, edits a script only to swap one template token
+   for another in a `.sh` file (never a `.py` one), and never writes a key
    that the new generation's first binary lacks. Its checks read the files as
    generation N wrote them, never through today's schema, which a later
    generation may change.
@@ -135,7 +136,7 @@ generation that it was written for in its `meta.toml`:
 
 ```toml
 [cactup]
-mdb-generation = 5
+mdb-generation = 6
 ```
 
 `cactup machine create` writes the current generation for you. A machine
@@ -150,8 +151,9 @@ cactup updates an overlay machine itself the first time it loads it after an
 upgrade, and prints one line saying so and where the old files went: a full
 copy in `~/.cactup/machine-backups/<name>/generation-<N>/`, kept for good,
 with a `NOTES.txt` of what was done. The edits are mechanical and keep your
-comments; scripts are never touched, and the optional changes in a
-generation's entry are never made for you. Where the update could change what
+comments; a `.sh` script at most has a template token swapped for another, a
+`.py` script is never touched, and the optional changes in a generation's
+entry are never made for you. Where the update could change what
 the machine does without saying so, it stops instead and keeps whatever
 earlier steps it finished. The message names the machine and file, what
 stopped it, and the next step on a line of its own: the entry of

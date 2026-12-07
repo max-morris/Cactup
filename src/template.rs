@@ -1,10 +1,19 @@
 //! Literal `@NAME@` substitution engine and the `.py` script calling
 //! convention (spec §6.1–§6.3, D7). No expression evaluation; the computed
 //! token forms are `@ENV(…)@` and `@KNOB(…)@` with their `-OPTIONAL` and
-//! `-OR-DROP-LINE` variants.
+//! `-OR-DROP-LINE` variants, and a variable's `@VAR-OR-DROP-LINE(NAME)@`.
+//!
+//! The three namespaces (§6): a variable (`@NAME@`) is a fact of this one
+//! invocation, worked out by cactup; a knob (`@KNOB(name)@`) is the user's
+//! choice, kept across invocations and carried here as a frozen snapshot; an
+//! environment variable (`@ENV(NAME)@`) is read from this process when the
+//! text is rendered.
 //!
 //! Substitution rules (§6.1, kind 1), applied in one left-to-right pass:
 //! - `@NAME@` is replaced by the variable's canonical string value.
+//! - `@VAR-OR-DROP-LINE(NAME)@` is replaced as `@NAME@` is, except that an empty
+//!   value (an empty string, the number 0, or false) removes the line holding
+//!   the token, under the rules of the `-OR-DROP-LINE` forms below.
 //! - `@ENV(NAME)@` is replaced by the environment variable `NAME`, read at
 //!   substitution time; unset or empty is a hard error, never an empty splice.
 //! - `@ENV-OPTIONAL(NAME)@` tolerates an unset/empty `NAME` and expands to
@@ -472,6 +481,18 @@ impl VarValue {
     }
 }
 
+impl VarValue {
+    /// What `@VAR-OR-DROP-LINE(NAME)@` drops its line for (§6.1): an empty
+    /// string, the number 0, or false.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            VarValue::Str(s) => s.is_empty(),
+            VarValue::Int(v) => *v == 0,
+            VarValue::Bool(b) => !b,
+        }
+    }
+}
+
 impl From<&str> for VarValue {
     fn from(s: &str) -> Self {
         VarValue::Str(s.to_owned())
@@ -610,9 +631,18 @@ impl Source {
         match self {
             Source::Env => String::new(),
             Source::Knob => {
+                // A retired knob is set no longer: name what replaced it.
+                if let Some(instead) = crate::database::retired_knob(arg) {
+                    return format!("; the {arg} knob is retired. {instead}");
+                }
                 // A knob a command-line flag also sets says so: `-a` is
-                // shorthand for `-K allocation=…`.
-                let flag = if arg == "allocation" { "-a VALUE or " } else { "" };
+                // shorthand for `-K allocation=…`, and so on.
+                let flag = match arg {
+                    "allocation" => "-a VALUE or ",
+                    "mail" => "--mail VALUE or ",
+                    "mail-type" => "-M VALUE or ",
+                    _ => "",
+                };
                 // A standard knob always exists; only a custom one needs `-c`.
                 let create = match crate::database::knob_spec(arg) {
                     Some(_) => "",
@@ -751,6 +781,14 @@ fn parse_default(cur: &mut Cursor<'_>, at: usize, form: &str, arg: &str) -> Res<
     }
 }
 
+/// A drop-line token, for [`Pass::check_drop_line`]'s messages: a knob or
+/// environment form (`KNOB-OR-DROP-LINE`, `ENV-OR-DROP-LINE`), or the name
+/// in a `VAR-OR-DROP-LINE` token.
+enum DropToken<'a> {
+    Computed(&'a str),
+    Var(&'a str),
+}
+
 /// A resolved computed token: its value, or `None` for an
 /// `-OR-DROP-LINE` token whose source is unset or empty (its line goes);
 /// `drop_line` names the form when it is an `-OR-DROP-LINE` one.
@@ -804,16 +842,16 @@ impl Pass<'_> {
     /// command, and not on a line that a continued command, an open string,
     /// a pipeline or a heredoc ties to its neighbors, which dropping it
     /// would break.
-    fn check_drop_line(&self, pos: usize, form: &str) -> Res<()> {
+    fn check_drop_line(&self, pos: usize, token: &DropToken<'_>) -> Res<()> {
         let line = self.line_at(pos);
+        let (shown, instead) = match token {
+            DropToken::Computed(form) => (format!("@{form}(…)@"), "the plain or -OPTIONAL form".to_owned()),
+            DropToken::Var(name) => (format!("@VAR-OR-DROP-LINE({name})@"), format!("@{name}@")),
+        };
         match self.syntax {
-            Syntax::Plain => bail!(
-                "@{form}(…)@ on line {line}: this value has no lines to drop; use the plain or \
-                 -OPTIONAL form"
-            ),
+            Syntax::Plain => bail!("{shown} on line {line}: this value has no lines to drop; use {instead}"),
             Syntax::ShellLine => bail!(
-                "@{form}(…)@ on line {line}: this is a single command, with no lines to drop; use \
-                 the plain or -OPTIONAL form"
+                "{shown} on line {line}: this is a single command, with no lines to drop; use {instead}"
             ),
             _ => {}
         }
@@ -825,13 +863,13 @@ impl Pass<'_> {
         let leave = "put the token on a line of its own";
         let here = self.join(line);
         if here.opens_block {
-            bail!("@{form}(…)@ on line {line}: the line opens a heredoc; {leave}");
+            bail!("{shown} on line {line}: the line opens a heredoc; {leave}");
         }
         if here.joins_next {
-            bail!("@{form}(…)@ on line {line}: the line runs on into the next ({what}); {leave}");
+            bail!("{shown} on line {line}: the line runs on into the next ({what}); {leave}");
         }
         if self.join(line - 1).joins_next {
-            bail!("@{form}(…)@ on line {line}: the line continues line {} ({what}); {leave}", line - 1);
+            bail!("{shown} on line {line}: the line continues line {} ({what}); {leave}", line - 1);
         }
         Ok(())
     }
@@ -980,6 +1018,19 @@ impl VarSet {
                 continue;
             }
 
+            // `@VAR-OR-DROP-LINE(NAME)@` — a variable whose empty value drops
+            // its line (§6.1).
+            if name == "VAR" && matches!(cur.peek(), Some(b'(') | Some(b'-')) {
+                let (var, value) = self.var_drop_token(&mut cur, at)?;
+                pass.check_drop_line(pos, &DropToken::Var(var))?;
+                if value.is_empty() {
+                    pass.drops.insert(pass.line_at(pos));
+                } else {
+                    pass.out.push_str(&value.canonical());
+                }
+                continue;
+            }
+
             // `@ENV(…)@` / `@KNOB(…)@` and their `-OPTIONAL` forms — the
             // computed tokens (§6.1).
             let source = match name {
@@ -992,7 +1043,7 @@ impl VarSet {
             {
                 let computed = self.computed_token(&mut cur, at, source, env_lenient)?;
                 if let Some(form) = &computed.drop_line {
-                    pass.check_drop_line(pos, form)?;
+                    pass.check_drop_line(pos, &DropToken::Computed(form))?;
                 }
                 match computed.value {
                     Some(value) => pass.out.push_str(&value),
@@ -1007,6 +1058,38 @@ impl VarSet {
         }
 
         Ok(())
+    }
+
+    /// Parse one `@VAR-OR-DROP-LINE(NAME)@` token (§6.1) — `cur` sits right
+    /// after the `VAR` word, `at` is the line the token opens on. Consumes
+    /// through the closing `@` and returns the variable's name and value.
+    fn var_drop_token<'t>(&self, cur: &mut Cursor<'t>, at: usize) -> Res<(&'t str, &VarValue)> {
+        const FORM: &str = "VAR-OR-DROP-LINE";
+        if !(cur.eat(b'-') && cur.eat_str("OR-DROP-LINE")) {
+            bail!(
+                "Malformed @VAR…@ token on line {at}: the only form is @{FORM}(NAME)@; \
+                 use @NAME@ for a value that is never dropped"
+            );
+        }
+        if !cur.eat(b'(') {
+            bail!("Malformed @{FORM}(…)@ token on line {at}: expected '(' after {FORM}");
+        }
+        cur.skip_ws();
+        let var = cur.take_while(Self::is_name_byte);
+        if var.is_empty() {
+            bail!("Malformed @{FORM}(NAME)@ token on line {at} (NAME must be UPPER_SNAKE)");
+        }
+        cur.skip_ws();
+        if cur.peek() == Some(b',') {
+            bail!("@{FORM}({var})@ on line {at} takes no default value");
+        }
+        if !cur.eat(b')') || !cur.eat(b'@') {
+            bail!("Malformed @{FORM}({var}…)@ token on line {at}: expected ')@' to close it");
+        }
+        match self.vars.get(var) {
+            Some(value) => Ok((var, value)),
+            None => bail!("Unknown substitution variable @{var}@ in @{FORM}({var})@ on line {at}"),
+        }
     }
 
     /// Parse and resolve one computed token (§6.1) — `cur` sits right after
@@ -1410,6 +1493,32 @@ mod tests {
     }
 
     #[test]
+    fn the_mdbs_mail_line_follows_the_mail_knobs() {
+        // The line the MDB's Slurm scripts carry: the mail knob decides
+        // whether it is there, the mail-type knob what it asks for.
+        let line = "#!/bin/sh\n\
+                    #SBATCH --mail-type=@KNOB-OPTIONAL(mail-type, ALL)@ --mail-user=@KNOB-OR-DROP-LINE(mail)@\n\
+                    exec run\n";
+        let render = |knobs: &[(&str, &str)]| {
+            let mut v = vars();
+            v.set_knobs(knobs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect());
+            v.substitute(line, Syntax::Shell).unwrap()
+        };
+        assert_eq!(
+            render(&[("mail", "me@example.org")]),
+            "#!/bin/sh\n#SBATCH --mail-type=ALL --mail-user=me@example.org\nexec run\n"
+        );
+        assert_eq!(
+            render(&[("mail", "me@example.org"), ("mail-type", "END,FAIL")]),
+            "#!/bin/sh\n#SBATCH --mail-type=END,FAIL --mail-user=me@example.org\nexec run\n"
+        );
+        // No address, or a blank one: no line, whatever the type.
+        for knobs in [&[][..], &[("mail", "")], &[("mail", ""), ("mail-type", "END")]] {
+            assert_eq!(render(knobs), "#!/bin/sh\nexec run\n", "{knobs:?}");
+        }
+    }
+
+    #[test]
     fn drop_line_tokens_replace_or_remove_their_line() {
         let v = vars_with_knobs();
         let text = "#!/bin/sh\n#SBATCH -A @KNOB-OR-DROP-LINE(allocation)@\n#SBATCH --mail-user=@KNOB-OR-DROP-LINE(email)@\nexec run\n";
@@ -1579,6 +1688,89 @@ mod tests {
     }
 
     #[test]
+    fn a_variables_drop_line_form_replaces_or_removes_its_line() {
+        let mut v = vars();
+        v.set("EXECHOST", "");
+        v.set("CHAINED_JOB_ID", "4242");
+        v.set("GPUS_PER_TASK", 0u64);
+        let text = "#!/bin/sh\n\
+                    #SBATCH -d afterany:@VAR-OR-DROP-LINE(CHAINED_JOB_ID)@\n\
+                    #SBATCH --nodelist=@VAR-OR-DROP-LINE(EXECHOST)@ --exclusive\n\
+                    #SBATCH --gpus-per-task=@VAR-OR-DROP-LINE(GPUS_PER_TASK)@\n\
+                    #SBATCH -N @VAR-OR-DROP-LINE(NODES)@ -p @QUEUE@\n\
+                    #SBATCH --gpu=@VAR-OR-DROP-LINE(GPU)@\n\
+                    exec run\n";
+        // Set: replaced as @NAME@ would be. An empty string, 0 or false: the
+        // line and its newline are gone.
+        assert_eq!(
+            v.substitute(text, Syntax::Shell).unwrap(),
+            "#!/bin/sh\n#SBATCH -d afterany:4242\n#SBATCH -N 4 -p checkpt\nexec run\n"
+        );
+        v.set("EXECHOST", "node7");
+        v.set("CHAINED_JOB_ID", "");
+        v.set("GPUS_PER_TASK", 2u64);
+        v.set("GPU", true);
+        assert_eq!(
+            v.substitute(text, Syntax::Shell).unwrap(),
+            "#!/bin/sh\n#SBATCH --nodelist=node7 --exclusive\n#SBATCH --gpus-per-task=2\n\
+             #SBATCH -N 4 -p checkpt\n#SBATCH --gpu=1\nexec run\n"
+        );
+        // It mixes with the knob form; any one empty token drops the line.
+        let mut k = vars_with_knobs();
+        k.set("CHAINED_JOB_ID", "");
+        assert_eq!(
+            k.substitute("a\nb @KNOB-OR-DROP-LINE(allocation)@ @VAR-OR-DROP-LINE(CHAINED_JOB_ID)@\nc\n", Syntax::Shell)
+                .unwrap(),
+            "a\nc\n"
+        );
+        // `check` drops as `substitute` does: there is no leniency for a
+        // variable.
+        assert!(v.check("x @VAR-OR-DROP-LINE(NODES)@\n", Syntax::Shell).is_ok());
+    }
+
+    #[test]
+    fn a_variables_drop_line_form_is_checked_like_the_others() {
+        let v = vars();
+        // An unknown variable fails, set line or not.
+        let err = v.substitute("@VAR-OR-DROP-LINE(NOPE)@\n", Syntax::Shell).unwrap_err().to_string();
+        assert!(err.contains("Unknown substitution variable @NOPE@ in @VAR-OR-DROP-LINE(NOPE)@"), "{err}");
+        // `-OR-DROP-LINE` is the only form of `VAR`.
+        for text in ["@VAR(NODES)@\n", "@VAR-OPTIONAL(NODES)@\n", "@VAR-OR-DROP(NODES)@\n"] {
+            let err = v.substitute(text, Syntax::Shell).unwrap_err().to_string();
+            assert!(err.contains("the only form is @VAR-OR-DROP-LINE(NAME)@"), "{text:?}: {err}");
+        }
+        for (text, want) in [
+            ("@VAR-OR-DROP-LINE@\n", "expected '(' after VAR-OR-DROP-LINE"),
+            ("@VAR-OR-DROP-LINE()@\n", "NAME must be UPPER_SNAKE"),
+            ("@VAR-OR-DROP-LINE(nodes)@\n", "NAME must be UPPER_SNAKE"),
+            ("@VAR-OR-DROP-LINE(NODES, 1)@\n", "takes no default value"),
+            ("@VAR-OR-DROP-LINE(NODES\n", "expected ')@' to close it"),
+        ] {
+            let err = v.substitute(text, Syntax::Shell).unwrap_err().to_string();
+            assert!(err.contains(want), "{text:?}: {err}");
+        }
+        // Spaces inside the parentheses are fine, as in the other forms.
+        assert_eq!(v.substitute("n=@VAR-OR-DROP-LINE( NODES )@\n", Syntax::Shell).unwrap(), "n=4\n");
+        // `VAR` alone is no variable.
+        let err = v.substitute("@VAR@\n", Syntax::Shell).unwrap_err().to_string();
+        assert!(err.contains("Unknown substitution variable @VAR@"), "{err}");
+        // No place in a single value or command, nor on a continued line.
+        let err = v.substitute("@VAR-OR-DROP-LINE(QUEUE)@", Syntax::Plain).unwrap_err().to_string();
+        assert!(
+            err.contains("@VAR-OR-DROP-LINE(QUEUE)@ on line 1: this value has no lines to drop; use @QUEUE@"),
+            "{err}"
+        );
+        let err = v.substitute("sbatch -p @VAR-OR-DROP-LINE(QUEUE)@", Syntax::ShellLine).unwrap_err().to_string();
+        assert!(err.contains("a single command, with no lines to drop; use @QUEUE@"), "{err}");
+        let err =
+            v.substitute("srun -p @VAR-OR-DROP-LINE(QUEUE)@ \\\n  exe\n", Syntax::Shell).unwrap_err().to_string();
+        assert!(err.contains("runs on into the next"), "{err}");
+        // A comment is opaque to it too.
+        let text = "# @VAR-OR-DROP-LINE(NOPE)@ @VAR-OR-DROP-LINE(GPU)@\n";
+        assert_eq!(v.substitute(text, Syntax::Shell).unwrap(), text);
+    }
+
+    #[test]
     fn a_drop_line_token_in_a_comment_does_nothing() {
         let v = vars_with_knobs();
         let text = "# -A @KNOB-OR-DROP-LINE(email)@ stays\necho hi # @KNOB-OR-DROP-LINE(email)@\n";
@@ -1588,10 +1780,17 @@ mod tests {
     }
 
     #[test]
-    fn the_allocation_knobs_refusal_names_its_flag() {
+    fn a_knobs_refusal_names_its_flag() {
         let v = vars_with_knobs();
         let err = v.substitute("@KNOB(mail)@", Syntax::Plain).unwrap_err().to_string();
-        assert!(err.contains("pass -K mail=VALUE"), "{err}");
+        assert!(err.contains("pass --mail VALUE or -K mail=VALUE"), "{err}");
+        let err = v.substitute("@KNOB(mail-type)@", Syntax::Plain).unwrap_err().to_string();
+        assert!(err.contains("pass -M VALUE or -K mail-type=VALUE"), "{err}");
+        let err = v.substitute("@KNOB(queue)@", Syntax::Plain).unwrap_err().to_string();
+        assert!(err.contains("or pass -K queue=VALUE"), "{err}");
+        // A retired knob names what replaced it, not how to set it.
+        let err = v.substitute("@KNOB(user)@", Syntax::Plain).unwrap_err().to_string();
+        assert!(err.ends_with("; the user knob is retired. cactup uses the login name of whoever runs it."), "{err}");
         let mut empty = VarSet::new();
         empty.set_knobs(IndexMap::new());
         let err = empty.substitute("-A @KNOB(allocation)@", Syntax::Shell).unwrap_err().to_string();
