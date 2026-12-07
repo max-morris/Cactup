@@ -686,7 +686,9 @@ leaves the line out there:
 that counts one SLURM task per core (`-n @CPUS@`). When `--tasks` does not
 divide evenly over the nodes, `@TASKS_PER_NODE@` is the count on the busiest
 node, and so are both `_PER_NODE` products: ask for the whole job with `@CPUS@`
-or `@GPUS@`, never `NODES × CPUS_PER_NODE`. On such a layout, cactup warns
+or `@GPUS@`, never `NODES × CPUS_PER_NODE`. When the tasks fall short of an
+explicit `--tpn`, or outnumber the slots on one host, the per-node values are
+off too. On any such layout, cactup warns
 about every script and parfile that reads `@TASKS_PER_NODE@`,
 `@CPUS_PER_NODE@` or `@GPUS_PER_NODE@`. For a `.py` script, it goes by the
 names spelled in the code. A directive line cannot

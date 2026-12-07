@@ -2745,7 +2745,10 @@ GPUS_PER_TASK`); the GPU pair is 0 on a CPU run, so
 `TASKS` does not divide evenly over `NODES`, `TASKS_PER_NODE` is the count on
 the busiest node (§8.5), so the `_PER_NODE` pair describes that node and
 `NODES × CPUS_PER_NODE` can exceed `CPUS`: the whole job's count is `CPUS` or
-`GPUS`, never a product of `NODES`. On such a layout every login-side render
+`GPUS`, never a product of `NODES`. The same holds whenever `TASKS` is not
+`NODES × TASKS_PER_NODE`: tasks short of an explicit `--tpn` (`-n 2 --tpn 4
+-T 4`), and more tasks than slots on one host or in an allocation, where
+every per-node value counts too few. On such a layout every login-side render
 (sim submit and run, test submit and run, build submit) warns once, naming
 each file that reads `TASKS_PER_NODE`, `CPUS_PER_NODE` or a non-zero
 `GPUS_PER_NODE`: the tokens of a template, the names spelled in a `.py`

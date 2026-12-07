@@ -971,7 +971,9 @@ impl VarSet {
     /// as a whole word in its code or its strings, never in a comment. A
     /// script gets every variable as a global, so its source is the only
     /// record of what it reads: a name built at run time goes unseen, and
-    /// one in a string that is never printed still counts.
+    /// one in a string that is never printed still counts. An f-string that
+    /// reuses its own quote inside a field (Python 3.12) ends early here, so
+    /// a `#` after that quote hides the rest of its line.
     pub fn py_reads(&self, source: &str) -> BTreeSet<String> {
         let code = py_without_comments(source);
         let b = code.as_bytes();

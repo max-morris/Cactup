@@ -183,7 +183,7 @@ can share a core. It warns you, though, and says what fits:
 ```console
 $ cactup sim run mysim -T 4 -c 8
 warning: 4 tasks of 8 CPUs each oversubscribe a node of 16 CPUs
-Pass --tasks 2 or fewer.
+Put at most 2 tasks of 8 CPUs on a node.
 ```
 
 ### GPU support
