@@ -287,7 +287,10 @@ fn simulation_id(name: &str, machine: &str, hostname: &str) -> String {
 /// What a caller asked [`create`] for, apart from the already-resolved
 /// context (ctx / machine / installation). §8.2
 pub struct CreateRequest<'a> {
-    /// Replace an existing simulation of the same name.
+    /// Replace an existing simulation of the same name, and a directory
+    /// that stands where the new one goes.
+    pub overwrite: bool,
+    /// Proceed while a build of the config is running (`-f`).
     pub force: bool,
     /// Attach a config built for another machine anyway (§7.4).
     pub ignore_machine: bool,
@@ -395,7 +398,7 @@ fn create_provisional(
     inst: &Installation,
     req: &CreateRequest,
 ) -> Res<(Simulation, Provisional)> {
-    let CreateRequest { force, ignore_machine, name, parfile, config, sim_dir } = *req;
+    let CreateRequest { overwrite, force, ignore_machine, name, parfile, config, sim_dir } = *req;
     let inst_meta = inst.meta()?;
     let sim_home = inst_meta.sim_home()?.to_owned();
     let cactus_root = inst.cactus_root()?;
@@ -458,11 +461,8 @@ fn create_provisional(
     let mut replaced = Replaced::default();
     let preexisting = registry.simulations.get_full(name).map(|(i, _, e)| (i, e.clone()));
     if let Some((index, old)) = preexisting {
-        if !force {
-            bail!(
-                "Simulation \"{name}\" already exists at '{}' (use -f to replace it)",
-                old.dir.display()
-            );
+        if !overwrite {
+            bail!("Simulation \"{name}\" already exists at '{}'\nPass --overwrite to replace it.", old.dir.display());
         }
         if old.dir.is_dir() {
             replaced.set_aside(&old.dir)?;
@@ -471,10 +471,10 @@ fn create_provisional(
         replaced.entry = Some((index, old));
     }
     if dir.exists() {
-        if !force {
+        if !overwrite {
             // Nothing was moved yet: only a registered simulation is, and
-            // that one needs `force` too.
-            bail!("Directory '{}' already exists (use -f to replace it)", dir.display());
+            // that one needs `overwrite` too.
+            bail!("Directory '{}' already exists\nPass --overwrite to replace it.", dir.display());
         }
         if let Err(e) = replaced.set_aside(&dir) {
             // Nothing was made: `dir` is still what stood there.

@@ -8,10 +8,11 @@ use crate::Res;
 
 pub fn dispatch(ctx: &Ctx, cmd: SimCommand) -> Res<()> {
     match cmd {
-        SimCommand::Create { force, ignore_machine, sim, parfile, config, sim_dir } => {
+        SimCommand::Create { force, overwrite, no_sim_check, ignore_machine, sim, parfile, config, sim_dir } => {
             let machine = super::machine::resolve(ctx)?;
             let inst = Installation::resolve(ctx)?;
             let req = sim::CreateRequest {
+                overwrite: overwrite || force,
                 force,
                 ignore_machine: ignore_machine || force,
                 name: &sim,
@@ -22,7 +23,14 @@ pub fn dispatch(ctx: &Ctx, cmd: SimCommand) -> Res<()> {
             // A .sim in place of the parfile (§8.3).
             if super::import::is_sim_file(&parfile) {
                 let sim_file = super::import::read_sim_file(&parfile)?;
-                let knobs = super::import::sim_file_for_config(ctx, &inst, &parfile, &sim_file, config.as_deref(), force)?;
+                let knobs = super::import::sim_file_for_config(
+                    ctx,
+                    &inst,
+                    &parfile,
+                    &sim_file,
+                    config.as_deref(),
+                    no_sim_check || force,
+                )?;
                 super::import::create_from_sim(ctx, &machine, &inst, &sim_file, knobs, &req)?;
             } else {
                 sim::create(ctx, &machine, &inst, &req)?;
