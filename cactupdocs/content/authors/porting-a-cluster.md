@@ -361,7 +361,7 @@ If your cluster uses modules or special configurations, adjust accordingly.
 For GPU jobs, you may need:
 
 ```bash
-#SBATCH --gres=gpu:1                     # no per-task GPU-count token; hard-code it
+#SBATCH --gres=gpu:@VAR-OR-DROP-LINE(GPUS_PER_NODE)@  # GPUs used on each node; no line on a CPU run
 #SBATCH --cpus-per-task=@CPUS_PER_TASK@
 ```
 

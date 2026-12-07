@@ -777,8 +777,9 @@ pub struct RestartVarsInput<'a> {
     pub scratch_home: &'a str,
 }
 
-/// The §8.5 topology block — one variable per flag. Shared by sim restarts
-/// and test runs (§11.9 keeps `TASKS` etc. as the existing §6.3 names).
+/// The §8.5 topology block — one variable per flag, and the products of
+/// them that scheduler directives take. Shared by sim restarts, test runs
+/// and queued builds (§11.9 keeps `TASKS` etc. as the existing §6.3 names).
 pub fn set_topology_vars(v: &mut VarSet, topo: &Topology, default_job_name: &str) {
     v.set("NODES", topo.nodes as u64);
     v.set("TASKS", topo.tasks as u64);
@@ -786,6 +787,14 @@ pub fn set_topology_vars(v: &mut VarSet, topo: &Topology, default_job_name: &str
     v.set("CPUS_PER_TASK", topo.cpus as u64);
     v.set("GPU", topo.gpu);
     v.set("GPUS_PER_TASK", topo.gpus_per_task as u64);
+    // Products of the flags (§6.3): a directive line is read by the
+    // scheduler, never by a shell, so it cannot compute them itself, and a
+    // template has no arithmetic (D7).
+    let (tasks, tpn) = (u64::from(topo.tasks), u64::from(topo.tpn));
+    v.set("CPUS", tasks * u64::from(topo.cpus));
+    v.set("CPUS_PER_NODE", tpn * u64::from(topo.cpus));
+    v.set("GPUS", tasks * u64::from(topo.gpus_per_task));
+    v.set("GPUS_PER_NODE", tpn * u64::from(topo.gpus_per_task));
     v.set("QUEUE", topo.scheduler_queue.as_str());
     v.set("JOB_NAME", topo.job_name.clone().unwrap_or_else(|| default_job_name.to_owned()));
 }
@@ -1276,6 +1285,35 @@ mod tests {
         assert_eq!(topo(&f).gpus_per_task, 1);
         f.gpus_per_task = Some(64);
         assert_eq!(topo(&f).gpus_per_task, 64);
+    }
+
+    #[test]
+    fn the_topology_block_carries_the_products_that_directives_take() {
+        let machine = test_machine();
+        let db = Database::new();
+        let cfg = test_fit(false, &[]);
+        let vars = |f: &TopologyFlags| {
+            let topo = resolve_topology(f, &machine, &db, Some(&cfg), false).unwrap();
+            let mut v = VarSet::new();
+            set_topology_vars(&mut v, &topo, "job");
+            let n = |name: &str| v.get(name).unwrap().canonical().parse::<u64>().unwrap();
+            let products = ["CPUS", "CPUS_PER_NODE", "GPUS", "GPUS_PER_NODE"].map(n);
+            (topo, products)
+        };
+        // 3 nodes of 4 ranks, 8 threads each: 12 ranks, 96 cores, 32 a node.
+        let mut f = flags();
+        (f.nodes, f.tpn, f.cpus) = (Some(3), Some(4), Some(8));
+        let (topo, products) = vars(&f);
+        assert_eq!((topo.tasks, topo.tpn, topo.cpus), (12, 4, 8));
+        assert_eq!(products, [96, 32, 0, 0], "no GPUs, so both GPU products are 0");
+        // A GPU run: one GPU a rank by default, so 2 a node and 4 in all.
+        let mut f = flags();
+        f.queue = Some("gpucap".to_owned());
+        f.nodes = Some(2);
+        let (topo, products) = vars(&f);
+        assert_eq!((topo.tasks, topo.tpn, topo.gpus_per_task), (4, 2, 1));
+        assert_eq!(products[2..], [4, 2]);
+        assert_eq!(products[..2], [4 * u64::from(topo.cpus), 2 * u64::from(topo.cpus)]);
     }
 
     #[test]

@@ -3233,7 +3233,8 @@ mod tests {
         vars::set_machine_vars(&mut v, machine, queue, None).unwrap();
         for (var, n) in [
             ("NODES", 1u64), ("TASKS", 1), ("TASKS_PER_NODE", 1), ("CPUS_PER_TASK", 1),
-            ("GPUS_PER_TASK", 1), ("RESTART_ID", 0), ("RESULTS_ID", 0), ("ATTEMPT_ID", 0), ("MAKEJOBS", 1),
+            ("GPUS_PER_TASK", 1), ("CPUS", 1), ("CPUS_PER_NODE", 1), ("GPUS", 1), ("GPUS_PER_NODE", 1),
+            ("RESTART_ID", 0), ("RESULTS_ID", 0), ("ATTEMPT_ID", 0), ("MAKEJOBS", 1),
         ] {
             v.set(var, n);
         }

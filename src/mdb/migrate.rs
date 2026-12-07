@@ -81,6 +81,10 @@ pub static STEPS: &[Step] = &[
     // generation 5, so no overlay holds one). Rewriting a `.py` script as
     // `.sh` is the optional step.
     Step { run: generation_5_to_6, optional: true },
+    // 6 → 7: new variables only (`CPUS`, `CPUS_PER_NODE`, `GPUS`,
+    // `GPUS_PER_NODE`), an unknown token in generation 6, so no overlay
+    // holds one. Using them in place of `.py` arithmetic is optional.
+    Step { run: raise, optional: true },
 ];
 
 /// Why the transaction did not finish: a step (or a file the steps need)

@@ -672,14 +672,20 @@ If the script has errors, cactup will show them.
 
 ### SLURM with GPU
 
-`@GPU@` is `true`/`false` for the selected queue's GPU flag; there is no
-per-task GPU-count token, so hard-code the `--gres` count that your queue provides
-(one per node here):
+`@GPU@` is 1 on a GPU run and 0 otherwise. `@GPUS_PER_TASK@` is the GPUs given
+to each rank, and `@GPUS_PER_NODE@` the GPUs used on each node
+(`TASKS_PER_NODE × GPUS_PER_TASK`), 0 on a CPU run, so its drop-line form
+leaves the line out there:
 
 ```bash
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:@VAR-OR-DROP-LINE(GPUS_PER_NODE)@
 #SBATCH --cpus-per-task=@CPUS_PER_TASK@
 ```
+
+`@CPUS@` and `@CPUS_PER_NODE@` are the same products for cores, for a site
+that counts one SLURM task per core (`-n @CPUS@`). A directive line cannot
+compute anything, since the scheduler reads it and not a shell; a run script
+can, when the job runs: `$(( @NODES@ * @MAX_CPUS_PER_NODE@ ))`.
 
 ### PBS/Torque
 

@@ -2720,9 +2720,10 @@ flags exactly** — this is the primary divergence from simfactory's names.
 > run/submit scripts that referenced the old names must be updated when ported.
 > Porter's map:
 > `@NUM_PROCS@`→`@TASKS@`, `@NODE_PROCS@`→`@TASKS_PER_NODE@`,
-> `@NUM_THREADS@`→`@CPUS_PER_TASK@`, `@PROCS@`/`@PROCS_REQUESTED@`/`@PPN_USED@`→
-> removed (compute from `@TASKS@`/`@CPUS_PER_TASK@`/`@MAX_CPUS_PER_NODE@` if
-> needed), `@PPN@`→`@MAX_CPUS_PER_NODE@`, `@NUM_THREADS@` (machine default) →
+> `@NUM_THREADS@`→`@CPUS_PER_TASK@`, `@PROCS@`→`@CPUS@` and `@PPN_USED@`→
+> `@CPUS_PER_NODE@` (generation 7; removed before), `@PROCS_REQUESTED@`→
+> removed (compute from `@NODES@`/`@MAX_CPUS_PER_NODE@` if needed),
+> `@PPN@`→`@MAX_CPUS_PER_NODE@`, `@NUM_THREADS@` (machine default) →
 > `default-cpus-per-task`, `@NUM_SMT@`→`@THREADS_PER_CPU@`,
 > `@CPUFREQ@`→removed (no script used it), `@SIMFACTORY@`→`@CACTUP@`.
 
@@ -2735,6 +2736,19 @@ when set, else its `[queues.<q>]` key — §4.2),
 `JOB_NAME` (`-J` — not `-j`; see below),
 `WALLTIME` (`-w`; the scheduler wall for **this job**, `(DD-)?HH:MM:SS`),
 `STDOUT_FILE` (`-o`), `STDERR_FILE` (`-e`).
+
+**Topology products** (generation 7): `CPUS` (`TASKS × CPUS_PER_TASK`),
+`CPUS_PER_NODE` (`TASKS_PER_NODE × CPUS_PER_TASK`), `GPUS`
+(`TASKS × GPUS_PER_TASK`) and `GPUS_PER_NODE` (`TASKS_PER_NODE ×
+GPUS_PER_TASK`); the GPU pair is 0 on a CPU run, so
+`@VAR-OR-DROP-LINE(GPUS_PER_NODE)@` drops a GPU directive. A scheduler
+directive is read by the scheduler, never by a shell, and the engine has no
+arithmetic (D7), so without them a `--gres=gpu:N` per node or a task per core
+forced a `.py` script. They are facts of the invocation, worked out by
+cactup, as every variable is (§6). A product with a scheduler-specific
+meaning (simfactory's `PROCS_REQUESTED`, whole nodes' worth of cores) stays
+out: what a scheduler counts differs by site. Arithmetic in a run script
+belongs to the job's shell (`$(( … ))`), which runs it.
 
 cactup exposes **two distinct walltimes** for a parfile to consume, so an author
 can wire the *hard scheduler wall* and the *when-to-checkpoint hint* to different
@@ -4286,9 +4300,11 @@ facts fill any topology the user left unset.
   simply inherited `gpu2`'s 32, it would run 2 ranks on a 4-GPU node and waste
   half of it — a reminder that `max-gpus-per-node` bounds a layout but never
   builds one.
-- A script that needs "total cores" or "cores requested" computes them from
-  `TASKS`, `CPUS_PER_TASK`, `NODES`, and `MAX_CPUS_PER_NODE` — cactup no
-  longer pre-derives `PROCS`/`PROCS_REQUESTED`/`PPN_USED`.
+- "Total cores" and "cores used on each node" are the variables `CPUS` and
+  `CPUS_PER_NODE` (generation 7; §6.3), with `GPUS` and `GPUS_PER_NODE` for
+  GPUs. "Cores requested" (simfactory's `PROCS_REQUESTED`) is not derived: a
+  script computes it from `NODES` and `MAX_CPUS_PER_NODE`, in its shell where
+  it can.
 
 **ASSUMPTION:** SMT (`THREADS_PER_CPU`) defaults to the machine (or queue)
 `threads-per-cpu` (1) and is not a topology flag in v1; expose later if needed.
@@ -7227,6 +7243,11 @@ anything is queued), and refuses a `.py` read by name
 (`globals().get("EMAIL")`, which would come back empty). It refuses a read
 of the `email`, `user`, `mail` or `mail-type` knob anywhere (it could
 quietly expand to something else).
+*Generation 7* adds the topology products `CPUS`, `CPUS_PER_NODE`, `GPUS`
+and `GPUS_PER_NODE` (§6.3): db1's, rostam's and wheeler's submit scripts are
+`.sh` again, as are expanse's and golub's (each serves one queue, so their
+queue tests had one answer), and five run scripts work out their float
+ratios in the job's shell. The 6→7 step only raises the number.
 `mdb/GENERATIONS.md` carries the step-by-step overlay recipe for each.
 
 **Overlays** (`~/.cactup/machines/<name>/meta.toml`) carry

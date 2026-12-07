@@ -2,10 +2,12 @@
 # through sbatch's compatibility mode).
 # Ported from simfactory2 mdb/machines/golub.ini.
 #
-# Queue-name convention carried from upstream: to ask for a particular node
-# "feature", append it to the queue name after a ":" (e.g. ncsa:E2670V2 to
-# restrict to only the 20-core nodes in the NCSA partition); the submitscript
-# splits it into `#PBS -q <name>` + `#SBATCH --constraint=<feature>`.
+# Upstream asked for a node "feature" by appending it to the queue name after
+# a ":" (e.g. ncsa:E2670V2 for only the 20-core nodes in the NCSA partition).
+# Here a queue is one of [queues.*] below: to ask for a feature, add a queue
+# for it in your machine overlay, with a submit script route whose script
+# carries `#SBATCH --constraint=<feature>` (sbatch reads it beside the #PBS
+# directives).
 
 [machine]
 name        = "golub"

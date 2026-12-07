@@ -22,6 +22,12 @@ description = "Cactus configuration name"
 [CACTUP]
 description = "Absolute path of the exact cactup build rendering the script (~/.cactup/bin/cactup-<build>), so a job re-invokes the build it was submitted with"
 
+[CPUS]
+description = "CPUs (cores) for the whole job: TASKS × CPUS_PER_TASK"
+
+[CPUS_PER_NODE]
+description = "CPUs (cores) used by the job on each node: TASKS_PER_NODE × CPUS_PER_TASK"
+
 [CPUS_PER_TASK]
 description = "Threads (CPUs) per MPI task"
 
@@ -39,6 +45,12 @@ description = "Path to built cactus executable"
 
 [GPU]
 description = "Whether the run uses GPUs (1/0)"
+
+[GPUS]
+description = "GPUs for the whole job: TASKS × GPUS_PER_TASK; 0 on a non-GPU run"
+
+[GPUS_PER_NODE]
+description = "GPUs used by the job on each node: TASKS_PER_NODE × GPUS_PER_TASK; 0 on a non-GPU run"
 
 [GPUS_PER_TASK]
 description = "GPUs per MPI task; 0 on a non-GPU run"
