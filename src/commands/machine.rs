@@ -974,7 +974,7 @@ pub(crate) mod testing {
     /// `cuda_archs`.
     pub(crate) fn machine_of_kinds(kinds: &str, partitions: Vec<Partition>, cuda_archs: Vec<u32>) -> Made {
         let slurm = if partitions.is_empty() { kind::Slurm::Absent } else { kind::Slurm::Answered };
-        machine_of(kinds, kind::Facts { slurm, partitions, host_cuda_archs: cuda_archs, notes: Vec::new() })
+        machine_of(kinds, kind::Facts { slurm, partitions, host_cuda_archs: cuda_archs, ..Default::default() })
     }
 
     /// `machine create mine --kind <kinds> --silent --no-discover`, on a site
@@ -993,6 +993,7 @@ pub(crate) mod testing {
                 slurm: facts.slurm.clone(),
                 partitions: facts.partitions.clone(),
                 host_cuda_archs: facts.host_cuda_archs.clone(),
+                host_x86_level: facts.host_x86_level,
                 notes: Vec::new(),
             })
         };
@@ -1495,6 +1496,11 @@ mod tests {
             [("cpu".into(), Vec::new(), false, None), ("cuda".into(), strings(&["gpu4"]), true, Some("gpu4".into()))]
         );
         assert_eq!(made.notes[..3], ["Found Slurm: kind slurm.", "Found NVIDIA GPUs on gpu4: kind cuda.", "Slurm partitions: workq [default], gpu4 (4 GPUs), debug."]);
+        // No CPU named in the node features: no -march at all.
+        assert!(made.notes.contains(&"No CPU model in the node features of workq, gpu4, debug.".to_owned()), "{:?}", made.notes);
+        assert!(made.notes.contains(&"The flavors build for any x86-64 CPU.".to_owned()), "{:?}", made.notes);
+        let cuda = fs::read_to_string(machine.optionlist_path("cuda")).unwrap();
+        assert!(cuda.contains("CXX_OPTIMISE_FLAGS = \"-O2 -fvect-cost-model=dynamic\"\n"), "{cuda}");
 
         // Nothing found: generic as it is.
         let made = super::testing::machine_of_kinds("", vec![], vec![]);
@@ -1512,6 +1518,7 @@ mod tests {
     #[test]
     fn a_cluster_of_mixed_gpus() {
         use super::testing::Partition;
+        // AMD Rome under every GPU partition, Cascade Lake in the CPU one.
         let gpu = |name: &str, types: &[&str], default: bool| Partition {
             name: name.into(),
             default,
@@ -1519,6 +1526,7 @@ mod tests {
             memory: Some(256000),
             gpus: 2,
             gpu_types: types.iter().map(|s| s.to_string()).collect(),
+            isa: kind::Isa::X86(3),
             ..Default::default()
         };
         let site = vec![
@@ -1526,7 +1534,13 @@ mod tests {
             gpu("cuda-V100", &["v100"], false),
             gpu("mi100", &["mi100"], false),
             gpu("bare", &[], false),
-            Partition { name: "medusa".into(), cpus: Some(40), memory: Some(96000), ..Default::default() },
+            Partition {
+                name: "medusa".into(),
+                cpus: Some(40),
+                memory: Some(96000),
+                isa: kind::Isa::X86(4),
+                ..Default::default()
+            },
         ];
         let made = super::testing::machine_of_kinds("", site, vec![]);
         let machine = &made.machine;
@@ -1542,6 +1556,7 @@ mod tests {
         );
         let cuda = fs::read_to_string(machine.optionlist_path("cuda")).unwrap();
         assert!(cuda.contains("-gencode=arch=compute_70,code=sm_70 -gencode=arch=compute_80,code=sm_80"), "{cuda}");
+        assert!(cuda.contains("CXX_OPTIMISE_FLAGS = \"-O2 -fvect-cost-model=dynamic -march=haswell -mtune=generic\""), "{cuda}");
         // Builds go to the CPU partition.
         assert_eq!(machine.meta.build.queue.as_deref(), Some("medusa"));
         // A CPU partition, and one of AMD GPUs: no default flavor.
@@ -1551,6 +1566,8 @@ mod tests {
             "Took the unnamed GPUs on bare for NVIDIA's.",
             "Only flavor cpu runs on mi100, whose GPUs are not NVIDIA's.",
             "CUDA architecture: sm_70, sm_80.",
+            // The oldest CPU, not the build node's.
+            "The flavors build for the oldest CPU found: -march=haswell.",
         ] {
             assert!(made.notes.contains(&note.to_owned()), "{note}: {:?}", made.notes);
         }
@@ -1575,6 +1592,8 @@ mod tests {
         assert!(cpu.starts_with("# generic optionlist (flavor \"cpu\")"), "{cpu}");
         // Nothing to say about queued builds on a machine without a queue.
         assert!(made.notes.iter().all(|n| !n.contains("default-action")), "{:?}", made.notes);
+        // The build runs where the binary does.
+        assert!(cuda.contains("-march=native"), "{cuda}");
         // Its one queue has the GPU: cuda is the default.
         assert_eq!(machine.select_optionlist(None).unwrap(), "cuda");
         assert!(made.notes.contains(&"Build for the CPUs with --flavor cpu.".to_owned()), "{:?}", made.notes);

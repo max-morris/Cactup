@@ -69,6 +69,25 @@ one exception is a machine whose every queue has NVIDIA GPUs (a GPU
 workstation, or a cluster of NVIDIA partitions only): there `cuda` is the
 default.
 
+On a Slurm machine, a build compiles on one node and its binary runs on
+others, so `-march=native` would name the wrong CPU. `machine create` puts
+the oldest CPU of the nodes in its place, as named by their node features
+in `sinfo` (`haswell`, `cascadelake`, `epyc`, `milan`, …) and by this host,
+which runs a foreground build:
+
+| Oldest CPU | Flags |
+|---|---|
+| AVX-512 (Skylake-SP, Cascade Lake, Ice Lake, Sapphire Rapids, Zen 4) | `-march=skylake-avx512 -mtune=generic` |
+| AVX2 (Haswell to client Skylake, Zen 1 to 3) | `-march=haswell -mtune=generic` |
+| SSE4.2 (Nehalem to Ivy Bridge) | `-march=nehalem -mtune=generic` |
+
+These are the x86-64 levels v4, v3 and v2, spelled as CPU names because
+gcc before 11 does not know `-march=x86-64-v3`. Where a partition's
+features name no CPU, the flag goes, and `machine create` names the
+partition: the build then runs on any x86-64 CPU. An Arm partition does
+not lower the level of the others. On a workstation `-march=native` stays,
+since the build and its runs share one CPU.
+
 Where `sinfo` is not there (creating a machine for a cluster from your
 laptop, with `--kind slurm`), the machine gets one queue that leaves the
 partition to Slurm, and `machine create` says to list the partitions in

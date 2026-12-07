@@ -1982,6 +1982,16 @@ cactup machine delete <name>
     build (`cpu`, or kind `cpu`'s lone `default`) the first partition
     without GPUs, `cuda` the first of its own. So without `-q` a CPU build lands on a CPU partition
     even where Slurm's default partition has GPUs.
+  - **CPU target.** On a Slurm machine, `-march=native` in either flavor
+    (generic's, the CUDA template's) becomes the least x86-64 level of the
+    partitions and this host, spelled as a CPU gcc 8 knows: v4
+    `skylake-avx512`, v3 `haswell`, v2 `nehalem`, each with
+    `-mtune=generic`. A partition's level comes from its node features
+    (`sinfo %f`), the least of its node shapes; this host's from the flags
+    in `/proc/cpuinfo`. A name that spans generations takes the lower level
+    (`skylake` is v3). One partition that names no CPU drops the flag
+    altogether, with a note. Arm partitions are left out of the minimum.
+    A workstation keeps `-march=native`.
   - The probes (`sinfo`, `nvidia-smi`) run before the first file is written
     and are bounded (20 s each); `sinfo` is skipped for `--kind generic` and
     `nvidia-smi` for `--kind cpu`. A missing or failing tool is a printed

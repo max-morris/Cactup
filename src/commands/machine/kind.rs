@@ -128,6 +128,118 @@ pub struct Partition {
     pub gpu_types: Vec<String>,
     /// The node features (`sinfo %f`), lowercased.
     pub features: Vec<String>,
+    /// What its nodes' CPUs run, from their features: the least of its
+    /// node shapes.
+    pub isa: Isa,
+}
+
+/// What a node's CPUs run, as far as its features name them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Isa {
+    #[default]
+    Unknown,
+    Arm,
+    /// An x86-64 microarchitecture level, 1 (any x86-64 CPU) to 4.
+    X86(u8),
+}
+
+/// The feature words of an x86-64 CPU, by the level that it runs. Names
+/// that span generations (`skylake` is also a client part without
+/// AVX-512) take the lower one: too low costs speed, too high a crash.
+const X86_LEVELS: &[(u8, &[&str])] = &[
+    (
+        4,
+        &[
+            "skx", "cascadelake", "clx", "cooperlake", "cpx", "icelake", "icx", "sapphirerapids", "spr",
+            "emeraldrapids", "emr", "graniterapids", "gnr", "genoa", "bergamo", "turin", "zen4", "zen5", "znver4",
+            "znver5",
+        ],
+    ),
+    (
+        3,
+        &[
+            "haswell", "hsw", "broadwell", "bdw", "skylake", "skl", "kabylake", "coffeelake", "avx2", "epyc",
+            "naples", "rome", "milan", "zen", "zen2", "zen3", "znver1", "znver2", "znver3",
+        ],
+    ),
+    (2, &["nehalem", "westmere", "sandybridge", "snb", "ivybridge", "ivb", "avx"]),
+];
+
+/// The feature words of an Arm CPU.
+const ARM_WORDS: &[&str] = &[
+    "aarch64", "arm", "arm64", "armv8", "armv9", "grace", "a64fx", "neoverse", "thunderx", "thunderx2", "altra",
+    "graviton", "graviton2", "graviton3", "graviton4",
+];
+
+impl Isa {
+    /// The CPUs of one node shape, from its features. Several words
+    /// describe the one CPU (`intel,cascadelake,avx512`): the highest wins.
+    pub fn of_features(features: &[String]) -> Isa {
+        let mut level = None;
+        let mut arm = false;
+        for word in features.iter().flat_map(|s| s.split(|c: char| !c.is_ascii_alphanumeric())) {
+            arm |= ARM_WORDS.contains(&word);
+            let of_word = if word.starts_with("avx512") {
+                Some(4)
+            } else {
+                X86_LEVELS.iter().find(|(_, words)| words.contains(&word)).map(|(l, _)| *l)
+            };
+            level = level.max(of_word);
+        }
+        match (arm, level) {
+            (true, None) => Isa::Arm,
+            (false, Some(level)) => Isa::X86(level),
+            _ => Isa::Unknown,
+        }
+    }
+
+    /// Two node shapes of one partition: what both run.
+    fn least(self, other: Isa) -> Isa {
+        match (self, other) {
+            (Isa::X86(a), Isa::X86(b)) => Isa::X86(a.min(b)),
+            (Isa::Arm, Isa::Arm) => Isa::Arm,
+            _ => Isa::Unknown,
+        }
+    }
+}
+
+/// The x86-64 level of this host's CPU, from `/proc/cpuinfo`. It runs a
+/// build in the foreground, and the test programs of its configure step.
+fn host_x86_level() -> Option<u8> {
+    if !cfg!(target_arch = "x86_64") {
+        return None;
+    }
+    let info = fs::read_to_string("/proc/cpuinfo").ok()?;
+    let flags = info.lines().find(|l| l.starts_with("flags"))?.split_once(':')?.1;
+    Some(level_of_flags(&flags.split_whitespace().collect::<Vec<_>>()))
+}
+
+/// The level of a CPU with `flags`: each level needs what its `-march`
+/// ([`march_flags`]) lets gcc use.
+fn level_of_flags(flags: &[&str]) -> u8 {
+    const V2: &[&str] = &["cx16", "popcnt", "ssse3", "sse4_1", "sse4_2"];
+    const V3: &[&str] =
+        &["avx", "avx2", "bmi1", "bmi2", "fma", "f16c", "movbe", "aes", "pclmulqdq", "rdrand", "fsgsbase", "xsaveopt"];
+    const V4: &[&str] =
+        &["avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl", "adx", "rdseed", "clflushopt", "clwb"];
+    let has = |all: &[&str]| all.iter().all(|f| flags.contains(f));
+    match (has(V2), has(V3), has(V4)) {
+        (true, true, true) => 4,
+        (true, true, false) => 3,
+        (true, false, _) => 2,
+        _ => 1,
+    }
+}
+
+/// The gcc flags for CPUs of `level`, as named CPUs: gcc before 11 does not
+/// know `x86-64-v3`. Tuned for none of them, since AMD's and Intel's mix.
+fn march_flags(level: u8) -> &'static str {
+    match level {
+        4 => "-march=skylake-avx512 -mtune=generic",
+        3 => "-march=haswell -mtune=generic",
+        2 => "-march=nehalem -mtune=generic",
+        _ => "",
+    }
 }
 
 impl Partition {
@@ -197,6 +309,8 @@ pub struct Facts {
     /// CUDA architectures of this host's GPUs (`80` for sm_80), from
     /// `nvidia-smi`; empty when none were found.
     pub host_cuda_archs: Vec<u32>,
+    /// The x86-64 level of this host's CPU; `None` off x86-64.
+    pub host_x86_level: Option<u8>,
     /// One line each, printed once the machine exists.
     pub notes: Vec<String>,
 }
@@ -206,7 +320,7 @@ pub struct Facts {
 /// `nvidia-smi` unless they say `cpu`. Never fails for a missing or broken
 /// tool, only on Ctrl-C: [`resolve`] and [`apply`] fall back and say so.
 pub fn probe(kinds: &[&Kind]) -> Res<Facts> {
-    let mut facts = Facts::default();
+    let mut facts = Facts { host_x86_level: host_x86_level(), ..Facts::default() };
     let ask_slurm = !kinds.contains(&GENERIC);
     let ask_gpus = !kinds.contains(&CPU);
     if !ask_slurm && !ask_gpus {
@@ -377,7 +491,7 @@ fn parse_sinfo(out: &str) -> Vec<Partition> {
         }
         let number = |s: &str| s.trim().trim_end_matches('+').parse::<u64>().ok().filter(|&n| n > 0);
         let (gpus, gpu_types) = parse_gres(gres);
-        let features = features
+        let features: Vec<String> = features
             .split(',')
             .map(|f| f.trim().to_ascii_lowercase())
             .filter(|f| !f.is_empty() && f != "(null)")
@@ -390,6 +504,7 @@ fn parse_sinfo(out: &str) -> Vec<Partition> {
             memory: number(memory),
             gpus,
             gpu_types,
+            isa: Isa::of_features(&features),
             features,
         };
         match partitions.iter_mut().find(|p| p.name == shape.name) {
@@ -399,6 +514,7 @@ fn parse_sinfo(out: &str) -> Vec<Partition> {
                 p.cpus = min_known(p.cpus, shape.cpus);
                 p.memory = min_known(p.memory, shape.memory);
                 p.gpus = p.gpus.min(shape.gpus);
+                p.isa = p.isa.least(shape.isa);
                 for (have, more) in [(&mut p.gpu_types, shape.gpu_types), (&mut p.features, shape.features)] {
                     for t in more {
                         if !have.contains(&t) {
@@ -591,8 +707,16 @@ pub fn apply(kinds: &[&Kind], facts: &mut Facts, target: &Path, table: &mut toml
     };
     let optionlists = target.join("optionlists");
     let generic = optionlists.join("default.toml");
+    // A Slurm job runs on other nodes than its build: -march=native would
+    // name the build node's CPU. The flavors name the oldest one instead.
+    let march = slurm.then(|| march_of(facts));
+    if let Some(march) = &march
+        && (set_march(&generic, march.flags())? || cuda)
+    {
+        march.note(facts);
+    }
     let cpu_path = if cuda {
-        apply_cuda(facts, slurm, target, table, &mut queues)?;
+        apply_cuda(facts, slurm, march.as_ref(), target, table, &mut queues)?;
         // generic's optionlist becomes the flavor `cpu`. It is never the
         // default beside `cuda`: a build names its flavor (or gets `cuda`
         // where every queue has NVIDIA GPUs), so nobody builds for the CPUs
@@ -767,7 +891,7 @@ fn apply_slurm(facts: &mut Facts, target: &Path, table: &mut toml::Table) -> Res
 }
 
 /// Write the flavor `cuda`, for the queues whose GPUs can run it.
-fn apply_cuda(facts: &mut Facts, slurm: bool, target: &Path, table: &mut toml::Table, queues: &mut Queues) -> Res<()> {
+fn apply_cuda(facts: &mut Facts, slurm: bool, march: Option<&March>, target: &Path, table: &mut toml::Table, queues: &mut Queues) -> Res<()> {
     let meta = target.join("meta.toml");
     if queues.cuda.is_empty() {
         if facts.partitions.is_empty() {
@@ -819,6 +943,9 @@ fn apply_cuda(facts: &mut Facts, slurm: bool, target: &Path, table: &mut toml::T
         facts.notes.push(format!("CUDA architecture: {}.", names.join(", ")));
     }
     write_file(&path, &cuda_optionlist(&archs))?;
+    if let Some(march) = march {
+        set_march(&path, march.flags())?;
+    }
     let cuda_default = queues.default_among(&queues.cuda);
     // The one case for a default flavor: every queue has NVIDIA GPUs. The
     // partitions of a Slurm machine must be known for that: a placeholder
@@ -847,6 +974,87 @@ fn cuda_optionlist(archs: &[u32]) -> String {
     include_str!("kind/cuda/optionlist.toml")
         .replace("__CUDA_ARCH_FLAGS__", &flags)
         .replace("__CUDA_ARCHS__", &cmake)
+}
+
+/// The CPU that the flavors of a Slurm machine are built for.
+enum March {
+    /// The least x86-64 level of the nodes and this host.
+    Level(u8),
+    /// Partitions whose features name no CPU, or none known at all.
+    Unnamed(Vec<String>),
+    /// No x86-64 node: the x86-64 levels do not apply.
+    NotX86,
+}
+
+/// The oldest CPU of the nodes: every partition is a node that may run a
+/// job, or the build. This host runs a foreground build.
+fn march_of(facts: &Facts) -> March {
+    let unnamed: Vec<String> =
+        facts.partitions.iter().filter(|p| p.isa == Isa::Unknown).map(|p| p.name.clone()).collect();
+    if facts.partitions.is_empty() || !unnamed.is_empty() {
+        return March::Unnamed(unnamed);
+    }
+    // An Arm partition runs no x86-64 build at all: it does not lower the
+    // level of the others.
+    let level = facts.partitions.iter().filter_map(|p| if let Isa::X86(l) = p.isa { Some(l) } else { None }).min();
+    match level {
+        Some(level) => March::Level(level.min(facts.host_x86_level.unwrap_or(4))),
+        None => March::NotX86,
+    }
+}
+
+impl March {
+    /// What -march=native becomes: nothing when no CPU can be named.
+    fn flags(&self) -> &'static str {
+        match self {
+            March::Level(level) => march_flags(*level),
+            March::Unnamed(_) | March::NotX86 => "",
+        }
+    }
+
+    fn note(&self, facts: &mut Facts) {
+        let any = "The flavors build for any x86-64 CPU.";
+        match self {
+            March::Level(level) => match march_flags(*level).split_whitespace().next() {
+                Some(march) => facts.notes.push(format!("The flavors build for the oldest CPU found: {march}.")),
+                None => facts.notes.push(any.into()),
+            },
+            March::Unnamed(names) => {
+                if !names.is_empty() {
+                    facts.notes.push(format!("No CPU model in the node features of {}.", names.join(", ")));
+                }
+                facts.notes.push(any.into());
+            }
+            March::NotX86 => {}
+        }
+    }
+}
+
+/// Put `flags` in place of `-march=native` in every option of the
+/// optionlist at `path`, keeping its comments. True when one had it.
+fn set_march(path: &Path, flags: &str) -> Res<bool> {
+    const NATIVE: &str = "-march=native";
+    let text = fs::read_to_string(path).with_context(|| format!("Failed to read '{}'", path.display()))?;
+    let mut doc: toml_edit::DocumentMut = text.parse().with_context(|| format!("Failed to parse '{}'", path.display()))?;
+    let Some(options) = doc.get_mut("options").and_then(|i| i.as_table_like_mut()) else { return Ok(false) };
+    let mut replaced = false;
+    for (_, item) in options.iter_mut() {
+        let Some(value) = item.as_value_mut() else { continue };
+        let Some(old) = value.as_str().filter(|s| s.split_whitespace().any(|w| w == NATIVE)) else { continue };
+        let new = old
+            .split_whitespace()
+            .flat_map(|w| if w == NATIVE { flags.split_whitespace().collect() } else { vec![w] })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let decor = value.decor().clone();
+        *value = toml_edit::Value::from(new);
+        *value.decor_mut() = decor;
+        replaced = true;
+    }
+    if replaced {
+        write_file(path, &doc.to_string())?;
+    }
+    Ok(replaced)
 }
 
 /// Set an optionlist's `[cactup]` header, keeping its comments: `default`
@@ -1119,7 +1327,101 @@ junk line
         for line in ["DEBUG = ", "OPTIMISE = ", "PROFILE = "] {
             assert!(!options.lines().any(|l| l.starts_with(line)), "{line}:\n{options}");
         }
-        assert!(!options.contains("-march=native"), "builds run on other nodes than the binary");
+        assert!(options.contains("-O2 -fvect-cost-model=dynamic -march=native"), "machine create replaces it on a cluster");
         assert!(options.contains("CXX_PROFILE_FLAGS = -pg"), "{options}");
+    }
+
+    /// -march=native is replaced, and nothing else: not the other flags,
+    /// not the comments.
+    #[test]
+    fn march_native_is_replaced_in_every_option() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cpu.toml");
+        let text = "# keep me\n[options]\nVERSION = \"1\"\n\
+                    C_OPTIMISE_FLAGS = \"-O2 -march=native\"  # trailing\n\
+                    CXX_OPTIMISE_FLAGS = \"-march=native\"\nCFLAGS = \"-g\"\n";
+        fs::write(&path, text).unwrap();
+        assert!(set_march(&path, "-march=haswell -mtune=generic").unwrap());
+        let after = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            after,
+            "# keep me\n[options]\nVERSION = \"1\"\n\
+             C_OPTIMISE_FLAGS = \"-O2 -march=haswell -mtune=generic\"  # trailing\n\
+             CXX_OPTIMISE_FLAGS = \"-march=haswell -mtune=generic\"\nCFLAGS = \"-g\"\n"
+        );
+        assert!(!set_march(&path, "").unwrap(), "nothing left to replace");
+        assert_eq!(fs::read_to_string(&path).unwrap(), after);
+
+        // No CPU to name: the flag goes.
+        fs::write(&path, text).unwrap();
+        assert!(set_march(&path, "").unwrap());
+        let after = fs::read_to_string(&path).unwrap();
+        assert!(after.contains("C_OPTIMISE_FLAGS = \"-O2\"  # trailing\nCXX_OPTIMISE_FLAGS = \"\"\n"), "{after}");
+    }
+
+    #[test]
+    fn cpus_from_node_features() {
+        let isa = |features: &[&str]| Isa::of_features(&features.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(isa(&["intel", "cascadelake"]), Isa::X86(4));
+        assert_eq!(isa(&["skylake-avx512"]), Isa::X86(4), "avx512 says more than skylake");
+        assert_eq!(isa(&["skylake"]), Isa::X86(3), "a client Skylake has no AVX-512");
+        assert_eq!(isa(&["amd", "epyc", "rome"]), Isa::X86(3));
+        assert_eq!(isa(&["amd", "epyc", "genoa"]), Isa::X86(4));
+        assert_eq!(isa(&["intel", "sandybridge"]), Isa::X86(2));
+        assert_eq!(isa(&["grace"]), Isa::Arm);
+        assert_eq!(isa(&["amd", "gpu"]), Isa::Unknown);
+        assert_eq!(isa(&[]), Isa::Unknown);
+        assert_eq!(isa(&["grace", "haswell"]), Isa::Unknown, "contradicting words name nothing");
+    }
+
+    /// A partition of several node shapes runs what all of them run.
+    #[test]
+    fn a_partition_runs_what_its_oldest_node_runs() {
+        let parts = parse_sinfo(
+            "mixed|1:00:00|48|192000|(null)|intel,haswell\n\
+             mixed|1:00:00|48|192000|(null)|intel,cascadelake\n\
+             vague|1:00:00|48|192000|(null)|intel,cascadelake\n\
+             vague|1:00:00|48|192000|(null)|bigmem\n",
+        );
+        assert_eq!(parts[0].isa, Isa::X86(3));
+        assert_eq!(parts[1].isa, Isa::Unknown, "a node shape with no CPU named");
+    }
+
+    #[test]
+    fn host_levels_from_cpu_flags() {
+        let v2 = ["cx16", "popcnt", "ssse3", "sse4_1", "sse4_2"];
+        let v3 = ["avx", "avx2", "bmi1", "bmi2", "fma", "f16c", "movbe", "aes", "pclmulqdq", "rdrand", "fsgsbase", "xsaveopt"];
+        let v4 = ["avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl", "adx", "rdseed", "clflushopt", "clwb"];
+        assert_eq!(level_of_flags(&["sse2"]), 1);
+        assert_eq!(level_of_flags(&v2), 2);
+        assert_eq!(level_of_flags(&[&v2[..], &v3[..]].concat()), 3);
+        assert_eq!(level_of_flags(&[&v2[..], &v3[..], &v4[..]].concat()), 4);
+        assert_eq!(level_of_flags(&[&v2[..], &v4[..]].concat()), 2, "AVX-512 without AVX2 is not a level");
+    }
+
+    #[test]
+    fn the_oldest_cpu_is_the_target() {
+        let part = |name: &str, isa: Isa| Partition { name: name.into(), isa, ..Default::default() };
+        let facts = |parts: Vec<Partition>, host: Option<u8>| Facts {
+            slurm: Slurm::Answered,
+            partitions: parts,
+            host_x86_level: host,
+            ..Default::default()
+        };
+        let level = |f: &Facts| match march_of(f) {
+            March::Level(l) => Some(l),
+            _ => None,
+        };
+        assert_eq!(level(&facts(vec![part("a", Isa::X86(4)), part("b", Isa::X86(3))], Some(4))), Some(3));
+        assert_eq!(level(&facts(vec![part("a", Isa::X86(4))], Some(2))), Some(2), "this host builds too");
+        assert_eq!(level(&facts(vec![part("a", Isa::X86(4)), part("arm", Isa::Arm)], None)), Some(4));
+        assert!(matches!(march_of(&facts(vec![part("arm", Isa::Arm)], None)), March::NotX86));
+        match march_of(&facts(vec![part("a", Isa::X86(4)), part("b", Isa::Unknown)], Some(4))) {
+            March::Unnamed(names) => assert_eq!(names, ["b"]),
+            _ => panic!("one unnamed partition names no level"),
+        }
+        assert!(matches!(march_of(&facts(Vec::new(), Some(4))), March::Unnamed(n) if n.is_empty()));
+        assert_eq!(march_flags(3), "-march=haswell -mtune=generic");
+        assert_eq!(march_flags(1), "");
     }
 }

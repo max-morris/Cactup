@@ -47,13 +47,13 @@ C_DEBUG_FLAGS   = "-O0"
 CXX_DEBUG_FLAGS = "-O0"
 F90_DEBUG_FLAGS = "-O0 -fcheck=bounds,do,mem,pointer,recursion"
 
-# No -march=native: builds run on a CPU node, the binary on the GPU nodes,
-# whose CPUs may differ.
+# On a cluster, machine create puts the oldest CPU of its nodes in place of
+# -march=native: a build runs on one node, and its binary on others.
 CPP_OPTIMISE_FLAGS = "" # -DCARPET_OPTIMISE -DNDEBUG
 FPP_OPTIMISE_FLAGS = "" # -DCARPET_OPTIMISE -DNDEBUG
-C_OPTIMISE_FLAGS   = "-O2 -fvect-cost-model=dynamic"
-CXX_OPTIMISE_FLAGS = "-O2 -fvect-cost-model=dynamic"
-F90_OPTIMISE_FLAGS = "-O2 -fvect-cost-model=dynamic"
+C_OPTIMISE_FLAGS   = "-O2 -fvect-cost-model=dynamic -march=native"
+CXX_OPTIMISE_FLAGS = "-O2 -fvect-cost-model=dynamic -march=native"
+F90_OPTIMISE_FLAGS = "-O2 -fvect-cost-model=dynamic -march=native"
 
 CPP_PROFILE_FLAGS = ""
 FPP_PROFILE_FLAGS = ""
