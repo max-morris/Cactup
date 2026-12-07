@@ -536,6 +536,10 @@ take:
 | `GPUS` | `TASKS × GPUS_PER_TASK`; 0 on a CPU run |
 | `GPUS_PER_NODE` | `TASKS_PER_NODE × GPUS_PER_TASK`; 0 on a CPU run |
 
+When `--tasks` does not divide evenly over the nodes, `TASKS_PER_NODE` is the
+count on the busiest node, and so are the two `_PER_NODE` products. Ask for the
+whole job's count with `CPUS` or `GPUS`, never `NODES × CPUS_PER_NODE`.
+
 A directive line is read by the scheduler, never by a shell, so it cannot
 compute a product itself, and a template has no arithmetic. Before these, a
 script that asked for `--gres=gpu:N` per node, or one SLURM task per core,
