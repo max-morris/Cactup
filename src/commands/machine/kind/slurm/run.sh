@@ -1,7 +1,7 @@
 #! /bin/bash
 # Slurm run script (script "default"), written by
 # `cactup machine create --kind slurm`. It runs inside the allocation that
-# submitscripts/default.py requested, so srun takes the node and task layout
+# submitscripts/default.sh requested, so srun takes the node and task layout
 # from there. It is this machine's own copy: edit it to suit the site.
 #
 # srun needs an MPI built with Slurm support (PMI or PMIx), which most

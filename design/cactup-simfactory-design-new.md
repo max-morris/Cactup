@@ -1945,10 +1945,11 @@ cactup machine delete <name>
     overrides `max-cpus-per-node`/`memory`/`max-gpus-per-node` where it
     differs, and a GPU partition gets `default-cpus-per-task` = cores / GPUs
     (one rank per GPU fills a node, as on `qbd`). A partition whose nodes
-    differ is described by its smallest one. The scripts — `.py` submit and
-    build-submit scripts (`--partition` and `--account` only when set,
-    `--gpus-per-task` only on a GPU run), `srun` run scripts — serve every
-    queue. A bare `build` still compiles on this host; `[build]` sizes a
+    differ is described by its smallest one. The scripts — `.sh` submit and
+    build-submit scripts, whose optional directives are drop-line tokens
+    (`--partition` and `--account` only when set, `--gpus-per-task` only on a
+    GPU run, mail only with an address; §6.1), `srun` run scripts — serve
+    every queue. A bare `build` still compiles on this host; `[build]` sizes a
     `build submit` job as one whole node of the default CPU partition, and
     `create` ends with one line saying how to make the queue the default
     (`[build] default-action = "submit"`). With

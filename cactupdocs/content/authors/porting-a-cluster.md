@@ -46,7 +46,7 @@ does. The last one copies `generic` as it is, whatever the host.
 | Kind      | What it sets up |
 |-----------|-----------------|
 | `generic` | No batch system: jobs run on this host. |
-| `slurm`   | Slurm's `sbatch`/`squeue`/`scancel`, and a queue for each partition that `sinfo` lists, with its node size, memory, GPUs and time limit. Python submit scripts and `srun` run scripts serve every queue; `cactup build submit` compiles on a node of the default CPU partition; a bare `cactup build` still compiles where you run it, unless you set `[build] default-action = "submit"`. |
+| `slurm`   | Slurm's `sbatch`/`squeue`/`scancel`, and a queue for each partition that `sinfo` lists, with its node size, memory, GPUs and time limit. Its submit and run scripts serve every queue; `cactup build submit` compiles on a node of the default CPU partition; a bare `cactup build` still compiles where you run it, unless you set `[build] default-action = "submit"`. |
 | `cpu`     | `generic`'s optionlist alone, as flavor `default`: a CPU build that runs on every queue. |
 | `cuda`    | Two flavors: `cpu`, which is `generic`'s optionlist, and `cuda`, built with `nvcc` for the GPUs named in the partitions' GRES types or node features, or else found by `nvidia-smi`. |
 

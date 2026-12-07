@@ -1423,9 +1423,10 @@ mod tests {
         assert_eq!(meta.scheduler.job_ids, crate::mdb::meta::JobIds::Scheduler);
         assert_eq!(meta.scheduler.allocation_env, ["SLURM_JOB_ID"]);
         every_queue_has_its_scripts(machine);
-        assert!(machine.script_path(ScriptKind::Submit, "default").unwrap().path.ends_with("submitscripts/default.py"));
+        assert!(machine.script_path(ScriptKind::Submit, "default").unwrap().path.ends_with("submitscripts/default.sh"));
         let dir = made.mdb.machine_dir("mine").unwrap().0;
-        assert!(!dir.join("submitscripts/default.sh").exists(), "generic's local scripts are gone");
+        let submit = fs::read_to_string(dir.join("submitscripts/default.sh")).unwrap();
+        assert!(submit.contains("#SBATCH --partition=") && !submit.contains("ps \"${CHAINED_JOB_ID}\""), "generic's local script is replaced");
         // A bare build stays on this host; `build submit` sends it to the
         // default CPU partition, a whole node for two hours.
         let build = &meta.build;
@@ -1451,6 +1452,65 @@ mod tests {
         assert_eq!(made.notes, want);
         let flavor = fs::read_to_string(dir.join("optionlists/default.toml")).unwrap();
         assert!(!flavor.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("-march=native")), "{flavor}");
+    }
+
+    /// The Slurm submit and build-submit scripts render through the real
+    /// substitution: with nothing optional set, the partition, account, GPU,
+    /// chain and mail directives are left out; with each set, each is there.
+    #[test]
+    fn the_slurm_scripts_drop_the_directives_without_a_value() {
+        use crate::mdb::Phase;
+        use crate::sim::{start::generate_script, vars};
+        use crate::template::VarSet;
+        use crate::walltime::Walltime;
+        let made = super::testing::machine_of_kinds("slurm,cpu", super::testing::site(), vec![]);
+        let machine = &made.machine;
+        let render = |kind: ScriptKind, script: &str, full: bool| {
+            let mut v = VarSet::new();
+            vars::set_machine_vars(&mut v, machine, "gpu4", None).unwrap();
+            for (var, n) in [("NODES", 2u64), ("TASKS", 8), ("TASKS_PER_NODE", 4), ("CPUS_PER_TASK", 12), ("RESTART_ID", 1), ("RESULTS_ID", 0), ("ATTEMPT_ID", 0)] {
+                v.set(var, n);
+            }
+            v.set("GPUS_PER_TASK", if full { 1u64 } else { 0 });
+            v.set("QUEUE", if full { "gpu4" } else { "" });
+            v.set("CHAINED_JOB_ID", if full { "4711" } else { "" });
+            for var in [
+                "STDOUT_FILE", "STDERR_FILE", "CACTUP", "SIMULATION_NAME", "SIMULATION_DIR", "SOURCEDIR", "ALIAS",
+                "TEST_NAME", "TEST_DIR", "CONFIGURATION", "CONFIG_DIR", "JOB_NAME",
+            ] {
+                v.set(var, format!("<{}>", var.to_lowercase()));
+            }
+            v.set("MACHINE", "mine");
+            vars::set_walltime_vars(&mut v, Walltime::parse("1:00:00").unwrap(), Walltime::parse("0:05:00").unwrap());
+            let knobs: &[(&str, &str)] = if full { &[("allocation", "acct"), ("mail", "me@example.org")] } else { &[] };
+            v.set_knobs(knobs.iter().map(|(k, x)| ((*k).to_owned(), (*x).to_owned())).collect());
+            generate_script(machine, kind, script, &v, Phase::Submit, None).unwrap()
+        };
+        let directives = |text: &str| -> Vec<String> {
+            text.lines().filter(|l| l.starts_with("#SBATCH")).map(str::to_owned).collect()
+        };
+        let optional = ["--partition=", "--account=", "--gpus-per-task=", "--dependency=", "--mail-user="];
+        for (kind, script) in [(ScriptKind::Submit, "default"), (ScriptKind::Submit, "test"), (ScriptKind::BuildSubmit, "default")] {
+            let bare = directives(&render(kind, script, false));
+            assert!(bare.iter().all(|l| !optional.iter().any(|o| l.contains(o))), "{kind:?} {script}: {bare:#?}");
+            assert!(bare.iter().all(|l| !l.ends_with('=')), "{kind:?} {script}: {bare:#?}");
+            let full = render(kind, script, true);
+            let set = directives(&full);
+            assert!(set.contains(&"#SBATCH --partition=gpu4".to_owned()), "{set:#?}");
+            assert!(set.contains(&"#SBATCH --account=acct".to_owned()), "{set:#?}");
+            assert!(set.contains(&"#SBATCH --mail-type=ALL --mail-user=me@example.org".to_owned()), "{set:#?}");
+            // The directives stay first: nothing but comments comes before
+            // the last one.
+            let lines: Vec<&str> = full.lines().collect();
+            let last = lines.iter().rposition(|l| l.starts_with("#SBATCH")).unwrap();
+            assert!(lines[..last].iter().all(|l| l.starts_with('#')), "{full}");
+            if kind == ScriptKind::Submit {
+                assert!(set.contains(&"#SBATCH --gpus-per-task=1".to_owned()), "{set:#?}");
+            }
+            if script == "default" && kind == ScriptKind::Submit {
+                assert!(set.contains(&"#SBATCH --dependency=afterany:4711".to_owned()), "{set:#?}");
+            }
+        }
     }
 
     /// The CPU flavor serves every queue and is the default; the CUDA

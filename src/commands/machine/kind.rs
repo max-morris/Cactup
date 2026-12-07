@@ -879,11 +879,11 @@ fn apply_slurm(facts: &mut Facts, target: &Path, table: &mut toml::Table) -> Res
         }
     }
     for (path, body) in [
-        ("submitscripts/default.py", include_str!("kind/slurm/submit.py")),
-        ("submitscripts/test.py", include_str!("kind/slurm/submit-test.py")),
+        ("submitscripts/default.sh", include_str!("kind/slurm/submit.sh")),
+        ("submitscripts/test.sh", include_str!("kind/slurm/submit-test.sh")),
         ("runscripts/default.sh", include_str!("kind/slurm/run.sh")),
         ("runscripts/test.sh", include_str!("kind/slurm/run-test.sh")),
-        ("buildsubmitscripts/default.py", include_str!("kind/slurm/build-submit.py")),
+        ("buildsubmitscripts/default.sh", include_str!("kind/slurm/build-submit.sh")),
     ] {
         write_file(&target.join(path), body)?;
     }
