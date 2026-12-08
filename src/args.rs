@@ -1601,8 +1601,19 @@ pub(crate) enum SimCommand {
     // §8.2
     /// Create a simulation from a parfile
     Create {
-        #[clap(short, long, help = "Replace an existing simulation of the same name (implies --ignore-machine; with a .sim, also uses a config that does not match it).")]
+        /// Skip all checks
+        ///
+        /// Implies --overwrite, --no-sim-check and --ignore-machine, and
+        /// proceeds while a build of the config is running.
+        #[clap(short, long)]
         force: bool,
+        /// Replace an existing simulation of the same name.
+        #[clap(long)]
+        overwrite: bool,
+        // §8.3
+        /// Use a config that does not match the .sim given in place of the parfile.
+        #[clap(long)]
+        no_sim_check: bool,
         // §7.4
         /// Use a config that was built for another machine, at your own risk.
         #[clap(long)]
@@ -1732,14 +1743,17 @@ pub(crate) struct SimStartArgs {
     pub config: Option<String>,
     /// Skip all confirmations and checks
     ///
-    /// Implies --overwrite, --force-queue and --ignore-machine. With a .sim
-    /// in place of the parfile, it also uses a config that does not match
-    /// the file.
+    /// Implies --overwrite, --no-sim-check, --force-queue and
+    /// --ignore-machine.
     #[clap(short, long)]
     pub force: bool,
     /// Replace an existing simulation on implicit create.
     #[clap(long)]
     pub overwrite: bool,
+    // §8.3
+    /// Use a config that does not match the .sim given in place of the parfile.
+    #[clap(long)]
+    pub no_sim_check: bool,
     // §4.4
     /// Do not warn that the sources changed since the config was built.
     #[clap(short, long)]

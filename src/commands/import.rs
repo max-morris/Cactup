@@ -94,6 +94,7 @@ pub fn dispatch(ctx: &Ctx, args: ImportArgs) -> Res<()> {
         &sim_file,
         knobs,
         &crate::sim::CreateRequest {
+            overwrite: false,
             force: false,
             ignore_machine: false,
             name: &sim_name,
@@ -355,17 +356,18 @@ pub(crate) fn create_from_sim(
 /// run`; §8.3) needs before [`create_from_sim`]. The config's binary must
 /// have been built from the file's code (see [`config_differences`]). An
 /// installation made from the file passes as long as it still has that
-/// code, and so does any other that happens to. `force` turns a mismatch
-/// into a note. The inputs are settled as `import` settles them, without
-/// `--input`: a download, else the user's global knob, else asked for on a
-/// terminal. Returns the values for the simulation's own knobs.
+/// code, and so does any other that happens to. `unchecked`
+/// (`--no-sim-check`) turns a mismatch into a note. The inputs are settled
+/// as `import` settles them, without `--input`: a download, else the user's
+/// global knob, else asked for on a terminal. Returns the values for the
+/// simulation's own knobs.
 pub(crate) fn sim_file_for_config(
     ctx: &Ctx,
     inst: &Installation,
     file: &Path,
     sim_file: &SimFile,
     config: Option<&str>,
-    force: bool,
+    unchecked: bool,
 ) -> Res<IndexMap<String, String>> {
     let config = match config {
         Some(c) => c.to_owned(),
@@ -387,9 +389,9 @@ pub(crate) fn sim_file_for_config(
             true => format!("\nInstallation {} was made from it.", inst.alias),
             false => String::new(),
         };
-        if !force {
+        if !unchecked {
             bail!(
-                "{head}\n  {lines}{made}\nImport it with `cactup import {}` to build it at its pins.\nPass -f to use config {config} anyway.",
+                "{head}\n  {lines}{made}\nImport it with `cactup import {}` to build it at its pins.\nPass --no-sim-check to use config {config} anyway.",
                 paste_word(&file.display().to_string())
             );
         }
@@ -1352,7 +1354,7 @@ pub(crate) mod tests {
             let ids = sub.get_arguments().map(|a| a.get_id().to_string());
             ids.filter(|id| !has.contains(id.as_str())).collect()
         };
-        let own = ["parfile", "force", "overwrite", "silent"];
+        let own = ["parfile", "force", "overwrite", "no_sim_check", "silent"];
         assert_eq!(missing("submit"), own);
         let mut run_own = own.to_vec();
         run_own.extend(["debug", "restart_id", "sim_dir"]);
