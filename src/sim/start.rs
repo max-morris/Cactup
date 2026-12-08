@@ -293,11 +293,8 @@ fn prepend_env(script: &str, env: &str, kind: ScriptKind) -> String {
     }
 }
 
-/// Generate one script artifact for a restart or test run (§6.1/§6.2): `.sh`
-/// scripts are `@NAME@`-substituted with the phase env — under the phase's
-/// resolved `universe`, whose env keys override the machine's (§6.1) —
-/// auto-prepended; `.py` scripts run per the calling convention and own
-/// their env placement.
+/// [`generate_script_reading`] without what the script read.
+#[cfg(test)]
 pub(crate) fn generate_script(
     machine: &Machine,
     kind: ScriptKind,
@@ -306,16 +303,38 @@ pub(crate) fn generate_script(
     phase: Phase,
     universe: Option<&str>,
 ) -> Res<String> {
+    generate_script_reading(machine, kind, script_name, vars, phase, universe).map(|(text, _)| text)
+}
+
+/// Generate one script artifact for a restart, test run or build job
+/// (§6.1/§6.2): `.sh` scripts are `@NAME@`-substituted with the phase env —
+/// under the phase's resolved `universe`, whose env keys override the
+/// machine's (§6.1) — auto-prepended; `.py` scripts run per the calling
+/// convention and own their env placement. Also returns the variables that
+/// the script read: the tokens of a `.sh` template, the names spelled in a
+/// `.py` script's source (`VarSet::py_reads`).
+pub(crate) fn generate_script_reading(
+    machine: &Machine,
+    kind: ScriptKind,
+    script_name: &str,
+    vars: &VarSet,
+    phase: Phase,
+    universe: Option<&str>,
+) -> Res<(String, vars::FileReads)> {
     let script = machine.script_path(kind, script_name)?;
+    let file_name = script.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let file = format!("{}/{file_name}", kind.dir_name());
+    let source = fs::read_to_string(&script.path)
+        .with_context(|| format!("Failed to read '{}'", script.path.display()))?;
     if script.python {
-        vars.run_py_script(&script.path)
+        let text = vars.run_py_script(&script.path)?;
+        Ok((text, vars::FileReads { file, names: vars.py_reads(&source) }))
     } else {
-        let template = fs::read_to_string(&script.path)
-            .with_context(|| format!("Failed to read '{}'", script.path.display()))?;
-        let substituted = vars
-            .substitute(&template, Syntax::Shell)
+        let (substituted, names) = vars
+            .substitute_reading(&source, Syntax::Shell)
             .with_context(|| format!("Substituting '{}'", script.path.display()))?;
-        Ok(prepend_env(&substituted, &machine.meta.phase_env(universe, phase), kind))
+        let text = prepend_env(&substituted, &machine.meta.phase_env(universe, phase), kind);
+        Ok((text, vars::FileReads { file, names }))
     }
 }
 
@@ -333,16 +352,20 @@ pub(crate) fn write_executable(path: &Path, content: &str) -> Res<()> {
 /// is reported now, before the job is queued. `@ENV(…)@` is exempt — only
 /// the compute node's environment can judge it — and a `.py` parfile is not
 /// checked (its logic runs at run time). The real substitution happens in
-/// `resolve_parfile`, on the compute node.
-fn check_parfile(sim: &Simulation, vars: &VarSet) -> Res<()> {
-    if sim.is_python_parfile() {
-        return Ok(());
-    }
+/// `resolve_parfile`, on the compute node. Returns the variables that the
+/// parfile reads (for a `.py` one, the names spelled in its source).
+fn check_parfile(sim: &Simulation, vars: &VarSet) -> Res<vars::FileReads> {
     let master = sim.master_parfile();
+    let file = master.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let template = fs::read_to_string(&master)
         .with_context(|| format!("Failed to read parfile master copy '{}'", master.display()))?;
-    vars.check(&template, Syntax::Parfile)
-        .with_context(|| format!("Parfile '{}' cannot be substituted", master.display()))
+    let names = if sim.is_python_parfile() {
+        vars.py_reads(&template)
+    } else {
+        vars.check(&template, Syntax::Parfile)
+            .with_context(|| format!("Parfile '{}' cannot be substituted", master.display()))?
+    };
+    Ok(vars::FileReads { file, names })
 }
 
 /// Resolve the parfile into the restart (§6.2/§8.4): `.par` is
@@ -657,16 +680,28 @@ fn submit_impl(
         // (a required allocation unset) fails the submit here, leaving
         // nothing behind, not the queued job hours from now — nor an empty
         // restart dir that would take this id.
-        check_parfile(sim, &vset)?;
+        let parfile_reads = check_parfile(sim, &vset)?;
 
         // Submit-phase artifact: same vars, submit-phase ENV_SETUP under the
         // submit universe (§6.1).
         let mut submit_vars = vset.clone();
         submit_vars.set("ENV_SETUP", machine.meta.phase_env(submit_uni_name, Phase::Submit));
-        let submit_script = generate_script(machine, ScriptKind::Submit, &sub_script_name, &submit_vars, Phase::Submit, submit_uni_name)?;
+        let (submit_script, submit_reads) = generate_script_reading(
+            machine,
+            ScriptKind::Submit,
+            &sub_script_name,
+            &submit_vars,
+            Phase::Submit,
+            submit_uni_name,
+        )?;
         // Run-phase artifact, frozen now so the compute node never touches
         // the MDB (§8.3.1).
-        let run_script = generate_script(machine, ScriptKind::Run, &run_script_name, &vset, Phase::Run, run_uni_name)?;
+        let (run_script, run_reads) =
+            generate_script_reading(machine, ScriptKind::Run, &run_script_name, &vset, Phase::Run, run_uni_name)?;
+        // Every segment has the same layout: one set of warnings for the chain.
+        if seg == 0 {
+            vars::warn_about_layout(&topo, &[submit_reads, run_reads, parfile_reads]);
+        }
 
         let mut r = Restart {
             id,
@@ -945,8 +980,10 @@ fn run_interactive(
     vset.set_knobs(knobs);
     // As in submit: a parfile that cannot substitute, or a run script that
     // refuses, fails before any restart directory exists.
-    check_parfile(sim, &vset)?;
-    let run_script = generate_script(machine, ScriptKind::Run, run_script_name, &vset, Phase::Run, run_uni_name)?;
+    let parfile_reads = check_parfile(sim, &vset)?;
+    let (run_script, run_reads) =
+        generate_script_reading(machine, ScriptKind::Run, run_script_name, &vset, Phase::Run, run_uni_name)?;
+    vars::warn_about_layout(&topo, &[run_reads, parfile_reads]);
     fs::create_dir_all(rdir.join(".cactup"))
         .with_context(|| format!("Failed to create '{}'", rdir.display()))?;
     write_executable(&rdir.join(".cactup").join("run-script"), &run_script)?;
@@ -3636,7 +3673,8 @@ mod tests {
         vars::set_machine_vars(&mut v, machine, queue, None).unwrap();
         for (var, n) in [
             ("NODES", 1u64), ("TASKS", 1), ("TASKS_PER_NODE", 1), ("CPUS_PER_TASK", 1),
-            ("GPUS_PER_TASK", 1), ("RESTART_ID", 0), ("RESULTS_ID", 0), ("ATTEMPT_ID", 0), ("MAKEJOBS", 1),
+            ("GPUS_PER_TASK", 1), ("CPUS", 1), ("CPUS_PER_NODE", 1), ("GPUS", 1), ("GPUS_PER_NODE", 1),
+            ("RESTART_ID", 0), ("RESULTS_ID", 0), ("ATTEMPT_ID", 0), ("MAKEJOBS", 1),
         ] {
             v.set(var, n);
         }

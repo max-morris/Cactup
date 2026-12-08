@@ -144,6 +144,24 @@ $ cactup sim submit mysim -T 100 -c 1 -q gpu2
 Asking for 50 nodes: at most 2 tasks per node (the queue's 2 GPUs per node at 1 GPU per task) for 100 tasks; pass -n to choose
 ```
 
+The tasks don't always split evenly. `-T 130 -c 1` on 64-CPU nodes is 3 nodes
+of 44 tasks each, room for 132. A script that asks the scheduler for a count per
+node (`--ntasks-per-node`, or cores or GPUs per node) asks for 44 on every node.
+When that happens, cactup warns you and names each script and the value that it
+read:
+
+```console
+$ cactup sim submit mysim -T 130 -c 1
+Asking for 3 nodes: at most 64 tasks per node (the queue's 64 CPUs per node at 1 CPU per task) for 130 tasks; pass -n to choose
+warning: 130 tasks are not divisible into 3 nodes of 44 tasks each
+warning: these values assume 44 tasks on every node
+  submitscripts/default.sh  TASKS_PER_NODE=44
+Pass --tasks 132 to give every node 44 tasks.
+```
+
+Use a task count that gives every node the same number of tasks unless you
+know how the machine's scheduler places the remainder.
+
 Node counts are derived only from a node size declared by the machine database (in a machine that you created yourself, per queue). If cactup had to detect it from the machine that it runs on (a login node), it keeps one node unless you give `-n` or `-t`.
 
 An explicit `-n` always wins. If the tasks can't fit on the nodes that you asked for, `sim submit` refuses before anything reaches the scheduler, and says how many nodes would work:
@@ -164,6 +182,15 @@ cactup sim submit mysim -c 2        # 2 CPUs (threads) per task
 ```
 
 This is useful for hybrid MPI+OpenMP runs. Default is 1 CPU per task.
+
+cactup doesn't stop you from asking a node for more CPUs than it has: threads
+can share a core. It warns you, though, and says what fits:
+
+```console
+$ cactup sim run mysim -T 4 -c 8
+warning: 4 tasks of 8 CPUs each oversubscribe a node of 16 CPUs
+Put at most 2 tasks of 8 CPUs on a node.
+```
 
 ### GPU support
 
@@ -202,7 +229,8 @@ not from cactup itself.
 
 `--gpus-per-task` applies only to GPU runs; passing it when the run isn't using
 GPUs is an error rather than being silently ignored. On a non-GPU run the
-`@GPUS_PER_TASK@` script variable is `0`.
+`@GPUS_PER_TASK@` script variable is `0`, and so are `@GPUS@` and
+`@GPUS_PER_NODE@`.
 
 ## Walltime and checkpointing
 

@@ -523,3 +523,63 @@ Optionally:
    setup inserted after its leading block of comments and directives, a
    runscript right after its `#!` line. Then delete the `.py` file; a script
    may not exist as both.
+
+## Generation 7
+
+Four variables carry the products of the topology that scheduler directives
+take:
+
+| Variable | Value |
+|---|---|
+| `CPUS` | `TASKS × CPUS_PER_TASK`, the cores of the whole job |
+| `CPUS_PER_NODE` | `TASKS_PER_NODE × CPUS_PER_TASK`, the cores used by the job on each node |
+| `GPUS` | `TASKS × GPUS_PER_TASK`; 0 on a CPU run |
+| `GPUS_PER_NODE` | `TASKS_PER_NODE × GPUS_PER_TASK`; 0 on a CPU run |
+
+When `--tasks` does not divide evenly over the nodes, `TASKS_PER_NODE` is the
+count on the busiest node, and so are the two `_PER_NODE` products. Ask for the
+whole job's count with `CPUS` or `GPUS`, never `NODES × CPUS_PER_NODE`.
+
+A directive line is read by the scheduler, never by a shell, so it cannot
+compute a product itself, and a template has no arithmetic. Before these, a
+script that asked for `--gres=gpu:N` per node, or one SLURM task per core,
+had to be a `.py` script.
+
+The in-repo machines use them, and other `.py` scripts with nothing left to
+compute are `.sh` again:
+
+- db1's four submit scripts and rostam's two take `--gres=gpu:@GPUS_PER_NODE@`;
+  rostam drops its GPU line on a CPU run with
+  `@VAR-OR-DROP-LINE(GPUS_PER_TASK)@`.
+- wheeler's two take `-n @CPUS@`.
+- expanse's and golub's two each tested the queue, and only one answer was
+  reachable: each script serves one queue (expanse `compute`, golub
+  `secondary`), so `--mem=0` stays and golub's `queue:feature` split had
+  nothing to split. golub's `meta.toml` says how to ask for a node feature.
+- The default run scripts of crux, golub, sciama, leonardo-DCGP and
+  marconiA3 print `@CPUS_PER_NODE@`, and work out their float ratios
+  (threads per core, MPI processes per node) in the job's shell. A run
+  script is shell: what it computes when the job runs needs no template.
+
+They render the same text as before, but for the mail and GPU directives
+that now share a line, the wording of the required-allocation refusal, and
+a ratio in a log line that is not a whole number, which the job prints to
+six digits.
+
+Nothing else changed: a generation-6 machine is a valid generation-7 machine
+once its `mdb-generation` says 7.
+
+Automatically: cactup only raises `mdb-generation`. Step 2 is optional. This
+step never stops.
+
+To bring an overlay machine forward:
+
+1. Set `mdb-generation = 7` under `[cactup]` in `meta.toml`.
+
+Optionally:
+
+2. A `.py` script whose only computation is one of the four products can
+   become a `.sh` script with the same name: write the product as its
+   variable (`typed["TASKS_PER_NODE"] * typed["GPUS_PER_TASK"]` is
+   `@GPUS_PER_NODE@`), and follow generation 6, step 4, for the rest. In a
+   `.py` script the four are globals like any other variable.

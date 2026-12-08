@@ -880,7 +880,8 @@ mod tests {
         assert!(rs.route("medusa", "cactus-cuda", false).is_err());
         let ss = rostam.meta.scripts(ScriptKind::Submit);
         assert_eq!(ss.route("medusa", "cactus-cpu", false).unwrap().0, "default");
-        assert!(rostam.script_path(ScriptKind::Submit, "default").unwrap().python);
+        // A template since generation 7: --gres takes @GPUS_PER_NODE@.
+        assert!(!rostam.script_path(ScriptKind::Submit, "default").unwrap().python);
         // The spark build's conda environment is each user's own.
         let arm = optionlist::Optionlist::load(&rostam.optionlist_path("arm-cuda-native")).unwrap();
         assert!(arm.render().contains("MPI_DIR = /work/@USER@/spark-deps/env"));

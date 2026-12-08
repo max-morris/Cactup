@@ -526,7 +526,7 @@ mangles. When the variables that you were handed describe a job that your machin
 actually run, `raise CactupError(...)`:
 
 ```python
-gpus = typed['GPUS_PER_TASK'] * typed['TASKS_PER_NODE']
+gpus = typed['GPUS_PER_NODE']
 if gpus > gres:
     raise CactupError(
         f"this layout binds {gpus} GPUs per node but {QUEUE} only reserves {gres}.\n"
@@ -672,14 +672,28 @@ If the script has errors, cactup will show them.
 
 ### SLURM with GPU
 
-`@GPU@` is `true`/`false` for the selected queue's GPU flag; there is no
-per-task GPU-count token, so hard-code the `--gres` count that your queue provides
-(one per node here):
+`@GPU@` is 1 on a GPU run and 0 otherwise. `@GPUS_PER_TASK@` is the GPUs given
+to each rank, and `@GPUS_PER_NODE@` the GPUs used on each node
+(`TASKS_PER_NODE × GPUS_PER_TASK`), 0 on a CPU run, so its drop-line form
+leaves the line out there:
 
 ```bash
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:@VAR-OR-DROP-LINE(GPUS_PER_NODE)@
 #SBATCH --cpus-per-task=@CPUS_PER_TASK@
 ```
+
+`@CPUS@` and `@CPUS_PER_NODE@` are the same products for cores, for a site
+that counts one SLURM task per core (`-n @CPUS@`). When `--tasks` does not
+divide evenly over the nodes, `@TASKS_PER_NODE@` is the count on the busiest
+node, and so are both `_PER_NODE` products: ask for the whole job with `@CPUS@`
+or `@GPUS@`, never `NODES × CPUS_PER_NODE`. When the tasks fall short of an
+explicit `--tpn`, or outnumber the slots on one host, the per-node values are
+off too. On any such layout, cactup warns
+about every script and parfile that reads `@TASKS_PER_NODE@`,
+`@CPUS_PER_NODE@` or `@GPUS_PER_NODE@`. For a `.py` script, it goes by the
+names spelled in the code. A directive line cannot
+compute anything, since the scheduler reads it and not a shell; a run script
+can, when the job runs: `$(( @NODES@ * @MAX_CPUS_PER_NODE@ ))`.
 
 ### PBS/Torque
 
