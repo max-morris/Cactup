@@ -617,9 +617,13 @@ permanently delete instead of trash). Each use is defined at its command below.
 Where a single command has more than one thing to force, `-f` is a **generic
 "bypass all nagging"** umbrella that implies the specific flags; the specific
 flags exist for callers who want to force exactly one thing. On `sim submit`/`sim
-run`: `--overwrite` (replace an existing sim on implicit create) and
-`--force-queue` (bypass the optionlist↔queue compatibility check, §4.4) are the
-two specific flags, and `-f` implies both.
+run`: `--overwrite` (replace an existing sim on implicit create),
+`--no-sim-check` (use a config that does not match a `.sim` given in place of
+the parfile, §8.3), `--force-queue` (bypass the optionlist↔queue compatibility
+check, §4.4) and `--ignore-machine` (§7.4) are the specific flags, and `-f`
+implies them all. `sim create` has `--overwrite`, `--no-sim-check` and
+`--ignore-machine`; its `-f` implies them and also proceeds while a build of
+the config is running.
 
 There is no `--basedir` flag. A simulation's directory is fixed at create time
 (defaulting under the installation's sim-home) and may be overridden only then,
@@ -706,9 +710,9 @@ cactup config delete <name>
 cactup config delta [<name>]         (how the sources diverged from the last
                                       build of this config — §3.3)
 
-cactup sim create [-f] <sim> <parfile> [--config C] [--sim-dir P]
-cactup sim submit [-f] [--overwrite] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--checkpt-buffer W]
-cactup sim run    [-f] [--overwrite] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--debug] [--checkpt-buffer W] [--restart-id N --sim-dir P]
+cactup sim create [-f] [--overwrite] [--no-sim-check] <sim> <parfile> [--config C] [--sim-dir P]
+cactup sim submit [-f] [--overwrite] [--no-sim-check] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--checkpt-buffer W]
+cactup sim run    [-f] [--overwrite] [--no-sim-check] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--debug] [--checkpt-buffer W] [--restart-id N --sim-dir P]
 cactup sim stop   <sim> [-f]
 cactup sim clean <sim>
 cactup sim delete <sim> [-f]
@@ -3873,7 +3877,7 @@ live sim *and* no trashed sim references it.
 ### 8.2 `sim create`
 
 ```
-cactup sim create [-f] [--ignore-machine] <sim> <parfile> [--config C] [--sim-dir P]
+cactup sim create [-f] [--overwrite] [--no-sim-check] [--ignore-machine] <sim> <parfile> [--config C] [--sim-dir P]
 ```
 
 Port of `create()` (`simfactory-docs.txt` §14.1):
@@ -3892,9 +3896,11 @@ Port of `create()` (`simfactory-docs.txt` §14.1):
 3. Determine the simulation directory: `--sim-dir <path>` if given, else
    `<sim-home>/<config>/<SimName>` (§8.1). Register it in the per-installation
    `simulations.toml` registry (§8.1).
-4. Create the simulation skeleton (§9). `-f` deletes a pre-existing simulation of
-   the same name first (simfactory fataled instead; cactup's `-f` overwrites per
-   `cactup-simfactory-design.txt`).
+4. Create the simulation skeleton (§9). `--overwrite` (or `-f`) replaces a
+   pre-existing simulation of the same name, or a directory standing where the
+   new one goes (simfactory fataled instead; cactup overwrites per
+   `cactup-simfactory-design.txt`). Only `-f` proceeds while a build of the
+   config is running.
 5. Write the cactup simulation metadata (§9.3), and hard-link the executable from
    `<sim-home>/CACHE/exe/<build-id>` into the sim's `.cactup/exe` (populating the
    cache entry for this `build-id` first if it isn't cached yet, and
@@ -3920,15 +3926,61 @@ No restart is created yet (matches simfactory).
 ### 8.3 `sim submit`
 
 ```
-cactup sim submit [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] [--block] <sim> <TOPOLOGY…>
-cactup sim submit [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] [--block] <sim> <parfile> [--config C] <TOPOLOGY…>   # implicit create
+cactup sim submit [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] [--block] [<sim>] <TOPOLOGY…>
+cactup sim submit [-f] [--overwrite] [--no-sim-check] [--force-queue] [--ignore-machine] [--universe U | --no-universe] [--block] <sim> <parfile> [--config C] <TOPOLOGY…>   # implicit create
 ```
 
 Port of `submit()` (`simfactory-docs.txt` §14.2):
+- Without `<sim>` (and so without a parfile), the one simulation of the
+  installation's active config is started (`sim run` too); with none, or
+  several, the command stops and says which.
+- **A `.sim` in place of the parfile** (here, in `sim run` and in `sim
+  create`): the config's binary must have been built from the file's code:
+  every thorn that the file builds in the config's thornlist snapshot, from
+  the same repository, and every repo pinned by the file at that commit,
+  clean, in the config record's `sources` (a config built before cactup
+  kept either is compared with the installation as it is now, as `import -I`
+  compares it; a snapshot that cannot be read or parsed is an error, never
+  that fallback).
+  An installation made from the file (its `simfile` provenance) passes only
+  while it still matches; any other that matches passes too. A mismatch
+  makes nothing and points at `cactup import`; `--no-sim-check` (or `-f`,
+  which implies it) turns it into a note. It does not replace an existing
+  simulation: that is `--overwrite`'s, which in turn does not accept a
+  mismatch.
+  The inputs are settled as §8.9's import settles them, without `--input`
+  (a missing value points at the knob), and the file's run hints fill in the
+  TOPOLOGY flags that are not given: all of it before anything is made or
+  taken up, so the same command again checks the file again. The parfile is
+  written to `<installation>/imports/` as import writes it, and the inputs
+  become the simulation's own knobs (set again when it is taken up).
 - If `<sim>` doesn't exist and a parfile is given, create it first (the
   `create-submit` fusion). If `<sim>` **does** exist and a parfile is *also*
   given, that is an **error** unless `--overwrite`/`-f` is passed — cactup
   will not silently ignore a parfile that contradicts an existing sim.
+- **The create stands.** A simulation created by the fusion is kept at
+  once, whatever its submit does next: a submit (or run) refused by cactup
+  or by the scheduler leaves it, and says so; while it has no restart, the
+  error ends saying to run the same command again. The same command again
+  uses it, rather than asking for `--overwrite`, when it has no restart and
+  was made from the same parfile (name and bytes) for the same config, at
+  the build that is current now (`build-id`: a rebuild since would leave it
+  with the old executable). Otherwise the command stops naming which of
+  these differs. `--overwrite`/`-f` first runs the checks that need no
+  simulation (the config, the queue and the topology, and for a submit the
+  scripts serving the queue), so a request refused there leaves the old
+  simulation as it was; past them it replaces the old simulation when the
+  new one is made, whatever the start does next. The old one is set aside
+  only for the create itself, so a create that fails part way puts it back
+  (`sim::Provisional`). A job refused by the
+  scheduler takes its restart back (its `-active` link and its directory),
+  so no active restart without a job is left to refuse the next submit;
+  restarts already queued by the same command (a chain) stay. A job that the
+  scheduler queued although its `submit` command failed is not detected: its
+  directory is gone, so its run fails at start, unless a later submit has
+  made that restart again. (A provisional create, undone by a failed
+  submit, was tried and dropped: a simulation that vanished after an error
+  confused more than one left behind.)
 - Validate the built config's `runs-on` queues and `gpu` flag against the
   chosen queue (§4.4 / D12); error on mismatch unless `--force-queue`/`-f`. Before that,
   the config and the simulation must both have been built for the resolved
@@ -4050,7 +4102,7 @@ job starts, or mid-run — leaves at most one stale symlink, which the next
 
 ```
 cactup sim run [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <TOPOLOGY…> [--debug]
-cactup sim run [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>
+cactup sim run [-f] [--overwrite] [--no-sim-check] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>
 ```
 
 Port of `run()` / `userRun` / `submitRun` (`simfactory-docs.txt` §14.3): runs
@@ -5206,8 +5258,13 @@ What uses it, all on the login node (D11):
   downloads to `<v>.unreviewed.sim` (`import::simfile_cache_path`), which the
   offline fallback never reads, and a failed download of one fails instead of
   falling back to an older copy; `download_sim` fails when the download says
-  unreviewed where `/resolve` did not. A reviewed download of a version deletes
-  that version's `.unreviewed.sim`.
+  unreviewed where `/resolve` did not. Nothing reads an `.unreviewed.sim` after
+  the import that downloaded it, so it is kept exactly while an installation's
+  provenance (`simfile` in the database) names it: every sim download that
+  works sweeps the cache (`import::sweep_unreviewed`) and deletes each one named
+  by no installation, other than the one just downloaded, once it is older than
+  7 days by the fileserver's clock (an import between its download and the
+  installation that records it keeps its copy). Silent and best effort.
 - The dependency endpoints (`/lookup`, `/providers`, `POST /packages/read`,
   `/whoami`, `POST /repos`) and what `add`, `remove`, `claims`, `package init`
   and `stack init` do with them are §8.12.
@@ -5686,7 +5743,14 @@ with overrides and any-of choices applied.
   back on a branch, never kept as a user's detached checkout
   (`fetch::branch_to_follow`: the thornlist's `!REPO_BRANCH`, the recorded
   branch if the last fetch was not pinned, the clone's default branch, the
-  remote's default asked of the remote, and only then the pinned label).
+  remote's default asked of the remote, and only then the pinned label). When
+  only the remote can tell the branch and it cannot be asked (silent,
+  unreachable), `remove` refuses before its prompt and changes nothing: the
+  fetch would not go to the label after the confirmation (a silent remote) or
+  could not fetch it, and the package would stay added either way. The
+  refusal names the repo and the remote's error, says which packages are
+  still added, and says to run the command again once the remote answers. A
+  refetch still falls back to the label and says so on the clone's line.
   Flesh packages go as §8.11 says; the last line says every config needs a
   rebuild.
 
@@ -5738,7 +5802,8 @@ command changes and stops at the first conflict) reads the installation as
 its way past, in a fixed order: forks installed beside their upstream;
 incompatibilities (either direction); a thorn name enabled by two packages;
 unmet CCL requirements of enabled thorns (with providers from `GET
-/providers`); dependency claims of installed packages not met by what is
+/providers`), the `USES INCLUDE` headers that Cactarium found in their sources
+among them; dependency claims of installed packages not met by what is
 installed (a release outside the range, needed thorns not enabled, an any-of
 with no alternative met; a fork standing in meets one); and `satisfies`
 overrides naming a `local:` repo that is not installed. What was left
@@ -5749,6 +5814,21 @@ Problems and those lines go to stdout, then the command fails with "1 problem."
 or "N problems." (the one command that reports findings by exit status). With
 no problem it prints "No problems.", or "No problems in what was checked." when
 something was left unchecked.
+
+A header counts as the closure check counts it (§7.5, `ccl::counts`): only
+where a known thorn provides it and no provider is optional to the thorn that
+includes it. The known thorns are every thorn of the installed releases,
+enabled or not, and each registered provider, read from the versions of its
+package (one more wave, only for a header that nothing enabled provides). A
+provider whose thorn cannot be read there leaves the header unreported, since
+it may be optional. The tree is read for its CCL alone, so an installed
+release keeps the header needs that Cactarium found in its sources, those of
+headers still named by the thorn's `USES INCLUDE`; a repo of no registered
+release has none, and the closure check of a build stays the one that covers
+it. A Cactarium from before header providers answers the query with a 400,
+taken as one that cannot list providers. The same count applies when
+`--replace` takes away a header provider from an installed thorn: one optional
+to the thorn is no need.
 
 #### 8.12.8 Checks at stack install and refetch
 
@@ -5792,9 +5872,14 @@ requirement met only by another clone of the repo's own package.
   asked of the repo's history in one walk (`fetch::git::is_ancestor`). The newest
   contained version with every thorn present is `[[fork-of]] target =
   "<pkg>@=<version>"` (exact: decision 8); missing thorns make a TODO. cactup's
-  clones are depth 1, so a shallow clone cannot show a fork: a TODO names the
-  candidates, and the command prints `git -C <clone> fetch --unshallow` and
-  `cactup package init <repo> -f` and never changes the clone.
+  clones are depth 1, and a shallow clone cannot show a fork: when there is a
+  candidate, `init` fetches the clone's whole history from its `origin`, under
+  the installation's lock, on a line of its own (`fetch::git::unshallow`: HEAD's
+  commit by its id, else the remote's HEAD). Only objects are added; HEAD, its
+  branch and the work tree stay. A later refetch at depth 1 may make the clone
+  shallow again. When the fetch fails, a TODO names the candidates, and the
+  command prints `git -C <clone> fetch --unshallow` and `cactup package init
+  <repo> -f`; Ctrl-C fails the command.
 - **Smells (TODOs only):** repo thorns not in the built list (an
   `exclude-thorns` comment); an `#include` that leaves its thorn's directory
   (`..`, resolved lexically in the tree's layout) into another repo's installed
@@ -5843,10 +5928,6 @@ in DIR and calls `publish_stack` as `<owner>/<name>@V`.
 - An override redirects every checkout of a base repo; `compose` drops only the
   checkouts that a package claims, so `stack init` overrides only when the package
   takes all of them.
-- An `.unreviewed.sim` whose version is never downloaded again once reviewed
-  (or is rejected) stays in the cache.
-- A restoring remote that does not answer leaves the clone on the pinned label,
-  said on its line.
 
 ---
 

@@ -28,9 +28,7 @@ pub fn dispatch(ctx: &Ctx, args: ImportArgs) -> Res<()> {
         Source::File(path) => path,
         Source::Published(req) => download_published(ctx, &req)?,
     };
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("Failed to read '{}'", path.display()))?;
-    let sim_file = SimFile::from_toml(&text).map_err(|e| anyhow!("'{}': {e}", path.display()))?;
+    let sim_file = read_sim_file(&path)?;
     let name = sim_file.sim.name.clone();
     let config = args.config.clone().unwrap_or_else(|| name.clone());
     let sim_name = args.sim.clone().unwrap_or_else(|| name.clone());
@@ -47,8 +45,8 @@ pub fn dispatch(ctx: &Ctx, args: ImportArgs) -> Res<()> {
     let interactive = !args.yes && std::io::stdin().is_terminal();
 
     // 1. The inputs, before anything long runs.
-    let repo = repo_source(ctx, &sim_file, &args.inputs)?;
-    let knobs = settle_inputs(ctx, &sim_file.inputs, &args.inputs, interactive, args.yes, repo.as_ref())?;
+    let repo = repo_source(ctx, &sim_file, &args.inputs, Asker::Import)?;
+    let knobs = settle_inputs(ctx, &sim_file.inputs, &args.inputs, interactive, args.yes, repo.as_ref(), Asker::Import)?;
 
     // 2. The sources, at their pins.
     if let Some(alias) = &existing {
@@ -89,29 +87,22 @@ pub fn dispatch(ctx: &Ctx, args: ImportArgs) -> Res<()> {
     // 4. The simulation, from the file's parfile, with its knob inputs.
     let inst = Installation::resolve(&ctx)?;
     let machine = super::machine::resolve(&ctx)?;
-    let imports = inst.root.join("imports");
-    std::fs::create_dir_all(&imports)
-        .with_context(|| format!("Failed to create '{}'", imports.display()))?;
-    let parfile = imports.join(&sim_file.parfile.filename);
-    crate::cow::Cow::at(&inst.root)?.before_replace(&parfile)?;
-    std::fs::write(&parfile, &sim_file.parfile.text)
-        .with_context(|| format!("Failed to write '{}'", parfile.display()))?;
-    let mut sim = crate::sim::create(
+    create_from_sim(
         &ctx,
         &machine,
         &inst,
+        &sim_file,
+        knobs,
         &crate::sim::CreateRequest {
+            overwrite: false,
             force: false,
             ignore_machine: false,
             name: &sim_name,
-            parfile: &parfile,
+            parfile: Path::new(""),
             config: Some(&config),
             sim_dir: None,
         },
     )?;
-    if !knobs.is_empty() {
-        sim.set_knobs(knobs)?;
-    }
 
     // 5. Started, or the command that starts it.
     if args.submit || args.run {
@@ -190,31 +181,70 @@ fn matching_installation(ctx: &Ctx, sim: &SimFile) -> Res<Option<String>> {
 /// How installation `inst`'s code differs from what `sim` records, one line
 /// each (see [`matching_installation`]); empty when it has exactly that code.
 fn differences(inst: &Installation, sim: &SimFile) -> Res<Vec<String>> {
-    use crate::fetch::git::normalize_url;
-    let wanted = crate::thornlist::parse(&sim.thornlist.text).context("The file's thornlist does not parse")?;
     let live_path = inst.live_thornlist_to_read()?;
     let live_text = std::fs::read_to_string(&live_path)
         .with_context(|| format!("Failed to read '{}'", live_path.display()))?;
     let live = crate::thornlist::parse(&live_text)
         .with_context(|| format!("'{}' does not parse", live_path.display()))?;
+    compare(inst, sim, &live, None)
+}
+
+/// How config `cfg` of installation `inst` differs from what `sim`
+/// records, one line each; empty when its binary was built from exactly
+/// that code: every thorn that the file builds in the thornlist that the
+/// build was made from, from the same repository, and every repo pinned by
+/// the file at that commit, clean, when it was built. A config built before
+/// cactup recorded either is compared with the installation as it is now.
+pub(crate) fn config_differences(inst: &Installation, cfg: &crate::build::ConfigMeta, sim: &SimFile) -> Res<Vec<String>> {
+    let snapshot = inst.cactus_root()?.join("configs").join(&cfg.name).join(crate::build::THORNLIST_SNAPSHOT);
+    // Only a config built before cactup kept the snapshot has none; one
+    // that cannot be read or parsed is an error, never the live tree.
+    let built = match std::fs::read_to_string(&snapshot) {
+        Ok(text) => Some(
+            crate::thornlist::parse(&text).with_context(|| format!("'{}' does not parse", snapshot.display()))?,
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("Failed to read '{}'", snapshot.display())),
+    };
+    match (built, &cfg.sources) {
+        (Some(list), Some(sources)) => compare(inst, sim, &list, Some((&cfg.name, sources))),
+        _ => differences(inst, sim),
+    }
+}
+
+/// How `sim` differs from thornlist `have`, and from the commits of its
+/// repos: as `built` records them for that config (name, then repo to
+/// commit), else as they are now in installation `inst`.
+fn compare(
+    inst: &Installation,
+    sim: &SimFile,
+    have: &crate::thornlist::Thornlist,
+    built: Option<(&str, &std::collections::BTreeMap<String, String>)>,
+) -> Res<Vec<String>> {
+    use crate::fetch::git::normalize_url;
+    let wanted = crate::thornlist::parse(&sim.thornlist.text).context("The file's thornlist does not parse")?;
+    let (list, there) = match built {
+        Some((config, _)) => (format!("the thornlist of config {config}"), format!("in config {config}")),
+        None => ("its thornlist".to_owned(), "there".to_owned()),
+    };
     let mut out = Vec::new();
     // The installation's name for each of the file's repos.
     let mut repo_dirs: IndexMap<String, String> = IndexMap::new();
     for c in wanted.components().iter().filter(|c| !c.fetch_only) {
-        let Some(have) = live.components().iter().find(|l| l.checkout == c.checkout) else {
-            out.push(format!("{} is not in its thornlist", c.checkout));
+        let Some(got) = have.components().iter().find(|l| l.checkout == c.checkout) else {
+            out.push(format!("{} is not in {list}", c.checkout));
             continue;
         };
-        let same_source = match (&c.url, &have.url) {
+        let same_source = match (&c.url, &got.url) {
             (Some(want), Some(got)) => normalize_url(want) == normalize_url(got),
             (want, got) => want == got,
         };
         if !same_source {
-            out.push(format!("{} comes from {} there", c.checkout, have.url.as_deref().unwrap_or("elsewhere")));
-        } else if have.fetch_only {
-            out.push(format!("{} is fetched but not built there", c.checkout));
+            out.push(format!("{} comes from {} {there}", c.checkout, got.url.as_deref().unwrap_or("elsewhere")));
+        } else if got.fetch_only {
+            out.push(format!("{} is fetched but not built {there}", c.checkout));
         } else {
-            repo_dirs.entry(c.repo.clone()).or_insert_with(|| have.repo.clone());
+            repo_dirs.entry(c.repo.clone()).or_insert_with(|| got.repo.clone());
         }
     }
     let pins: Vec<(&str, &str, String)> = sim
@@ -222,6 +252,20 @@ fn differences(inst: &Installation, sim: &SimFile) -> Res<Vec<String>> {
         .iter()
         .filter_map(|r| Some((r.name.as_str(), r.commit.as_deref()?, repo_dirs.get(&r.name)?.clone())))
         .collect();
+    let short = |c: &str| c[..12.min(c.len())].to_owned();
+    if let Some((_, sources)) = built {
+        for (name, commit, dir) in &pins {
+            match sources.get(dir) {
+                None => out.push(format!("{name} has no recorded commit {there}")),
+                Some(state) if state.contains('+') => out.push(format!("{name} was built with uncommitted changes {there}")),
+                Some(state) if crate::fetch::committed(state) != *commit => {
+                    out.push(format!("{name} was built at {} {there}; the file pins {}", short(state), short(commit)))
+                }
+                Some(_) => {}
+            }
+        }
+        return Ok(out);
+    }
     let repos_dir = inst.cactus_root()?.join("repos");
     let (progress, renderer) = crate::manifest::setup_prodash_if_tty();
     let item = progress.add_child(format!("compare {} with the file's pins", inst.alias));
@@ -239,7 +283,6 @@ fn differences(inst: &Installation, sim: &SimFile) -> Res<Vec<String>> {
         renderer.shutdown_and_wait();
     }
     for ((name, commit, _), state) in pins.iter().zip(states?) {
-        let short = |c: &str| c[..12.min(c.len())].to_owned();
         match state {
             None => out.push(format!("{name} cannot be read there")),
             Some(state) if state.contains('+') => out.push(format!("{name} has uncommitted changes there")),
@@ -250,6 +293,112 @@ fn differences(inst: &Installation, sim: &SimFile) -> Res<Vec<String>> {
         }
     }
     Ok(out)
+}
+
+/// `.sim` file `file`, parsed.
+pub(crate) fn read_sim_file(file: &Path) -> Res<SimFile> {
+    let text = std::fs::read_to_string(file).with_context(|| format!("Failed to read '{}'", file.display()))?;
+    SimFile::from_toml(&text).map_err(|e| anyhow!("'{}': {e}", file.display()))
+}
+
+/// `topology` with a `.sim`'s run hints filling in tasks, CPUs and GPUs per
+/// task, and wall time, where it gives none.
+pub(crate) fn fill_run_hints(
+    topology: &mut crate::args::TopologyFlags,
+    hints: Option<&cactup_ecosystem_common::sim::RunHints>,
+) -> Res<()> {
+    let Some(hints) = hints else { return Ok(()) };
+    topology.tasks = topology.tasks.or(hints.tasks);
+    topology.cpus = topology.cpus.or(hints.cpus_per_task);
+    topology.gpus_per_task = topology.gpus_per_task.or(hints.gpus_per_task);
+    if topology.wall_time.is_none()
+        && let Some(wall) = &hints.walltime
+    {
+        let parsed = crate::walltime::Walltime::parse(wall)
+            .map_err(|e| anyhow!("The .sim suggests wall time \"{}\": {e}", wall.escape_debug()))?;
+        topology.wall_time = Some(parsed);
+    }
+    Ok(())
+}
+
+/// Whether `path` names a `.sim` file rather than a parfile.
+pub(crate) fn is_sim_file(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "sim")
+}
+
+/// Simulation `req.name`, made from `.sim` `sim_file` (`req.parfile` is
+/// not read): its parfile written to `<installation>/imports/`, which the
+/// simulation copies, and `knobs`, the values for its inputs, set as its own.
+pub(crate) fn create_from_sim(
+    ctx: &Ctx,
+    machine: &crate::mdb::Machine,
+    inst: &Installation,
+    sim_file: &SimFile,
+    knobs: IndexMap<String, String>,
+    req: &crate::sim::CreateRequest,
+) -> Res<crate::sim::Simulation> {
+    let imports = inst.root.join("imports");
+    std::fs::create_dir_all(&imports).with_context(|| format!("Failed to create '{}'", imports.display()))?;
+    let parfile = imports.join(&sim_file.parfile.filename);
+    crate::cow::Cow::at(&inst.root)?.before_replace(&parfile)?;
+    std::fs::write(&parfile, &sim_file.parfile.text)
+        .with_context(|| format!("Failed to write '{}'", parfile.display()))?;
+    let mut sim = crate::sim::create(ctx, machine, inst, &crate::sim::CreateRequest { parfile: &parfile, ..*req })?;
+    if !knobs.is_empty() {
+        sim.set_knobs(knobs)?;
+    }
+    Ok(sim)
+}
+
+/// Check `.sim` `sim_file`, read from `file`, against config `config`
+/// (default: the active config) of installation `inst`, and settle its
+/// inputs: what a `.sim` given where a parfile goes (`sim submit`, `sim
+/// run`; §8.3) needs before [`create_from_sim`]. The config's binary must
+/// have been built from the file's code (see [`config_differences`]). An
+/// installation made from the file passes as long as it still has that
+/// code, and so does any other that happens to. `unchecked`
+/// (`--no-sim-check`) turns a mismatch into a note. The inputs are settled
+/// as `import` settles them, without `--input`: a download, else the user's
+/// global knob, else asked for on a terminal. Returns the values for the
+/// simulation's own knobs.
+pub(crate) fn sim_file_for_config(
+    ctx: &Ctx,
+    inst: &Installation,
+    file: &Path,
+    sim_file: &SimFile,
+    config: Option<&str>,
+    unchecked: bool,
+) -> Res<IndexMap<String, String>> {
+    let config = match config {
+        Some(c) => c.to_owned(),
+        None => inst.meta()?.active_config()?.to_owned(),
+    };
+    let Some(cfg) = crate::build::ConfigMeta::load(&inst.cactus_root()?, &config)? else {
+        bail!("Config \"{config}\" has never been built (see `cactup config list`)");
+    };
+    let differences = config_differences(inst, &cfg, sim_file)?;
+    if !differences.is_empty() {
+        // Said when the installation was made from this very file: it has
+        // changed since.
+        let canonical = |p: &Path| std::fs::canonicalize(p).ok();
+        let recorded = ctx.db.read()?.installations.get(&inst.alias).and_then(|e| e.simfile.clone());
+        let made_from_it = recorded.and_then(|f| canonical(Path::new(&f))).is_some_and(|f| Some(f) == canonical(file));
+        let head = format!("Config {config} does not match '{}':", file.display());
+        let lines = differences.join("\n  ");
+        let made = match made_from_it {
+            true => format!("\nInstallation {} was made from it.", inst.alias),
+            false => String::new(),
+        };
+        if !unchecked {
+            bail!(
+                "{head}\n  {lines}{made}\nImport it with `cactup import {}` to build it at its pins.\nPass --no-sim-check to use config {config} anyway.",
+                paste_word(&file.display().to_string())
+            );
+        }
+        println!("{} {head}\n  {lines}{made}", "note:".yellow().bold());
+    }
+    let repo = repo_source(ctx, sim_file, &[], Asker::Start)?;
+    settle_inputs(ctx, &sim_file.inputs, &[], std::io::stdin().is_terminal(), false, repo.as_ref(), Asker::Start)
 }
 
 /// `word` as it can be pasted into a shell and read back as itself: bare when
@@ -315,7 +464,71 @@ pub(crate) fn simfile_cache_path(
 /// `~/.cactup/simfiles` (see [`simfile_cache_path`]); see [`fetch_published`].
 pub(crate) fn download_published(ctx: &Ctx, req: &str) -> Res<PathBuf> {
     let client = crate::cactarium::Client::for_command(ctx)?;
-    fetch_published(&client, &crate::CACTUP_ROOT.join("simfiles"), req)
+    let named = || -> Vec<PathBuf> {
+        // Best effort: a database that cannot be read names nothing, and nothing is swept.
+        let Ok(db) = ctx.db.read() else { return Vec::new() };
+        db.installations.values().filter_map(|i| i.simfile.as_deref()).map(PathBuf::from).collect()
+    };
+    fetch_and_sweep(&client, &crate::CACTUP_ROOT.join("simfiles"), req, named)
+}
+
+/// [`fetch_published`], then [`sweep_unreviewed`] over the sim files returned by `named` (called
+/// only after a download that worked), with the one just downloaded kept.
+fn fetch_and_sweep(
+    client: &crate::cactarium::Client,
+    root: &Path,
+    req: &str,
+    named: impl FnOnce() -> Vec<PathBuf>,
+) -> Res<PathBuf> {
+    let path = fetch_published(client, root, req)?;
+    let mut named = named();
+    named.push(path.clone());
+    sweep_unreviewed(root, &named);
+    Ok(path)
+}
+
+/// How long an unnamed `.unreviewed.sim` is kept: an import between its download and the
+/// installation that records it (prompts, a long fetch) must not lose it to a sweep by another.
+const UNREVIEWED_GRACE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+
+/// Delete every `<version>.unreviewed.sim` under `root` that is not among `named` (the
+/// installations' provenance) and that is older than [`UNREVIEWED_GRACE`] by the fileserver's
+/// clock. Nothing reads such a copy after the import that downloaded it (the offline fallback
+/// and a failed download never take one), so it is kept exactly while an installation names it.
+/// Best effort and silent: an error leaves a file where it is, and Ctrl-C stops the walk.
+/// Returns how many it deleted.
+fn sweep_unreviewed(root: &Path, named: &[PathBuf]) -> usize {
+    let Ok(now) = crate::lock::fileserver_now(root) else { return 0 };
+    let same = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let named: std::collections::BTreeSet<PathBuf> = named.iter().map(|p| same(p)).collect();
+    let mut deleted = 0;
+    // owner/name/<file> or owner/name/<sim>/<file>: the depths written by `simfile_cache_path`.
+    let mut dirs = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = dirs.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            if gix::interrupt::is_triggered() {
+                return deleted;
+            }
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+            if meta.is_dir() {
+                if depth < 3 {
+                    dirs.push((path, depth + 1));
+                }
+                continue;
+            }
+            let unreviewed = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".unreviewed.sim"));
+            if !meta.is_file() || depth < 2 || !unreviewed || named.contains(&same(&path)) {
+                continue;
+            }
+            let old = meta.modified().ok().and_then(|m| now.duration_since(m).ok()).is_some_and(|age| age >= UNREVIEWED_GRACE);
+            if old && std::fs::remove_file(&path).is_ok() {
+                deleted += 1;
+            }
+        }
+    }
+    deleted
 }
 
 /// The one version `slug` names exactly (`@=1.0.1`, or `@1.0.1` written out
@@ -461,10 +674,6 @@ fn fetch_published(client: &crate::cactarium::Client, root: &Path, req: &str) ->
         ),
         Some(_) => {}
     }
-    // A reviewed copy now stands for this version: one kept while it awaited review is stale.
-    if !unreviewed {
-        let _ = std::fs::remove_file(simfile_cache_path(root, owner, name, sim, &version, true));
-    }
     Ok(dest)
 }
 
@@ -605,15 +814,20 @@ fn print_published(published: &cactup_ecosystem_common::api::Published) {
 /// Where the `.sim`'s `repo-file` inputs come from, when it has any not
 /// given with `--input`: the repository that Cactarium publishes it from, at
 /// the commit of the version named by its `cactarium` stamp.
-pub(crate) fn repo_source(ctx: &Ctx, sim: &SimFile, given: &[String]) -> Res<Option<crate::inputs::RepoSource>> {
+pub(crate) fn repo_source(
+    ctx: &Ctx,
+    sim: &SimFile,
+    given: &[String],
+    asker: Asker,
+) -> Res<Option<crate::inputs::RepoSource>> {
     let given_knob = |knob: &str| given.iter().any(|g| g.split_once('=').is_some_and(|(k, _)| k == knob));
     let Some(first) = sim.inputs.iter().find(|i| i.repo_file.is_some() && !given_knob(&i.knob)) else { return Ok(None) };
     let Some(slug) = &sim.sim.cactarium else {
         bail!(
             "Input {} is a file in the simulation's repository, which this .sim does not name\n\
-             Import it as owner/name, or pass --input {}=VALUE.",
+             Import it as owner/name, or {}.",
             first.knob,
-            first.knob
+            asker.give(&first.knob)
         );
     };
     repo_source_at(&crate::cactarium::Client::for_command(ctx)?, slug).map(Some)
@@ -635,6 +849,26 @@ fn repo_source_at(client: &crate::cactarium::Client, slug: &impl std::fmt::Displ
     Ok(crate::inputs::RepoSource { url, commit })
 }
 
+/// Which command settles a `.sim`'s inputs, for the way to give a value
+/// that is missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// `import`, which takes `--input`.
+    Import,
+    /// `sim submit`/`run`/`create` with a `.sim`, which take the knob.
+    Start,
+}
+
+impl Asker {
+    /// How to give input `knob` a value, as the end of a hint.
+    fn give(self, knob: &str) -> String {
+        match self {
+            Asker::Import => format!("pass --input {knob}=VALUE"),
+            Asker::Start => format!("set it with `cactup knob -c {knob} VALUE`"),
+        }
+    }
+}
+
 fn settle_inputs(
     ctx: &Ctx,
     inputs: &[Input],
@@ -642,6 +876,7 @@ fn settle_inputs(
     interactive: bool,
     yes: bool,
     repo: Option<&crate::inputs::RepoSource>,
+    asker: Asker,
 ) -> Res<IndexMap<String, String>> {
     let mut given_values = IndexMap::new();
     for pair in given {
@@ -693,7 +928,11 @@ fn settle_inputs(
         }
     }
     if !missing.is_empty() {
-        bail!("The parfile needs values for: {}\nPass each as --input KNOB=VALUE.", missing.join(", "));
+        let hint = match asker {
+            Asker::Import => "Pass each as --input KNOB=VALUE.",
+            Asker::Start => "Set each with `cactup knob -c KNOB VALUE`.",
+        };
+        bail!("The parfile needs values for: {}\n{hint}", missing.join(", "));
     }
     Ok(knobs)
 }
@@ -919,7 +1158,7 @@ pub(crate) mod tests {
         let ctx = ctx(tmp.path());
         let inputs = [input("kadath-initial-data"), input("eos-table")];
 
-        let err = format!("{:#}", settle_inputs(&ctx, &inputs, &[], false, false, None).unwrap_err());
+        let err = format!("{:#}", settle_inputs(&ctx, &inputs, &[], false, false, None, Asker::Import).unwrap_err());
         assert!(
             err.contains("kadath-initial-data") && err.contains("eos-table") && err.contains("--input"),
             "{err}"
@@ -932,13 +1171,13 @@ pub(crate) mod tests {
             })
             .unwrap();
         let knobs =
-            settle_inputs(&ctx, &inputs, &["kadath-initial-data=/id/bhns.info".to_owned()], false, false, None)
+            settle_inputs(&ctx, &inputs, &["kadath-initial-data=/id/bhns.info".to_owned()], false, false, None, Asker::Import)
                 .unwrap();
         assert_eq!(knobs.len(), 1, "the global eos-table is used as is, not copied: {knobs:?}");
         assert_eq!(knobs["kadath-initial-data"], "/id/bhns.info");
 
         let err =
-            format!("{:#}", settle_inputs(&ctx, &inputs, &["nope=1".to_owned()], false, false, None).unwrap_err());
+            format!("{:#}", settle_inputs(&ctx, &inputs, &["nope=1".to_owned()], false, false, None, Asker::Import).unwrap_err());
         assert!(err.contains("no input nope"), "{err}");
     }
 
@@ -1115,7 +1354,7 @@ pub(crate) mod tests {
             let ids = sub.get_arguments().map(|a| a.get_id().to_string());
             ids.filter(|id| !has.contains(id.as_str())).collect()
         };
-        let own = ["parfile", "force", "overwrite", "silent"];
+        let own = ["parfile", "force", "overwrite", "no_sim_check", "silent"];
         assert_eq!(missing("submit"), own);
         let mut run_own = own.to_vec();
         run_own.extend(["debug", "restart_id", "sim_dir"]);
@@ -1436,24 +1675,69 @@ pub(crate) mod tests {
         }
     }
 
-    /// Once a version is reviewed, its download takes the place of the copy kept while it awaited
-    /// review: that one is deleted. The copy of another version is not touched.
+    /// The sweep after a download deletes an unreviewed copy named by no installation once it is
+    /// past the grace period, whether or not its version was reviewed since. It keeps a copy named
+    /// by an installation, one still within the grace, the one just downloaded, reviewed copies,
+    /// and files at depths never written by the cache.
     #[test]
-    fn a_reviewed_download_deletes_the_copy_kept_while_it_awaited_review() {
+    fn the_sweep_keeps_unreviewed_copies_only_while_named() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("max/bbh");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("1.2.0.unreviewed.sim"), stamped("max/bbh@1.2.0")).unwrap();
-        std::fs::write(dir.join("1.3.0.unreviewed.sim"), stamped("max/bbh@1.3.0")).unwrap();
-        let (client, heads) = cactarium(
-            2,
-            |_| ("200 OK", resolved("max/bbh@1.2.0", "1.2.0", None, None)),
-            |_| stamped("max/bbh@1.2.0"),
-        );
-        assert_eq!(fetch_published(&client, tmp.path(), "max/bbh@=1.2.0").unwrap(), dir.join("1.2.0.sim"));
-        heads.join().unwrap();
-        assert!(!dir.join("1.2.0.unreviewed.sim").exists());
-        assert!(dir.join("1.3.0.unreviewed.sim").exists());
+        let root = tmp.path();
+        let old = std::time::SystemTime::now() - UNREVIEWED_GRACE - std::time::Duration::from_secs(3600);
+        let file = |rel: &str, aged: bool| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "x").unwrap();
+            if aged {
+                std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+            }
+            path
+        };
+        let reviewed_since = file("max/bbh/1.2.0.unreviewed.sim", true);
+        file("max/bbh/1.2.0.sim", true);
+        let rejected = file("max/bbh/1.3.0.unreviewed.sim", true);
+        let one_of_several = file("et/sims/qc0/2026.5.1.unreviewed.sim", true);
+        let named = file("max/bbh/1.4.0.unreviewed.sim", true);
+        let fresh = file("max/bbh/1.5.0.unreviewed.sim", false);
+        let shallow = file("max/1.0.0.unreviewed.sim", true);
+        let deep = file("et/sims/qc0/x/1.0.0.unreviewed.sim", true);
+
+        assert_eq!(sweep_unreviewed(root, &[named.clone(), root.join("elsewhere.sim")]), 3);
+        for gone in [&reviewed_since, &rejected, &one_of_several] {
+            assert!(!gone.exists(), "{}", gone.display());
+        }
+        for kept in [&named, &fresh, &shallow, &deep, &root.join("max/bbh/1.2.0.sim")] {
+            assert!(kept.exists(), "{}", kept.display());
+        }
+        // An installation's record names it by another spelling of the same path.
+        let named2 = file("max/bbh/1.6.0.unreviewed.sim", true);
+        assert_eq!(sweep_unreviewed(root, &[root.join("max/./bbh/1.6.0.unreviewed.sim")]), 1);
+        assert!(named2.exists());
+        assert!(!named.exists(), "no longer named");
+    }
+
+    /// A download sweeps after it worked: an old unnamed copy goes, and the copy just written,
+    /// named by no installation yet, stays.
+    #[test]
+    fn a_download_sweeps_and_keeps_its_own_copy() {
+        use std::sync::{atomic::AtomicBool, Arc};
+        let tmp = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - UNREVIEWED_GRACE - std::time::Duration::from_secs(3600);
+        let stale = tmp.path().join("max/bbh/1.1.0.unreviewed.sim");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, "x").unwrap();
+        std::fs::File::options().write(true).open(&stale).unwrap().set_modified(old).unwrap();
+        let (client, _heads) = unreviewed_cactarium("bbh", 4, true, false, Arc::new(AtomicBool::new(false)));
+        let mut asked = false;
+        let path = fetch_and_sweep(&client, tmp.path(), "max/bbh@1", || {
+            asked = true;
+            Vec::new()
+        })
+        .unwrap();
+        assert!(asked);
+        assert_eq!(path, tmp.path().join("max/bbh/1.2.0.unreviewed.sim"));
+        assert!(path.is_file());
+        assert!(!stale.exists());
     }
 
     /// The inputs' repository is read from a version awaiting review with a warning, and a

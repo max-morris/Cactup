@@ -78,23 +78,18 @@ cactup -I et-gpu config show tutorial-gpu
 
 `runs on: gpu` and `gpu: true` came from the flavor's header, and cactup
 holds simulations to them. Ask for a CPU partition, `-q debug`, and cactup
-refuses. (It creates the simulation before checking the queue, so try it
-with a throwaway name.)
+refuses:
 
 ```{code-cell} ipython3
 %%shell --expect-fail
 cactup -I et-gpu sim submit gpu-try ~/et-gpu/arrangements/Cottonmouth/CottonmouthZ4c4m/test/linear_wave_z4c.par --config tutorial-gpu -q debug
 ```
 
-`--force-queue` would override the check: for an executable that doesn't
-need a GPU after all, or a queue that the machine's entry gets wrong. Here it
-would only start a GPU program on a node without one. Delete the throwaway
-simulation:
-
-```{code-cell} ipython3
-%%shell
-cactup -I et-gpu sim delete gpu-try
-```
+cactup made the simulation before it checked the queue, and keeps it, as
+the error's last lines say. `--force-queue` would override the check: for an
+executable that doesn't need a GPU after all, or a queue that the machine's
+entry gets wrong. Here it would only start a GPU program on a node without
+one.
 
 Without `-q`, a simulation goes to its config's default queue, which the
 header also set (`default queue: gpu`), rather than the machine's (`debug`,
@@ -110,7 +105,8 @@ So this time SLURM refuses the job, not cactup. (This submit leaves out
 `--config`, too: `tutorial-gpu` is the only config that `et-gpu` has, so it
 is that installation's *active* config, the one that `sim` commands use by
 default.
-More on that below.)
+More on that below.) It names the same parameter file as before, so it uses
+`gpu-try` as the first submit left it, never started:
 
 ```{code-cell} ipython3
 %%shell --expect-fail
@@ -119,11 +115,11 @@ cactup -I et-gpu sim submit gpu-try ~/et-gpu/arrangements/Cottonmouth/Cottonmout
 
 cactup does its part of a submit before SLURM sees the job: it makes the
 simulation, then its first restart (`output-0000`, with the batch script),
-and only then hands the script to `sbatch`. When SLURM refuses, all of
-that stays, with no job behind it. `sim list` shows such a simulation as
-ACTIVE, the state of one whose current restart is set up but has no job
-queued or running. Delete it as well. (`sim delete` moves a simulation to a
-`TRASH` directory beside the others, where you can still look at it.)
+and only then hands the script to `sbatch`. When SLURM refuses, cactup takes
+the restart back, since no job is behind it, and keeps the simulation for a
+submit that works. `sim list` shows it INACTIVE: it has never run. Delete
+it. (`sim delete` moves a simulation to a `TRASH` directory beside the
+others, where you can still look at it.)
 
 ```{code-cell} ipython3
 %%shell

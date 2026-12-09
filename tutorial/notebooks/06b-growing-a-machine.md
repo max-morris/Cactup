@@ -100,9 +100,8 @@ cactup sim submit q1 ~/Cactus/arrangements/CarpetX/WaveToyX/test/radiative.par -
 The `tutorial` config was built from an optionlist whose header lists the
 queues that its executables suit (`[cactup.runs-on]`, notebook 4b), and the
 config recorded that list when it was built. A queue added since is not on
-it. `--force-queue` overrides the check. The simulation exists already
-(cactup created it before checking the queue), so this time no parameter
-file:
+it. `--force-queue` overrides the check. The refused submit made `q1` and
+kept it, as its error says, so this time no parameter file:
 
 ```{code-cell} ipython3
 %%shell

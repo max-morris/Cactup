@@ -254,6 +254,34 @@ refetch` will never move it. Every pinned download is checked against its
 hash: a file that has changed on the server since is refused, and the old
 copy, if any, stays.
 
+### A .sim in place of a parfile
+
+With the sources already built, a `.sim` goes wherever a parfile goes:
+
+```sh
+cactup sim submit bbh bbh.sim -n 2
+cactup sim run bbh bbh.sim
+cactup sim create bbh bbh.sim
+```
+
+The config (`--config`, else the active one) must have been built from the
+file's code: every thorn that the file builds is in the thornlist that the
+config was built from, from the same repository, and each pinned repository
+was at its commit, with no uncommitted changes, when the config was built.
+An installation made from the file passes as long as it still matches it,
+and so does any other installation that happens to. When the config does
+not match, the command says how and makes nothing; `cactup import` builds the
+file at its pins instead, and `--no-sim-check` uses the config anyway. To
+replace an existing simulation with one made from the file, pass
+`--overwrite`, as with a parfile; `-f` implies both.
+
+The file's inputs are settled as `import` settles them, except that there is
+no `--input`: each is downloaded, or taken from your knob of that name
+(`cactup knob -c KNOB VALUE`), or asked for. Its suggested tasks, CPUs and
+GPUs per task and wall time fill in the options that you don't give. All of
+this happens before anything is made, and again when the same command is
+run after a failed start, before it uses the simulation that it made.
+
 ## Cactarium
 
 cactup talks to `https://cactarium.cct.lsu.edu` unless the `cactarium-url`
@@ -398,8 +426,9 @@ A sim awaiting review downloads to
 `~/.cactup/simfiles/<owner>/<name>/[<sim>/]<version>.unreviewed.sim`
 (`<sim>/` only for one sim of a multi-sim entry).
 When Cactarium cannot be asked, `cactup import` uses the cached copy of an
-approved version and never one of these. Once the version is approved, its next
-download replaces the unreviewed copy.
+approved version and never one of these. An unreviewed copy is kept while an
+installation made from it exists; once none does, a later sim download deletes
+it (after a week, so an import in progress keeps its copy).
 
 A stack release is installed as it was frozen: nothing is resolved. After
 `install` and `inst refetch --release` to a stack, once their own output is
@@ -565,8 +594,10 @@ needed: those brought in as dependencies, never named by you, that no
 remaining package depends on, down the chain. A package that you named at any
 time is never removed this way, nor is one added by a cactup that did not
 record why. Any base repository that a removed package replaced is restored at
-the commit that the base names, and what a returning base package needs counts
-too. When Cactarium cannot read a returning base repo, `remove` prints
+the commit that the base names, or on its branch, and what a returning base
+package needs counts too. When only that repository's remote can name its
+branch and the remote does not answer, `remove` changes nothing and says to run
+it again once the remote answers. When Cactarium cannot read a returning base repo, `remove` prints
 `Not checked (unreadable): what these returning base repos need:` and a list,
 and each package that it would sweep says `unless a returning base repo needs
 it` in the plan, so the confirmation covers that risk.
@@ -607,7 +638,10 @@ installation, as information only. `cactup inst show` lists the overrides too.
 
 `cactup claims check` looks at the installed packages as they are: forks
 installed beside their upstream, incompatible packages, a thorn name enabled
-twice, CCL requirements that no installed thorn meets, dependencies that
+twice, CCL requirements that no installed thorn meets (headers included:
+a header that a thorn includes counts only when a thorn of an installed or
+registered package provides it, and that thorn is not optional to the one
+including it), dependencies that
 nothing installed meets (a release outside the range, thorns not enabled),
 and `satisfies` overrides naming a repo that is not installed. It prints one
 line for each problem, with the way past, and changes nothing. What it could
