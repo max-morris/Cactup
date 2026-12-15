@@ -10,6 +10,7 @@
 
 use super::Ctx;
 use crate::args::{Args, Commands, ImportArgs, InstallArgs, SimCommand};
+use crate::bundle::Bundle;
 #[cfg(test)]
 use crate::args::{StartFlags, TopologyFlags, UniverseFlags};
 use crate::installation::Installation;
@@ -22,6 +23,7 @@ use colored::Colorize;
 use indexmap::IndexMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub fn dispatch(ctx: &Ctx, args: ImportArgs) -> Res<()> {
     let mut summary = Summary::default();
@@ -111,9 +113,18 @@ impl Summary {
 /// The steps of `cactup import`, each recorded in `summary` as it is done.
 fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
     summary.at("reading the file");
-    let path = match source_of(&args.simfile)? {
-        Source::File(path) => path,
-        Source::Published(req) => download_published(ctx, &req)?,
+    // A bundle's own path is what a message names: the copy of its .sim is
+    // not enough to import from.
+    let (path, named, bundle) = match source_of(&args.simfile)? {
+        Source::File(file) if crate::bundle::is_bundle(&file) => {
+            let bundle = Bundle::open(&file, &crate::inputs::inputs_dir(ctx)?)?;
+            (bundle.keep_simfile(&crate::CACTUP_ROOT.join("simfiles"))?, file, Some(Arc::new(bundle)))
+        }
+        Source::File(path) => (path.clone(), path, None),
+        Source::Published(req) => {
+            let path = download_published(ctx, &req)?;
+            (path.clone(), path, None)
+        }
     };
     let sim_file = read_sim_file(&path)?;
     let name = sim_file.sim.name.clone();
@@ -156,8 +167,12 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
 
     // 1. The inputs, before anything long runs.
     summary.at("getting the inputs");
-    let repo = repo_source(ctx, &sim_file, &args.inputs, Asker::Import)?;
-    let knobs = settle_inputs(ctx, &sim_file.inputs, &args.inputs, interactive, args.yes, repo.as_ref(), Asker::Import)?;
+    let repo = match bundle.as_ref().and_then(|b| b.repo_source()) {
+        Some(repo) => Some(repo),
+        None => repo_source(ctx, &sim_file, &args.inputs, Asker::Import)?,
+    };
+    let source = Fetching { repo: repo.as_ref(), bundle: bundle.as_deref() };
+    let knobs = settle_inputs(ctx, &sim_file.inputs, &args.inputs, interactive, args.yes, source, Asker::Import)?;
 
     // 2. The sources, at their pins.
     summary.at("fetching the sources");
@@ -169,12 +184,12 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
         Some(alias) if in_place => {
             let inst = Installation::resolve(&inst_ctx)?;
             // A refetch that stops may have moved some repos already.
-            let remaining = refetch_to_pins(&inst_ctx, &inst, &path, &sim_file).inspect_err(|_| {
+            let remaining = refetch_to_pins(&inst_ctx, &inst, &path, &sim_file, bundle.clone()).inspect_err(|_| {
                 summary.did("installation", format!("{} refetch stopped part way", alias.bold()));
             })?;
             if !remaining.is_empty() {
                 summary.did("installation", format!("{} refetched, but it still differs from the file", alias.bold()));
-                bail!("{}", still_differs(&inst, &remaining, &path, &sim_file));
+                bail!("{}", still_differs(&inst, &remaining, &named, &sim_file));
             }
             summary.did("installation", format!("{} refetched to the commits pinned by the file", alias.bold()));
         }
@@ -196,6 +211,7 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
                     symlink_prefix: None,
                     symlink_name: None,
                     inputs_settled: true,
+                    bundle: bundle.clone(),
                 },
             );
             // Its tree may be there in part, not registered; the same
@@ -222,6 +238,8 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
         }
     }
     let ctx = inst_ctx;
+    // All of it is in place; its unpacked copy need not sit out the build.
+    drop(bundle);
 
     // 3. The build: in the foreground, or queued and waited for.
     summary.at("building");
@@ -319,7 +337,13 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
 /// add` put on the installation stay. A hand-edited live thornlist is
 /// replaced (the refetch keeps a copy); a repo with uncommitted changes is
 /// left as it is, and stops the import.
-fn refetch_to_pins(ctx: &Ctx, inst: &Installation, path: &Path, sim_file: &SimFile) -> Res<Vec<String>> {
+fn refetch_to_pins(
+    ctx: &Ctx,
+    inst: &Installation,
+    path: &Path,
+    sim_file: &SimFile,
+    bundle: Option<Arc<Bundle>>,
+) -> Res<Vec<String>> {
     let (content, _) = super::install::pinned_thornlist(sim_file, path)?;
     let imports = inst.root.join("imports");
     std::fs::create_dir_all(&imports).with_context(|| format!("Failed to create '{}'", imports.display()))?;
@@ -338,6 +362,7 @@ fn refetch_to_pins(ctx: &Ctx, inst: &Installation, path: &Path, sim_file: &SimFi
             prune: false,
             silent: false,
             dry_run: false,
+            bundle,
         },
     )?;
     differences(inst, sim_file)
@@ -543,6 +568,7 @@ fn compare(
 
 /// `.sim` file `file`, parsed.
 pub(crate) fn read_sim_file(file: &Path) -> Res<SimFile> {
+    crate::bundle::refuse(file)?;
     let text = std::fs::read_to_string(file).with_context(|| format!("Failed to read '{}'", file.display()))?;
     SimFile::from_toml(&text).map_err(|e| anyhow!("'{}': {e}", file.display()))
 }
@@ -567,9 +593,10 @@ pub(crate) fn fill_run_hints(
     Ok(())
 }
 
-/// Whether `path` names a `.sim` file rather than a parfile.
+/// Whether `path` names a `.sim` file rather than a parfile. A bundle of one
+/// counts: [`read_sim_file`] then says what to do with it.
 pub(crate) fn is_sim_file(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "sim")
+    path.extension().is_some_and(|e| e == "sim") || path.to_string_lossy().ends_with(crate::bundle::EXTENSION)
 }
 
 /// The simulation of import step 4: the one named `name` when the same
@@ -687,7 +714,8 @@ pub(crate) fn sim_file_for_config(
         println!("{} {head}\n  {lines}{made}", "note:".yellow().bold());
     }
     let repo = repo_source(ctx, sim_file, &[], Asker::Start)?;
-    settle_inputs(ctx, &sim_file.inputs, &[], std::io::stdin().is_terminal(), false, repo.as_ref(), Asker::Start)
+    let source = Fetching { repo: repo.as_ref(), bundle: None };
+    settle_inputs(ctx, &sim_file.inputs, &[], std::io::stdin().is_terminal(), false, source, Asker::Start)
 }
 
 /// `word` as it can be pasted into a shell and read back as itself: bare when
@@ -697,25 +725,30 @@ fn paste_word(word: &str) -> String {
     if plain { word.to_owned() } else { crate::sim::start::shell_quote(word) }
 }
 
-/// What `import`'s argument names: a `.sim` file, or a sim published on
-/// Cactarium.
+/// What `import`'s argument names: a `.sim` file (or a bundle of one), or a
+/// sim published on Cactarium.
 #[derive(Debug, PartialEq, Eq)]
-enum Source {
+pub(super) enum Source {
     File(PathBuf),
     Published(String),
 }
 
 /// A file when one is there. Otherwise a published sim when the argument
-/// has a `/`, does not end in `.sim` and does not start like a path (`/`,
+/// has a `/`, does not end in `.sim` or `.sim.gz` and does not start like a path (`/`,
 /// `.`, `~`); a mistyped reference (`Max/bbh`) then fails with what is wrong
 /// with it, not with "no such file". Anything else is a missing file. A sim
 /// name may hold a `.`, so a `.sim` that is not at the end does not make it
 /// a path.
-fn source_of(arg: &Path) -> Res<Source> {
+pub(super) fn source_of(arg: &Path) -> Res<Source> {
     let text = arg.to_string_lossy();
     match std::fs::canonicalize(arg) {
         Ok(path) => Ok(Source::File(path)),
-        Err(_) if text.contains('/') && !text.ends_with(".sim") && !text.starts_with(['/', '.', '~']) => {
+        Err(_)
+            if text.contains('/')
+                && !text.ends_with(".sim")
+                && !text.ends_with(crate::bundle::EXTENSION)
+                && !text.starts_with(['/', '.', '~']) =>
+        {
             Ok(Source::Published(text.into_owned()))
         }
         Err(e) => Err(e).with_context(|| format!("Failed to find '{}'", arg.display())),
@@ -1124,7 +1157,7 @@ pub(crate) fn repo_source(
 
 /// [`repo_source`] for the version `slug` names, as `client` is told it. One awaiting review
 /// is warned about (once: a published import already did).
-fn repo_source_at(client: &crate::cactarium::Client, slug: &impl std::fmt::Display) -> Res<crate::inputs::RepoSource> {
+pub(super) fn repo_source_at(client: &crate::cactarium::Client, slug: &impl std::fmt::Display) -> Res<crate::inputs::RepoSource> {
     let resolved = client.resolve(&slug.to_string(), "sim")?;
     if resolved.kind != "sim" {
         bail!("{} is a {}, not a sim", resolved.slug, resolved.kind);
@@ -1158,13 +1191,21 @@ impl Asker {
     }
 }
 
+/// Where fetched inputs come from, besides their URLs.
+#[derive(Clone, Copy, Default)]
+struct Fetching<'a> {
+    /// The repository of the `repo-file` ones.
+    repo: Option<&'a crate::inputs::RepoSource>,
+    bundle: Option<&'a Bundle>,
+}
+
 fn settle_inputs(
     ctx: &Ctx,
     inputs: &[Input],
     given: &[String],
     interactive: bool,
     yes: bool,
-    repo: Option<&crate::inputs::RepoSource>,
+    from: Fetching,
     asker: Asker,
 ) -> Res<IndexMap<String, String>> {
     let mut given_values = IndexMap::new();
@@ -1193,7 +1234,7 @@ fn settle_inputs(
             if dir.is_none() {
                 dir = Some(crate::inputs::inputs_dir(ctx)?);
             }
-            let value = crate::inputs::fetch(dir.as_deref().expect("set above"), input, &policy, repo)
+            let value = crate::inputs::fetch(dir.as_deref().expect("set above"), input, &policy, from.repo, from.bundle)
                 .with_context(|| format!("Failed to fetch input {}", input.knob))?;
             println!("  {} = {}", input.knob, value.display());
             Some(value.display().to_string())
@@ -1515,10 +1556,10 @@ pub(crate) mod tests {
         std::fs::write(inst.source_thornlist(), "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n").unwrap();
         let file = tmp.path().join("bhns.sim");
 
-        let left = refetch_to_pins(&ctx, &inst, &file, &sim(v1)).unwrap_or_else(|e| panic!("{e:#}"));
+        let left = refetch_to_pins(&ctx, &inst, &file, &sim(v1), None).unwrap_or_else(|e| panic!("{e:#}"));
         assert!(left.is_empty(), "{left:?}");
         assert_eq!(std::fs::read_to_string(root.join("Cactus/Makefile")).unwrap(), "v1\n");
-        let left = refetch_to_pins(&ctx, &inst, &file, &sim(v2)).unwrap_or_else(|e| panic!("{e:#}"));
+        let left = refetch_to_pins(&ctx, &inst, &file, &sim(v2), None).unwrap_or_else(|e| panic!("{e:#}"));
         assert!(left.is_empty(), "{left:?}");
         assert_eq!(std::fs::read_to_string(root.join("Cactus/Makefile")).unwrap(), "v2\n");
         assert!(differences(&inst, &sim(v2)).unwrap().is_empty());
@@ -1526,7 +1567,7 @@ pub(crate) mod tests {
         std::fs::write(root.join("Cactus/repos/carpetx/Makefile"), "edited\n").unwrap();
         // The repo with uncommitted changes stays as it was, and is what
         // still differs; the message says how to refetch over it.
-        let left = refetch_to_pins(&ctx, &inst, &file, &sim(v1)).unwrap_or_else(|e| panic!("{e:#}"));
+        let left = refetch_to_pins(&ctx, &inst, &file, &sim(v1), None).unwrap_or_else(|e| panic!("{e:#}"));
         assert_eq!(left, ["carpetx has uncommitted changes there"]);
         assert_eq!(std::fs::read_to_string(root.join("Cactus/repos/carpetx/Makefile")).unwrap(), "edited\n");
         let said = still_differs(&inst, &left, &file, &sim(v1));
@@ -1554,7 +1595,7 @@ pub(crate) mod tests {
         assert_eq!(summary.next_after_failure().as_deref(), Some("Run the same import again once that is fixed."));
     }
 
-    fn ctx(dir: &std::path::Path) -> Ctx {
+    pub(crate) fn ctx(dir: &std::path::Path) -> Ctx {
         Ctx {
             globals: crate::args::GlobalOpts {
                 verbose: false,
@@ -1593,7 +1634,7 @@ pub(crate) mod tests {
         let ctx = ctx(tmp.path());
         let inputs = [input("kadath-initial-data"), input("eos-table")];
 
-        let err = format!("{:#}", settle_inputs(&ctx, &inputs, &[], false, false, None, Asker::Import).unwrap_err());
+        let err = format!("{:#}", settle_inputs(&ctx, &inputs, &[], false, false, Fetching::default(), Asker::Import).unwrap_err());
         assert!(
             err.contains("kadath-initial-data") && err.contains("eos-table") && err.contains("--input"),
             "{err}"
@@ -1606,13 +1647,13 @@ pub(crate) mod tests {
             })
             .unwrap();
         let knobs =
-            settle_inputs(&ctx, &inputs, &["kadath-initial-data=/id/bhns.info".to_owned()], false, false, None, Asker::Import)
+            settle_inputs(&ctx, &inputs, &["kadath-initial-data=/id/bhns.info".to_owned()], false, false, Fetching::default(), Asker::Import)
                 .unwrap();
         assert_eq!(knobs.len(), 1, "the global eos-table is used as is, not copied: {knobs:?}");
         assert_eq!(knobs["kadath-initial-data"], "/id/bhns.info");
 
         let err =
-            format!("{:#}", settle_inputs(&ctx, &inputs, &["nope=1".to_owned()], false, false, None, Asker::Import).unwrap_err());
+            format!("{:#}", settle_inputs(&ctx, &inputs, &["nope=1".to_owned()], false, false, Fetching::default(), Asker::Import).unwrap_err());
         assert!(err.contains("no input nope"), "{err}");
     }
 
@@ -1942,7 +1983,7 @@ pub(crate) mod tests {
         for published in ["max/bbh", "max/bbh@1", "et/cottonmouth-sims/qc0-z4c@~2026.5", "et/x/bhns.gw230529", "max/a.sims", "Max/bbh"] {
             assert_eq!(source_of(Path::new(published)).unwrap(), Source::Published(published.to_owned()), "{published}");
         }
-        for path in ["runs/qc0.sim", "bbh.sim", "./x/y", "/no/such/path", "~/x/y", "bbh"] {
+        for path in ["runs/qc0.sim", "runs/qc0-1.0.0.sim.gz", "bbh.sim", "./x/y", "/no/such/path", "~/x/y", "bbh"] {
             assert!(source_of(Path::new(path)).is_err(), "{path}");
         }
         // A mistyped reference says what is wrong with it.

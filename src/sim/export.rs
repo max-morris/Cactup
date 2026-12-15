@@ -818,6 +818,7 @@ fn git_repos(list: &thornlist::Thornlist) -> Vec<GitRepo> {
 /// veteran works with — its thornlist, with every pinned repo pinned by
 /// `!REPO_COMMIT`, and its parfile — both under the names they carried.
 pub fn unpack(file: &Path, dir: &Path, force: bool) -> Res<()> {
+    crate::bundle::refuse(file)?;
     let text = std::fs::read_to_string(file).with_context(|| format!("Failed to read '{}'", file.display()))?;
     let sim = SimFile::from_toml(&text).map_err(|e| anyhow!("'{}': {e}", file.display()))?;
     let pin_failed = || format!("Failed to pin the thornlist in '{}'", file.display());

@@ -230,6 +230,9 @@ permissions that they have, so a shared Cactus tree stays readable by its group.
   cactup --mdb-path ~/cactup-mdb machine list
   ```
 
+- To **import a simulation** on such a host, make a bundle of it elsewhere with
+  `cactup bundle import`; see
+  [Importing where there is no internet access](sharing-simulations.html#importing-where-there-is-no-internet-access).
 - **Compute nodes never need network access.** Jobs neither check for
   updates nor refresh the machine database.
 

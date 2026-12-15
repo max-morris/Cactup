@@ -19,6 +19,7 @@
 //! whole, so an interrupted import leaves no half-made tree for the next one
 //! to trust.
 
+use crate::bundle::Bundle;
 use crate::Res;
 use anyhow::{anyhow, bail, Context};
 use cactup_ecosystem_common::sim::{ArchiveKind, Fixup, Input};
@@ -91,7 +92,15 @@ impl SizePolicy {
 /// progress for the whole input, named for its knob (downloading, checking,
 /// unpacking), left in the scrollback as one green line saying what
 /// happened; a size question comes first, before anything is drawn.
-pub fn fetch(dir: &Path, input: &Input, policy: &SizePolicy, repo: Option<&RepoSource>) -> Res<PathBuf> {
+///
+/// With `bundle`, a file that it holds is taken from it; nothing else differs.
+pub fn fetch(
+    dir: &Path,
+    input: &Input,
+    policy: &SizePolicy,
+    repo: Option<&RepoSource>,
+    bundle: Option<&Bundle>,
+) -> Res<PathBuf> {
     if let Some(file) = &input.repo_file {
         let repo = repo.ok_or_else(|| {
             anyhow!(
@@ -99,13 +108,16 @@ pub fn fetch(dir: &Path, input: &Input, policy: &SizePolicy, repo: Option<&RepoS
                 input.knob
             )
         })?;
-        return fetch_from_repo(dir, input, file, repo);
+        return fetch_from_repo(dir, input, file, repo, bundle.map_or(&[], |b| b.packs(&repo.commit)));
     }
     let url = input.url.as_deref().ok_or_else(|| anyhow!("Input {} has no URL to fetch", input.knob))?;
     if let Some(done) = already_fetched(dir, input, url, input.sha256.as_deref().unwrap_or(""))? {
         return Ok(done);
     }
-    let limit = confirm_size(url, policy)?;
+    let from = match bundle.and_then(|b| b.input(url)) {
+        Some(file) => From::Bundle(file),
+        None => From::Url(confirm_size(url, policy)?),
+    };
     let (progress, renderer) =
         crate::manifest::setup_prodash_with(Some(crate::manifest::progress_level_filter(1)), true);
     let layout = crate::progress::Layout::for_names([input.knob.as_str()]);
@@ -113,7 +125,7 @@ pub fn fetch(dir: &Path, input: &Input, policy: &SizePolicy, repo: Option<&RepoS
     let fetched = if input.unpack {
         let expected = input.sha256.as_deref().unwrap_or("");
         unpacked(dir, input, expected, url, &mut line, |trees, line| {
-            let archive = download(trees, url, limit, line)?;
+            let archive = obtain(trees, url, &from, line)?;
             line.phase("checking");
             let actual = crate::update::sha256_hex_counting(archive.path(), line)?;
             if !actual.eq_ignore_ascii_case(expected) {
@@ -122,7 +134,7 @@ pub fn fetch(dir: &Path, input: &Input, policy: &SizePolicy, repo: Option<&RepoS
             Ok(archive.into_temp_path())
         })
     } else {
-        fetch_file(dir, url, input.sha256.as_deref(), limit, &mut line)
+        fetch_file(dir, url, input.sha256.as_deref(), &from, &mut line)
     };
     if let Ok((_, done)) = &fetched {
         line.succeeded(done.clone());
@@ -136,6 +148,71 @@ pub fn fetch(dir: &Path, input: &Input, policy: &SizePolicy, repo: Option<&RepoS
     Ok(value)
 }
 
+/// Where the bytes of an input's URL are read from.
+enum From<'a> {
+    /// The URL itself, no more than this much of it.
+    Url(Option<u64>),
+    /// A bundle's copy of them.
+    Bundle(&'a Path),
+}
+
+/// What `url` serves, read `from` there into a temporary file in `dir`.
+fn obtain(dir: &Path, url: &str, from: &From, line: &mut crate::progress::Line) -> Res<tempfile::NamedTempFile> {
+    match from {
+        From::Url(limit) => download(dir, url, *limit, line),
+        From::Bundle(file) => {
+            let mut temp = tempfile::NamedTempFile::new_in(dir).context("Failed to create a file for the input")?;
+            line.phase("copying");
+            crate::fetch::download::copy_to(file, temp.as_file_mut(), line)?;
+            Ok(temp)
+        }
+    }
+}
+
+/// Download what `input`'s `url` serves to `dest`, for a bundle: as the
+/// server sends it, checked against the hash that the `.sim` records.
+pub fn download_for_bundle(dest: &Path, input: &Input, url: &str, policy: &SizePolicy) -> Res<()> {
+    let dir = dest.parent().expect("a member has a directory");
+    std::fs::create_dir_all(dir).with_context(|| format!("Failed to create '{}'", dir.display()))?;
+    let limit = confirm_size(url, policy)?;
+    let (progress, renderer) =
+        crate::manifest::setup_prodash_with(Some(crate::manifest::progress_level_filter(1)), true);
+    let layout = crate::progress::Layout::for_names([input.knob.as_str()]);
+    let mut line = crate::progress::Line::counting(progress.add_child(input.knob.clone()), &input.knob, layout);
+    let fetched = (|| -> Res<()> {
+        let temp = download(dir, url, limit, &mut line)?;
+        let size = crate::progress::bytes(temp.as_file().metadata()?.len() as usize);
+        if let Some(expected) = &input.sha256 {
+            line.phase("checking");
+            let actual = crate::update::sha256_hex_counting(temp.path(), &mut line)?;
+            if !actual.eq_ignore_ascii_case(expected) {
+                bail!("The download of {} has SHA-256 {actual}, but the .sim records {expected}", crate::fetch::git::redacted(url));
+            }
+        }
+        temp.persist(dest).with_context(|| format!("Failed to save '{}'", dest.display()))?;
+        line.succeeded(format!("downloaded {size}"));
+        Ok(())
+    })();
+    drop(line);
+    renderer.shutdown_and_wait();
+    fetched
+}
+
+/// Unpack the bundle `file` into the empty directory `dest`, as an input's
+/// archive is unpacked: nothing of it can land outside.
+pub fn unpack_bundle(file: &Path, dest: &Path) -> Res<()> {
+    let name = file_name(&file.to_string_lossy());
+    let (progress, renderer) =
+        crate::manifest::setup_prodash_with(Some(crate::manifest::progress_level_filter(1)), true);
+    let layout = crate::progress::Layout::for_names([name.as_str()]);
+    let mut line = crate::progress::Line::counting(progress.add_child(name.clone()), &name, layout);
+    line.phase("unpacking");
+    let unpacked = unpack(file, ArchiveKind::TarGz, dest, &name, &mut line);
+    drop(line);
+    renderer.shutdown_and_wait();
+    unpacked.map(drop)
+}
+
 /// Where a simulation's `repo-file` inputs come from: the repository
 /// that Cactarium publishes it from, at the version's commit.
 pub struct RepoSource {
@@ -145,8 +222,9 @@ pub struct RepoSource {
 
 /// A `repo-file` input: that file of the simulation's repository at its
 /// commit (which pins the content: no hash), kept at
-/// `<dir>/repo/<commit>/<path>`, or unpacked like an archive download.
-fn fetch_from_repo(dir: &Path, input: &Input, file: &str, repo: &RepoSource) -> Res<PathBuf> {
+/// `<dir>/repo/<commit>/<path>`, or unpacked like an archive download. The
+/// commit comes from `packs`, a bundle's, when there are any.
+fn fetch_from_repo(dir: &Path, input: &Input, file: &str, repo: &RepoSource, packs: &[PathBuf]) -> Res<PathBuf> {
     let identity = format!("repo:{}:{file}", repo.commit);
     let kept = dir.join("repo").join(&repo.commit).join(file);
     if !input.unpack && kept.is_file() {
@@ -165,12 +243,12 @@ fn fetch_from_repo(dir: &Path, input: &Input, file: &str, repo: &RepoSource) -> 
         unpacked(dir, input, &identity, file, &mut line, |trees, line| {
             line.phase("fetching");
             let temp = tempfile::NamedTempFile::new_in(trees).context("Failed to create a file for the archive")?.into_temp_path();
-            crate::fetch::git::file_at_commit(&repo.url, &repo.commit, file, &temp, line)?;
+            crate::fetch::git::file_at_commit(&repo.url, &repo.commit, file, packs, &temp, line)?;
             Ok(temp)
         })
     } else {
         line.phase("fetching");
-        crate::fetch::git::file_at_commit(&repo.url, &repo.commit, file, &kept, &mut line)
+        crate::fetch::git::file_at_commit(&repo.url, &repo.commit, file, packs, &kept, &mut line)
             .map(|()| (kept.clone(), format!("fetched {file} at {}", &repo.commit[..12.min(repo.commit.len())])))
     };
     if let Ok((_, done)) = &fetched {
@@ -219,11 +297,11 @@ fn fetch_file(
     dir: &Path,
     url: &str,
     sha256: Option<&str>,
-    limit: Option<u64>,
+    from: &From,
     line: &mut crate::progress::Line,
 ) -> Res<(PathBuf, String)> {
     std::fs::create_dir_all(dir).with_context(|| format!("Failed to create '{}'", dir.display()))?;
-    let temp = download(dir, url, limit, line)?;
+    let temp = obtain(dir, url, from, line)?;
     line.phase("checking");
     let actual = crate::update::sha256_hex_counting(temp.path(), line)?;
     if let Some(expected) = sha256
@@ -235,7 +313,8 @@ fn fetch_file(
     std::fs::create_dir_all(&hash_dir).with_context(|| format!("Failed to create '{}'", hash_dir.display()))?;
     let dest = hash_dir.join(file_name(url));
     temp.persist(&dest).with_context(|| format!("Failed to save '{}'", dest.display()))?;
-    Ok((dest.clone(), format!("downloaded to '{}'", dest.display())))
+    let how = if matches!(from, From::Bundle(_)) { "copied" } else { "downloaded" };
+    Ok((dest.clone(), format!("{how} to '{}'", dest.display())))
 }
 
 /// An archive input: its tree at `<dir>/unpacked/<key>/`, made once — the
@@ -338,7 +417,7 @@ pub fn tree_key(identity: &str, input: &Input) -> String {
 }
 
 /// The last segment of `url`'s path, for naming what it downloads.
-fn file_name(url: &str) -> String {
+pub(crate) fn file_name(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("input").to_owned()
 }
@@ -487,7 +566,7 @@ fn resolves_inside(root: &Path, link: &Path, target: &Path) -> bool {
 /// `dest/rel` (a member path the `.sim` names), reached through no link:
 /// each directory on the way must be a real directory, and the path itself
 /// must exist. Returns it with its own metadata (not followed).
-fn within(dest: &Path, rel: &Path) -> Res<(PathBuf, std::fs::Metadata)> {
+pub(crate) fn within(dest: &Path, rel: &Path) -> Res<(PathBuf, std::fs::Metadata)> {
     let mut at = dest.to_owned();
     let parts: Vec<_> = rel.components().collect();
     for (i, part) in parts.iter().enumerate() {
@@ -1142,7 +1221,7 @@ mod tests {
         // HEAD for the size, then GET.
         let (base, server) = serve(vec![("*", archive.clone())], 2);
         let input = input(format!("{base}/bhns_gw230529_ID.tar.gz"), &archive);
-        let value = fetch(dir.path(), &input, &quiet(), None).unwrap();
+        let value = fetch(dir.path(), &input, &quiet(), None, None).unwrap();
         server.join().unwrap();
         let tree = dir.path().join("unpacked").join(tree_key(&sha(&archive), &input));
         assert_eq!(value, tree.join("bhns_gw230529_ID/X.info"));
@@ -1154,7 +1233,7 @@ mod tests {
         let leftovers: Vec<_> = std::fs::read_dir(dir.path().join("unpacked")).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(leftovers.len(), 1, "{leftovers:?}");
         // Reused: nobody is listening any more.
-        assert_eq!(fetch(dir.path(), &input, &quiet(), None).unwrap(), value);
+        assert_eq!(fetch(dir.path(), &input, &quiet(), None, None).unwrap(), value);
         // Different fixups make a different tree.
         let mut other = input.clone();
         other.fixups.clear();
@@ -1171,7 +1250,7 @@ mod tests {
             let (base, server) = serve(vec![("*", archive.clone())], 2);
             let mut input = input(format!("{base}/id.tar.gz"), &archive);
             edit(&mut input);
-            let err = format!("{:#}", fetch(dir.path(), &input, &quiet(), None).unwrap_err());
+            let err = format!("{:#}", fetch(dir.path(), &input, &quiet(), None, None).unwrap_err());
             assert!(err.contains(expect), "{err}");
             server.join().unwrap();
             let trees: Vec<_> = std::fs::read_dir(dir.path().join("unpacked")).unwrap().flatten().map(|e| e.file_name()).collect();
@@ -1282,7 +1361,7 @@ mod tests {
 
         let (base, server) = serve(vec![("*", archive.clone())], 2);
         let good = input(format!("{base}/id.tar.gz"), &archive);
-        let value = fetch(dir.path(), &good, &quiet(), None).unwrap();
+        let value = fetch(dir.path(), &good, &quiet(), None, None).unwrap();
         server.join().unwrap();
         assert!(std::fs::read_to_string(&value).unwrap().contains("/bhns_gw230529_ID/gam2.polytrope"));
         assert_eq!(std::fs::metadata(&value).unwrap().permissions().mode() & 0o777, 0o444, "mode kept");
@@ -1292,7 +1371,7 @@ mod tests {
         std::fs::remove_file(tree.join(COMPLETE_MARKER)).unwrap();
         let (base, server) = serve(vec![("*", archive.clone())], 2);
         let again = Input { url: Some(format!("{base}/id.tar.gz")), ..good.clone() };
-        assert_eq!(fetch(dir.path(), &again, &quiet(), None).unwrap(), value);
+        assert_eq!(fetch(dir.path(), &again, &quiet(), None, None).unwrap(), value);
         server.join().unwrap();
         assert!(tree.join(COMPLETE_MARKER).is_file());
 
@@ -1301,7 +1380,7 @@ mod tests {
         let mut through = input(format!("{base}/id.tar.gz"), &archive);
         through.fixups[0].file = "alias/X.info".into();
         through.path = None;
-        let err = format!("{:#}", fetch(dir.path(), &through, &quiet(), None).unwrap_err());
+        let err = format!("{:#}", fetch(dir.path(), &through, &quiet(), None, None).unwrap_err());
         assert!(err.contains("not a directory of the archive"), "{err}");
         server.join().unwrap();
     }
@@ -1361,7 +1440,7 @@ mod tests {
 
         let (base, server) = serve(vec![("*", archive.clone())], 2);
         input.url = Some(format!("{base}/bhns_gw230529_ID.tar.gz"));
-        let value = fetch(&dir.path().join("importer"), &input, &quiet(), None).unwrap();
+        let value = fetch(&dir.path().join("importer"), &input, &quiet(), None, None).unwrap();
         server.join().unwrap();
         let tree = value.parent().unwrap().parent().unwrap();
         let expected = format!("eos = {}/bhns_gw230529_ID/gam2.polytrope\nother = 1\n", tree.display());
@@ -1390,9 +1469,9 @@ mod tests {
             repo_file: None,
         };
         let want = sha(&vec![b'x'; 48 << 10]);
-        fetch(dir.path(), &input(want.clone()), &SizePolicy { interactive: false, yes: true, confirm_above: 10 }, None).unwrap();
+        fetch(dir.path(), &input(want.clone()), &SizePolicy { interactive: false, yes: true, confirm_above: 10 }, None, None).unwrap();
         // Without -y and above the threshold: refused before the GET.
-        let err = format!("{:#}", fetch(&dir.path().join("b"), &input(want), &SizePolicy { interactive: false, yes: false, confirm_above: 10 }, None).unwrap_err());
+        let err = format!("{:#}", fetch(&dir.path().join("b"), &input(want), &SizePolicy { interactive: false, yes: false, confirm_above: 10 }, None, None).unwrap_err());
         assert!(err.contains("pass -y"), "{err}");
         drop(server);
     }
@@ -1437,7 +1516,7 @@ mod tests {
         let mut input = input(format!("{base}/a.tar.gz"), &archive);
         input.fixups.clear();
         input.path = None;
-        let err = format!("{:#}", fetch(dir.path(), &input, &quiet(), None).unwrap_err());
+        let err = format!("{:#}", fetch(dir.path(), &input, &quiet(), None, None).unwrap_err());
         assert!(err.contains("keeps for itself"), "{err}");
         server.join().unwrap();
     }
@@ -1468,20 +1547,20 @@ mod tests {
             }],
             repo_file: Some("data/id.tar".into()),
         };
-        let value = fetch(&dir.path().join("inputs"), &archive_input, &quiet(), Some(&repo)).unwrap();
+        let value = fetch(&dir.path().join("inputs"), &archive_input, &quiet(), Some(&repo), None).unwrap();
         let text = std::fs::read_to_string(&value).unwrap();
         assert!(text.contains("/bhns_gw230529_ID/gam2.polytrope") && !text.contains("/path/to/"), "{text}");
         // Reused: no repository needed the second time... but asked for it is fine.
-        assert_eq!(fetch(&dir.path().join("inputs"), &archive_input, &quiet(), Some(&repo)).unwrap(), value);
+        assert_eq!(fetch(&dir.path().join("inputs"), &archive_input, &quiet(), Some(&repo), None).unwrap(), value);
 
         let plain = Input { unpack: false, path: None, fixups: vec![], repo_file: Some("data/notes.txt".into()), ..archive_input.clone() };
-        let kept = fetch(&dir.path().join("inputs"), &plain, &quiet(), Some(&repo)).unwrap();
+        let kept = fetch(&dir.path().join("inputs"), &plain, &quiet(), Some(&repo), None).unwrap();
         assert_eq!(std::fs::read_to_string(kept).unwrap(), "hi\n");
 
-        let err = format!("{:#}", fetch(&dir.path().join("inputs2"), &plain, &quiet(), None).unwrap_err());
+        let err = format!("{:#}", fetch(&dir.path().join("inputs2"), &plain, &quiet(), None, None).unwrap_err());
         assert!(err.contains("own repository"), "{err}");
         let missing = Input { repo_file: Some("data/none.txt".into()), ..plain };
-        let err = format!("{:#}", fetch(&dir.path().join("inputs3"), &missing, &quiet(), Some(&repo)).unwrap_err());
+        let err = format!("{:#}", fetch(&dir.path().join("inputs3"), &missing, &quiet(), Some(&repo), None).unwrap_err());
         assert!(err.contains("has no data/none.txt"), "{err}");
     }
 
@@ -1523,12 +1602,12 @@ mod tests {
         let (base, server) = serve(vec![("*", archive.clone())], 1);
         let input = input(format!("{base}/id.tar.gz"), &archive);
         let strict = SizePolicy { interactive: false, yes: false, confirm_above: 10 };
-        let err = format!("{:#}", fetch(dir.path(), &input, &strict, None).unwrap_err());
+        let err = format!("{:#}", fetch(dir.path(), &input, &strict, None, None).unwrap_err());
         assert!(err.contains("pass -y"), "{err}");
         server.join().unwrap();
         let (base, server) = serve(vec![("*", archive.clone())], 2);
         let input = self::input(format!("{base}/id.tar.gz"), &archive);
-        fetch(dir.path(), &input, &SizePolicy { interactive: false, yes: true, confirm_above: 10 }, None).unwrap();
+        fetch(dir.path(), &input, &SizePolicy { interactive: false, yes: true, confirm_above: 10 }, None, None).unwrap();
         server.join().unwrap();
     }
 }

@@ -61,10 +61,13 @@ static CLIENT: LazyLock<reqwest::blocking::Client> = LazyLock::new(|| {
 /// error and leaves the old file in place. Never extracts an archive —
 /// neither does `handle_wget`. Streams the body in 64 KiB chunks rather than
 /// buffering it whole, reporting bytes (with a percentage and throughput,
-/// when the server sends `Content-Length`) via `progress`.
+/// when the server sends `Content-Length`) via `progress`. With `bundled`, the
+/// file's copy in a bundle ([`crate::bundle`]), that is read instead of the
+/// URL; everything after is the same, the checksum included.
 pub fn download_component(
     install_root: &Path,
     component: &Component,
+    bundled: Option<&Path>,
     progress: &mut impl prodash::Progress,
     cow: &crate::cow::Cow,
 ) -> crate::Res<Downloaded> {
@@ -117,7 +120,10 @@ pub fn download_component(
     super::retry::with_backoff(progress, |progress| {
         let mut tmp_file = std::fs::File::create(&tmp_path)
             .with_context(|| format!("Failed to create '{}'", tmp_path.display()))?;
-        download_to(client(), &fetch_url, &mut tmp_file, progress).map(drop)
+        match bundled {
+            Some(file) => copy_to(file, &mut tmp_file, progress),
+            None => download_to(client(), &fetch_url, &mut tmp_file, progress).map(drop),
+        }
     })?;
     // `!CHECKSUM_SHA256`: a download that is not what the list pins never
     // replaces the file. Not retried: a different file is not a transient
@@ -225,6 +231,41 @@ pub(crate) fn download_to_limited(
     Ok(total)
 }
 
+/// Copy `file`, from a bundle, into `dest` as [`download_to`] downloads into
+/// it: in chunks, counted on `progress`, the interrupt flag polled per chunk.
+pub(crate) fn copy_to(
+    file: &Path,
+    dest: &mut impl std::io::Write,
+    progress: &mut impl prodash::Progress,
+) -> crate::Res<()> {
+    let mut source = std::fs::File::open(file).with_context(|| format!("Failed to open '{}'", file.display()))?;
+    progress.init(
+        source.metadata().ok().map(|m| m.len() as usize),
+        Some(prodash::unit::dynamic_and_mode(
+            prodash::unit::Bytes,
+            prodash::unit::display::Mode::with_throughput().and_percentage(),
+        )),
+    );
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        if gix::interrupt::is_triggered() {
+            bail!("Interrupted");
+        }
+        let n = std::io::Read::read(&mut source, &mut buf).with_context(|| format!("Failed to read '{}'", file.display()))?;
+        if n == 0 {
+            return Ok(());
+        }
+        std::io::Write::write_all(dest, &buf[..n]).with_context(|| format!("Failed to copy '{}'", file.display()))?;
+        progress.inc_by(n);
+    }
+}
+
+/// The URL that `component`, a download, is fetched from: what names it in a
+/// bundle.
+pub(crate) fn component_url(component: &Component) -> Option<String> {
+    component.url.as_deref().map(|url| effective_url(url, &component.checkout))
+}
+
 /// `"$url/$checkout"` (GetComponents lines 2193, 2198, 2221, 2226): a plain
 /// string join, not a URL-aware one. If `checkout` is `.` or empty, the
 /// result ends in a literal `/.` or `/` respectively — GetComponents never
@@ -285,7 +326,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = http_component("file.txt", None);
         c.url = Some(base);
-        let path = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap().path;
+        let path = download_component(dir.path(), &c, None, &mut test_progress(), &crate::cow::Cow::default()).unwrap().path;
         assert_eq!(std::fs::read(&path).unwrap(), b"payload");
 
         let head = server.join().expect("server thread");
@@ -308,7 +349,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = http_component("file.txt", None);
         c.url = Some(base);
-        let path = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap().path;
+        let path = download_component(dir.path(), &c, None, &mut test_progress(), &crate::cow::Cow::default()).unwrap().path;
         assert_eq!(std::fs::read(&path).unwrap(), b"payload");
         assert_eq!(server.join().expect("server thread").len(), 2);
     }
@@ -319,7 +360,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = http_component("file.txt", None);
         c.url = Some(base);
-        let err = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err();
+        let err = download_component(dir.path(), &c, None, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err();
         assert!(format!("{err:#}").contains("404"), "{err:#}");
         assert!(!format!("{err:#}").contains("gave up"), "a 404 is not retried: {err:#}");
         assert_eq!(server.join().expect("server thread").len(), 1);
@@ -340,21 +381,21 @@ mod tests {
         c.checksum = Some(payload_hash.clone());
         let (base, server) = serve_once(b"payload");
         c.url = Some(base.clone());
-        let got = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap();
+        let got = download_component(dir.path(), &c, None, &mut test_progress(), &crate::cow::Cow::default()).unwrap();
         assert!(got.fetched);
         assert_eq!(std::fs::read(&got.path).unwrap(), b"payload");
         server.join().expect("server thread");
 
         // Already there with that content: kept, and no request goes out (no server is listening).
         c.url = Some(base);
-        let kept = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap();
+        let kept = download_component(dir.path(), &c, None, &mut test_progress(), &crate::cow::Cow::default()).unwrap();
         assert!(!kept.fetched);
 
         // A different pin: the download is refused and the file stays as it was.
         let (base, server) = test_server::serve(vec![("*", b"payload".to_vec())], 1);
         c.url = Some(base);
         c.checksum = Some(other);
-        let err = format!("{:#}", download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err());
+        let err = format!("{:#}", download_component(dir.path(), &c, None, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err());
         assert!(err.contains("not the file pinned by the thornlist") && err.contains(&payload_hash), "{err}");
         assert_eq!(server.join().expect("server thread").len(), 1, "a mismatch is not retried");
         assert_eq!(std::fs::read(&got.path).unwrap(), b"payload");
@@ -409,7 +450,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = http_component("file.tar.gz", None);
         c.ty = ComponentType::Ftp;
-        let err = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err();
+        let err = download_component(dir.path(), &c, None, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err();
         let message = format!("{err:#}");
         assert!(message.contains("ftp"), "{message}");
         assert!(message.contains("file.tar.gz"), "{message}");
@@ -420,7 +461,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = http_component("file.tar.gz", None);
         c.ty = ComponentType::Git;
-        let err = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err();
+        let err = download_component(dir.path(), &c, None, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err();
         assert!(format!("{err:#}").contains("caller bug"));
     }
 
@@ -429,7 +470,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = http_component("file.tar.gz", None);
         c.url = None;
-        let err = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err();
+        let err = download_component(dir.path(), &c, None, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err();
         assert!(format!("{err:#}").contains("!URL"));
     }
 }

@@ -1,0 +1,20 @@
+format = 1
+made-by = "0.1.0"
+simfile = "bbh-1.2.0.sim"
+
+[sim-repo]
+url = "https://example.org/sims.git"
+commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+[[repo]]
+url = "https://example.org/sims.git"
+commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+packs = ["repos/0/0.pack"]
+
+[[download]]
+url = "https://example.org/dist/zlib.tar.gz"
+file = "downloads/0/zlib.tar.gz"
+
+[[input]]
+url = "https://example.org/id.tar.gz"
+file = "inputs/0/id.tar.gz"

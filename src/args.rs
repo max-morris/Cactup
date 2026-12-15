@@ -377,6 +377,10 @@ pub(crate) enum Commands {
     // allocation keeps its long form only.
     #[command(mut_arg("allocation", |a| a.short(None)))]
     Import(ImportArgs),
+    // §8.13
+    /// Make a bundle for a machine without internet access
+    #[clap(subcommand)]
+    Bundle(BundleCommand),
     // §8.11
     /// Add Cactarium packages to the active installation
     ///
@@ -738,6 +742,9 @@ pub(crate) struct RefetchArgs {
     /// Show what would happen and change nothing.
     #[clap(short = 'n', long, conflicts_with = "silent")]
     pub dry_run: bool,
+    /// Set by `import --in-place` of a bundle, as `install`'s is.
+    #[clap(skip)]
+    pub bundle: Option<std::sync::Arc<crate::bundle::Bundle>>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -769,6 +776,10 @@ pub(crate) struct InstallArgs {
     /// install then has no inputs left to point out.
     #[clap(skip)]
     pub inputs_settled: bool,
+    /// Set by `import` of a bundle: the sources that it holds are taken from
+    /// it.
+    #[clap(skip)]
+    pub bundle: Option<std::sync::Arc<crate::bundle::Bundle>>,
 }
 
 // §4.8
@@ -1442,14 +1453,51 @@ pub(crate) enum DownloadCommand {
     },
 }
 
-/// `cactup import`.
-// §8.9
+/// `cactup bundle`: one subcommand per command that can then use the bundle.
+// §8.13
+#[derive(Subcommand, Debug)]
+pub(crate) enum BundleCommand {
+    /// Bundle everything that `cactup import` downloads
+    ///
+    /// Writes one file holding the .sim, the files of its inputs and its
+    /// sources at their pinned commits. Copy it to the other machine and
+    /// give it to `cactup import` there. Nothing is installed here.
+    Import(BundleImportArgs),
+}
+
+/// `cactup bundle import`.
+// §8.13
 #[derive(clap::Args, Debug)]
-pub(crate) struct ImportArgs {
+pub(crate) struct BundleImportArgs {
     /// The .sim file, or a Cactarium sim (owner/name)
     ///
     /// Use owner/name/sim for one sim of an entry that holds several.
     /// Choose the version with @range or @=X.Y.Z.
+    pub simfile: PathBuf,
+    /// Where to write it (default: <name>-<version>.sim.gz in the current directory).
+    pub file: Option<PathBuf>,
+    /// Leave the sources out
+    ///
+    /// For a machine that has an installation with the .sim's code already.
+    #[clap(long)]
+    pub no_sources: bool,
+    /// Overwrite the file if it exists.
+    #[clap(short, long)]
+    pub force: bool,
+    /// Download large inputs without asking.
+    #[clap(short, long)]
+    pub yes: bool,
+}
+
+/// `cactup import`.
+// §8.9
+#[derive(clap::Args, Debug)]
+pub(crate) struct ImportArgs {
+    /// The .sim file, a bundle of one, or a Cactarium sim (owner/name)
+    ///
+    /// Use owner/name/sim for one sim of an entry that holds several.
+    /// Choose the version with @range or @=X.Y.Z. A bundle (.sim.gz) is made
+    /// with `cactup bundle import`.
     pub simfile: PathBuf,
     /// Alias of the new installation (default: the .sim's name).
     #[clap(short, long)]
