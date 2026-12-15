@@ -6122,7 +6122,7 @@ in DIR and calls `publish_stack` as `<owner>/<name>@V`.
 
 ### 8.13 Bundles: importing without internet access
 
-`cactup bundle import <what import takes> [file]` downloads what `cactup
+`cactup bundle import <what import takes> [-o FILE]` downloads what `cactup
 import` of the same argument would and writes one file, `<name>.sim.gz`, which
 `cactup import` on another machine reads in place of the network. The command
 is the one that cannot run over there with `bundle` before it; a bundle of

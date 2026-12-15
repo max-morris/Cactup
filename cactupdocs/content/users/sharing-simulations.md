@@ -422,7 +422,7 @@ cactup import bbh-1.2.0.sim.gz --submit
 ```
 
 `bundle import` takes what `import` takes: a Cactarium sim or a `.sim` file. It
-installs nothing. A second argument names the file to write.
+installs nothing. `-o FILE` names the file to write.
 
 Everything else about the import is the same: it takes the same options, checks
 every recorded SHA-256 and commit, and makes the same installation, config and

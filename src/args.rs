@@ -1475,7 +1475,8 @@ pub(crate) struct BundleImportArgs {
     /// Choose the version with @range or @=X.Y.Z.
     pub simfile: PathBuf,
     /// Where to write it (default: <name>-<version>.sim.gz in the current directory).
-    pub file: Option<PathBuf>,
+    #[clap(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
     /// Leave the sources out
     ///
     /// For a machine that has an installation with the .sim's code already.

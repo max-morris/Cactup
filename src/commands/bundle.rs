@@ -29,7 +29,7 @@ pub fn import(ctx: &Ctx, args: &BundleImportArgs) -> Res<()> {
         true => published_name(&sim),
         false => simfile.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| sim.sim.name.clone()),
     };
-    let file = args.file.clone().unwrap_or_else(|| PathBuf::from(format!("{name}{EXTENSION}")));
+    let file = args.output.clone().unwrap_or_else(|| PathBuf::from(format!("{name}{EXTENSION}")));
     if file.is_dir() {
         bail!("'{}' is a directory", file.display());
     }
@@ -295,7 +295,7 @@ mod tests {
     }
 
     fn args(simfile: &Path, file: &Path) -> BundleImportArgs {
-        BundleImportArgs { simfile: simfile.into(), file: Some(file.into()), no_sources: false, force: false, yes: true }
+        BundleImportArgs { simfile: simfile.into(), output: Some(file.into()), no_sources: false, force: false, yes: true }
     }
 
     const HEAD: &str = "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n";
