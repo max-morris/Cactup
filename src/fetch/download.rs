@@ -66,6 +66,7 @@ pub fn download_component(
     install_root: &Path,
     component: &Component,
     progress: &mut impl prodash::Progress,
+    cow: &crate::cow::Cow,
 ) -> crate::Res<Downloaded> {
     if component.ty == ComponentType::Ftp {
         let dest_dir = install_root.join(&component.target);
@@ -96,6 +97,9 @@ pub fn download_component(
         .with_context(|| format!("Failed to create '{}'", dest_dir.display()))?;
     let dest_path = dest_dir.join(&filename);
     let tmp_path = dest_dir.join(format!("{filename}.part"));
+    // The rename below replaces a symbolic copy's link to the file whole;
+    // the temp file is written in place, so a link there must go first.
+    cow.before_replace(&tmp_path)?;
 
     // A checksummed download already there with that very content is left
     // alone, like a git repo already at its pin: nothing to fetch.
@@ -124,8 +128,7 @@ pub fn download_component(
         if actual != *expected {
             let _ = std::fs::remove_file(&tmp_path);
             bail!(
-                "{fetch_url} is not the file the thornlist pins: its SHA-256 is {actual}, not {expected}. The file \
-                 on the server has changed since the list was pinned"
+                "{fetch_url} is not the file pinned by the thornlist: its SHA-256 is {actual}, not {expected}"
             );
         }
     }
@@ -163,7 +166,7 @@ pub(crate) fn client() -> &'static reqwest::blocking::Client {
 pub(crate) fn download_to(
     client: &reqwest::blocking::Client,
     url: &str,
-    dest: &mut std::fs::File,
+    dest: &mut impl std::io::Write,
     progress: &mut impl prodash::Progress,
 ) -> crate::Res<u64> {
     download_to_limited(client, url, dest, progress, None)
@@ -175,7 +178,7 @@ pub(crate) fn download_to(
 pub(crate) fn download_to_limited(
     client: &reqwest::blocking::Client,
     url: &str,
-    dest: &mut std::fs::File,
+    dest: &mut impl std::io::Write,
     progress: &mut impl prodash::Progress,
     limit: Option<u64>,
 ) -> crate::Res<u64> {
@@ -282,7 +285,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = http_component("file.txt", None);
         c.url = Some(base);
-        let path = download_component(dir.path(), &c, &mut test_progress()).unwrap().path;
+        let path = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap().path;
         assert_eq!(std::fs::read(&path).unwrap(), b"payload");
 
         let head = server.join().expect("server thread");
@@ -305,7 +308,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = http_component("file.txt", None);
         c.url = Some(base);
-        let path = download_component(dir.path(), &c, &mut test_progress()).unwrap().path;
+        let path = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap().path;
         assert_eq!(std::fs::read(&path).unwrap(), b"payload");
         assert_eq!(server.join().expect("server thread").len(), 2);
     }
@@ -316,7 +319,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = http_component("file.txt", None);
         c.url = Some(base);
-        let err = download_component(dir.path(), &c, &mut test_progress()).unwrap_err();
+        let err = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err();
         assert!(format!("{err:#}").contains("404"), "{err:#}");
         assert!(!format!("{err:#}").contains("gave up"), "a 404 is not retried: {err:#}");
         assert_eq!(server.join().expect("server thread").len(), 1);
@@ -337,22 +340,22 @@ mod tests {
         c.checksum = Some(payload_hash.clone());
         let (base, server) = serve_once(b"payload");
         c.url = Some(base.clone());
-        let got = download_component(dir.path(), &c, &mut test_progress()).unwrap();
+        let got = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap();
         assert!(got.fetched);
         assert_eq!(std::fs::read(&got.path).unwrap(), b"payload");
         server.join().expect("server thread");
 
         // Already there with that content: kept, and no request goes out (no server is listening).
         c.url = Some(base);
-        let kept = download_component(dir.path(), &c, &mut test_progress()).unwrap();
+        let kept = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap();
         assert!(!kept.fetched);
 
         // A different pin: the download is refused and the file stays as it was.
         let (base, server) = test_server::serve(vec![("*", b"payload".to_vec())], 1);
         c.url = Some(base);
         c.checksum = Some(other);
-        let err = format!("{:#}", download_component(dir.path(), &c, &mut test_progress()).unwrap_err());
-        assert!(err.contains("not the file the thornlist pins") && err.contains(&payload_hash), "{err}");
+        let err = format!("{:#}", download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err());
+        assert!(err.contains("not the file pinned by the thornlist") && err.contains(&payload_hash), "{err}");
         assert_eq!(server.join().expect("server thread").len(), 1, "a mismatch is not retried");
         assert_eq!(std::fs::read(&got.path).unwrap(), b"payload");
         assert!(!dir.path().join("Cactus/arrangements/Thorns/file.txt.part").exists());
@@ -406,7 +409,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = http_component("file.tar.gz", None);
         c.ty = ComponentType::Ftp;
-        let err = download_component(dir.path(), &c, &mut test_progress()).unwrap_err();
+        let err = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err();
         let message = format!("{err:#}");
         assert!(message.contains("ftp"), "{message}");
         assert!(message.contains("file.tar.gz"), "{message}");
@@ -417,7 +420,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = http_component("file.tar.gz", None);
         c.ty = ComponentType::Git;
-        let err = download_component(dir.path(), &c, &mut test_progress()).unwrap_err();
+        let err = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err();
         assert!(format!("{err:#}").contains("caller bug"));
     }
 
@@ -426,7 +429,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = http_component("file.tar.gz", None);
         c.url = None;
-        let err = download_component(dir.path(), &c, &mut test_progress()).unwrap_err();
+        let err = download_component(dir.path(), &c, &mut test_progress(), &crate::cow::Cow::default()).unwrap_err();
         assert!(format!("{err:#}").contains("!URL"));
     }
 }
@@ -469,6 +472,15 @@ pub(crate) mod test_server {
         requests: usize,
         reply: impl Fn(&str) -> (&'static str, String, Vec<u8>) + Send + 'static,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        serve_with_body(requests, move |path, _| reply(path))
+    }
+
+    /// Like [`serve_with`], but `reply` also gets the request's body (read
+    /// to its `Content-Length`), for a POST.
+    pub(crate) fn serve_with_body(
+        requests: usize,
+        reply: impl Fn(&str, &[u8]) -> (&'static str, String, Vec<u8>) + Send + 'static,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("local addr").port();
         let handle = std::thread::spawn(move || {
@@ -477,17 +489,32 @@ pub(crate) mod test_server {
                 let (mut stream, _) = listener.accept().expect("accept");
                 let mut head = Vec::new();
                 let mut buf = [0u8; 512];
-                // Read to the end of the request head; a GET has no body to
-                // wait for.
+                // Read to the end of the request head.
                 while !head.windows(4).any(|w| w == b"\r\n\r\n") {
                     match stream.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => head.extend_from_slice(&buf[..n]),
                     }
                 }
+                // Then the body, whatever of it came with the head first.
+                let end = head.windows(4).position(|w| w == b"\r\n\r\n").map_or(head.len(), |i| i + 4);
+                let mut body = head.split_off(end);
                 let head = String::from_utf8_lossy(&head).into_owned();
+                let length = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                while body.len() < length {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => body.extend_from_slice(&buf[..n]),
+                    }
+                }
                 let path = head.split_whitespace().nth(1).unwrap_or("");
-                let (status, headers, body) = reply(path);
+                let (status, headers, body) = reply(path, &body);
                 let reply = format!(
                     "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()

@@ -1,4 +1,4 @@
-# rostam flavor "x86-cuda-image" (the default; x86 CUDA partitions), from
+# rostam flavor "x86-cuda-image" (x86 CUDA partitions), from
 # Steve Brandt's rostam1 overlay, which converted
 # /opt/cactus-deps/cactus-cuda-mpich.cfg inside his
 # docker://stevenrbrandt/cactus-cuda image (MPICH variant). Built and run
@@ -11,7 +11,6 @@ universe          = "cactus-cuda"
 # The runscript does its own `srun --mpi=pmi2 … apptainer exec` launch;
 # wrapping the whole run in the universe would hide SLURM's PMI.
 coerce-run-universe = false
-default           = true
 description       = "x86 + CUDA (sm_70, sm_80): Steve Brandt's cactus-cuda image, MPICH"
 
 [cactup.runs-on]

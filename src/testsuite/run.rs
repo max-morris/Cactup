@@ -15,12 +15,12 @@ use crate::mdb::{Machine, Phase, ScriptKind, Universe, HOST_UNIVERSE};
 use crate::scheduler::Scheduler;
 use crate::sim::restart::{freeze_knobs, freeze_vars, thaw_vars, UniverseSpec, NO_JOB_ID};
 use crate::sim::start::{
-    generate_script, resolve_run_universe, resolve_submit_universe, script_command,
+    generate_script_reading, resolve_run_universe, resolve_submit_universe, script_command,
     spawn_and_wait, write_executable, Identity,
 };
 use crate::sim::vars::{
     apply_tasks_default, default_checkpt_buffer, resolve_topology, set_machine_vars,
-    set_topology_vars, set_walltime_vars, BinaryFit, Placement, Topology,
+    set_topology_vars, set_walltime_vars, warn_about_layout, BinaryFit, FileReads, Placement, Topology,
 };
 use crate::template::VarSet;
 use crate::testsuite::{
@@ -117,7 +117,6 @@ fn assemble_test_vars(
     v.set("MACHINE", machine.name.as_str());
     v.set("HOSTNAME", identity.hostname.as_str());
     v.set("USER", identity.user.as_str());
-    v.set("EMAIL", identity.email.as_str());
     v.set("EXECHOST", "");
     v.set("JOB_ID", "");
 
@@ -165,7 +164,7 @@ fn route_test_script<'t>(
         let what = format!("test {}", scripts.kind.noun());
         if usable.is_empty() {
             anyhow::anyhow!(
-                "No {what} serves queue \"{queue}\" or any other queue config \"{}\" may run on",
+                "No {what} serves queue \"{queue}\" or any other queue on which config \"{}\" may run",
                 fit.label
             )
         } else {
@@ -186,6 +185,8 @@ struct Rendered {
     run_script: String,
     /// The submit-phase variables and submit script; `None` for `test run`.
     submit: Option<(VarSet, String)>,
+    /// The variables read by each script, for the uneven-layout warning.
+    reads: Vec<FileReads>,
 }
 
 fn start_impl(
@@ -207,8 +208,8 @@ fn start_impl(
     // is the compute-node re-entry (handled earlier in `start`).
     if !submit && machine.meta.in_allocation() == Some(false) {
         bail!(
-            "`cactup test run` needs a job allocation on {}, but none of [{}] is set; use \
-             `cactup test submit`, or run it inside an interactive allocation (e.g. `salloc`)",
+            "`cactup test run` needs a job allocation on {} (none of [{}] is set)\n\
+             Use `cactup test submit`, or run inside an interactive allocation (e.g. `salloc`).",
             machine.name,
             machine.meta.scheduler.allocation_env.join(", "),
         );
@@ -310,7 +311,7 @@ fn start_impl(
     // re-runs reuse the dir and allocate new result sets (§11.5).
     let name = cfg_name.clone();
     let run_dir = test_home.join(&cfg_name).join(&name);
-    let identity = Identity::resolve(db, hostname_override);
+    let identity = Identity::resolve(hostname_override);
     let scratch_home = machine.meta.path_for(db, "scratch-home")?.unwrap_or_default();
     let overwrite = args.overwrite || args.force;
 
@@ -334,13 +335,15 @@ fn start_impl(
             &scratch_home,
         )?;
         vset.set_knobs(db.knob_snapshot());
-        let run_script = generate_script(machine, ScriptKind::Run, &run_script_name, &vset, Phase::Run, run_uni_name)?;
+        let (run_script, run_reads) =
+            generate_script_reading(machine, ScriptKind::Run, &run_script_name, &vset, Phase::Run, run_uni_name)?;
+        let mut reads = vec![run_reads];
         let submit = match &sub_script_name {
             Some(sub_script_name) => {
                 // Submit-phase ENV_SETUP under the submit universe (§6.1).
                 let mut submit_vars = vset.clone();
                 submit_vars.set("ENV_SETUP", machine.meta.phase_env(submit_uni_name, Phase::Submit));
-                let script = generate_script(
+                let (script, submit_reads) = generate_script_reading(
                     machine,
                     ScriptKind::Submit,
                     sub_script_name,
@@ -348,11 +351,12 @@ fn start_impl(
                     Phase::Submit,
                     submit_uni_name,
                 )?;
+                reads.insert(0, submit_reads);
                 Some((submit_vars, script))
             }
             None => None,
         };
-        Ok(Rendered { results_id, vset, run_script, submit })
+        Ok(Rendered { results_id, vset, run_script, submit, reads })
     };
     // Rendered before anything is created, registered or stopped, for the
     // result set this run would get: a script that refuses (a required
@@ -363,6 +367,8 @@ fn start_impl(
         (true, Some(active)) => active,
         _ => next_results_id(&run_dir)?,
     })?;
+    // Once per run: a render again under the lock has the same layout.
+    warn_about_layout(&topo, &rendered.reads);
 
     fs::create_dir_all(run_dir.join(".cactup"))
         .with_context(|| format!("Failed to create '{}'", run_dir.display()))?;
@@ -434,9 +440,8 @@ fn start_impl(
                 && !args.force
             {
                 bail!(
-                    "Test run \"{name}\" ended, but the scheduler could not be asked whether its job {} was \
-                     queued again: {failed}\nRun `cactup test stop {name}`, or pass -f to stop it and run the \
-                     tests",
+                    "Could not query job {} of ended test run \"{name}\": {failed}\n\
+                     Run `cactup test stop {name}`, or pass -f to stop the job and run the tests.",
                     job.id
                 );
             }
@@ -452,8 +457,8 @@ fn start_impl(
             }
             if !args.force {
                 bail!(
-                    "Test run \"{name}\" still has a live job ({}); \
-                     `cactup test stop {name}` first, or pass -f to stop it",
+                    "Test run \"{name}\" still has a live job ({})\n\
+                     Run `cactup test stop {name}` first, or pass -f to stop it.",
                     job.id
                 );
             }
@@ -710,7 +715,7 @@ mod tests {
         let msg = err(&cfg(""));
         assert!(msg.contains("on cpu, gpu ("), "any-queue binary: every test queue qualifies: {msg}");
         let msg = err(&cfg("\"big\""));
-        assert!(msg.contains("or any other queue config"), "{msg}");
+        assert!(msg.contains("or any other queue on which config"), "{msg}");
     }
 
     /// A machine with BOTH normal and test-marked scripts (§11.2) and
@@ -934,7 +939,7 @@ mod tests {
         let refusing = |on: bool| {
             if on {
                 fs::rename(scripts.join("test.sh"), scripts.join("test.sh.off")).unwrap();
-                fs::write(scripts.join("test.py"), "print(ALLOCATION or knob(\"allocation\"))\n").unwrap();
+                fs::write(scripts.join("test.py"), "print(knob(\"allocation\"))\n").unwrap();
             } else {
                 fs::remove_file(scripts.join("test.py")).unwrap();
                 fs::rename(scripts.join("test.sh.off"), scripts.join("test.sh")).unwrap();

@@ -103,18 +103,51 @@ exec @CACTUP@ build run @CONFIGURATION@ \
 
 `@CONFIG_DIR@`/`@ATTEMPT_ID@` are the build-submit-only variables (see below)
 that let the compute node locate exactly which build to run, without
-touching cactup's global state on this machine — the same role
+touching cactup's global state on this machine — the same role that
 `@SIMULATION_DIR@`/`@RESTART_ID@` play for a simulation re-invocation. Most
 machines never need a build submit script at all; it exists only for
 clusters whose login-node policy forbids compiling there. See
 [Porting a Cluster](porting-a-cluster.html) for when to add one and
 [meta.toml Reference](meta-toml.html) for the `[build]` keys that control
 when it's used, and [Building Configs](../users/building-configs.html) for
-the user-facing `cactup build`/`build run`/`build submit` split this feeds.
+the user-facing `cactup build`/`build run`/`build submit` split that this feeds.
 
 ## Template variables
 
-cactup expands `@VAR@` tokens in scripts at runtime. Variables include:
+cactup expands `@…@` tokens in scripts, optionlists and parfiles. A token
+reads from one of three places, which differ in who sets the value and how
+long it lasts:
+
+| | Written | Holds | Set by |
+|---|---|---|---|
+| **Variable** | `@NAME@`, `@VAR-OR-DROP-LINE(NAME)@` | a fact of this one invocation: a submit, a run, a build, a test | cactup, as it works out the invocation |
+| **Knob** | `@KNOB(name)@` and its forms | a choice of the user's, kept across invocations | the user: `cactup knob`, `-K name=value` for one command |
+| **Environment variable** | `@ENV(NAME)@` and its forms | whatever the process rendering the text has in its environment | the shell, the module system, the scheduler |
+
+- A **variable** belongs to one invocation, and cactup works out its value
+  for it: the topology (`@NODES@`, `@TASKS@`, `@GPUS_PER_TASK@`), the
+  walltime, the paths of this simulation or test, the restart number, the
+  job to chain to, who runs it (`@USER@`) and where (`@MACHINE@`,
+  `@HOSTNAME@`). The names are a fixed list (below); an unknown one is an
+  error. A variable is never something the user configures: a value that the
+  user chooses and that holds across commands is a knob.
+- A **knob** belongs to the user. It holds from one command to the next
+  (`cactup knob allocation ACCOUNT`), a command can override it
+  (`-K allocation=ACCOUNT`, or the shorthand `-a ACCOUNT`), and anyone can
+  add one (`cactup knob -c name VALUE`). The account to charge, the address
+  for job mail and the mail type are knobs: `@KNOB(allocation)@`,
+  `@KNOB-OR-DROP-LINE(mail)@`, `@KNOB-OPTIONAL(mail-type, ALL)@`. The values in force when a job is
+  submitted are frozen into it, so the job reads what the user saw.
+- An **environment variable** belongs to the process doing the rendering,
+  and is read at that moment, never frozen. A queued job's scripts, its run
+  script included, are rendered on the login node at submit, and its parfile
+  on the compute node when the job starts, so the two can see different
+  values for one simulation (`@ENV(SLURM_JOB_ID)@` exists only in the
+  second).
+
+Variables, knobs and environment variables keep their own names: `@NODES@`
+is upper case, `@KNOB(mail-type)@` kebab case, and `@ENV(HOME)@` whatever the
+environment calls it.
 
 ### Substitution rules
 
@@ -123,6 +156,9 @@ The same engine expands submit/run scripts, build submit scripts, optionlists,
 
 - `@NAME@` — the variable's value. An unknown name is an error, never a
   silent leak (this catches the `@QEUEUE@` class of typo).
+- `@VAR-OR-DROP-LINE(NAME)@` — the variable's value too, but when that is an
+  empty string, `0` or false, the **whole line** is removed instead (see
+  drop-line tokens below).
 - `@@` — a literal `@`. The result is never re-scanned, so `@@NAME@@` yields
   the literal text `@NAME@`.
 - A lone `@` that is neither of the above is an error.
@@ -175,7 +211,29 @@ next directive", so a machine where an account is optional writes:
 With an allocation set (`cactup knob allocation ACCOUNT`, or `-a ACCOUNT` for
 one command) the line reads `#SBATCH -A ACCOUNT`; with none, it is not there at
 all. A machine that requires an account writes `@KNOB(allocation)@` instead,
-and a submit with none refuses before anything is queued. The rules:
+and a submit with none refuses before anything is queued.
+
+Any variable has a drop-line form as well, `@VAR-OR-DROP-LINE(NAME)@`. It drops
+its line when the value is an empty string, the number `0` or false, so the
+usual conditional directives need no Python:
+
+```bash
+#SBATCH -d afterany:@VAR-OR-DROP-LINE(CHAINED_JOB_ID)@
+#SBATCH --gpus-per-task=@VAR-OR-DROP-LINE(GPUS_PER_TASK)@
+#SBATCH --mail-type=@KNOB-OPTIONAL(mail-type, ALL)@ --mail-user=@KNOB-OR-DROP-LINE(mail)@
+```
+
+The dependency line goes when there is no job to chain to (the first
+segment of a chain), the GPU line when the job uses none, and the mail line
+when no address is set (both options share the line, so they go together).
+`VAR` has no other form: `@NAME@` is already the required one, and a
+variable always has a value.
+
+The `mail-type` knob has no default of its own, since its words are the
+scheduler's (`ALL` or `END,FAIL` for Slurm, `abe` for PBS): a script names
+its scheduler's default with `@KNOB-OPTIONAL(mail-type, ALL)@`.
+
+The rules, for every drop-line token:
 
 - If a line has several drop-line tokens and any of them is empty, the line
   goes. The other tokens on it are still checked (an unknown `@NAME@` is
@@ -196,7 +254,8 @@ and a submit with none refuses before anything is queued. The rules:
   can't use one. Use a shell expansion there instead:
   `alloc='@KNOB-OPTIONAL(allocation)@'`, then `${alloc:+-A "$alloc"}`.
 
-Drop-line tokens need MDB generation 5 or later.
+`@KNOB-OR-DROP-LINE(…)@` and `@ENV-OR-DROP-LINE(…)@` need MDB generation 5
+or later, `@VAR-OR-DROP-LINE(NAME)@` generation 6 or later.
 
 The **default value** is written one of three ways:
 
@@ -213,8 +272,12 @@ bare default may contain nothing but ASCII letters and digits — a space, `/`,
 default must be spelled `""`.
 
 **Where the value comes from.** `@ENV(…)@` reads the environment of the
-process doing the substitution: the login node for a submit script or
-optionlist, the compute node for a run script or parfile. `@KNOB(…)@` reads
+process doing the substitution. Scripts and optionlists are rendered when
+the command runs, on the login node for a queued job; a run script is
+rendered then too, at submit, and kept for the job. A parfile is rendered
+where the run starts, on the compute node. So a run script reads the job's
+own environment (`SLURM_NODELIST`, `PBS_NODEFILE`) through the shell, as
+`${SLURM_NODELIST}`, never through `@ENV(…)@`. `@KNOB(…)@` reads
 the knobs as they were when the command ran — stored knobs, their derived
 defaults, and any `-K NAME=VALUE` overlay — and that snapshot is frozen into
 the restart/build/test metadata, so a compute-node run sees the same values
@@ -228,12 +291,18 @@ for standard vs. custom knobs and `-K`.
 `@CACTUP@`, which every re-invocation line above uses, is the absolute path of
 the exact cactup build that rendered the script — the versioned file
 `~/.cactup/bin/cactup-<build>`, not the `~/.cactup/bin/cactup` link on the
-user's `PATH`. A job therefore runs the build it was submitted with, even if
+user's `PATH`. A job therefore runs the build that it was submitted with, even if
 cactup updates itself while the job is queued (see
 [Updating cactup](../users/updating.html#where-builds-live-and-why-jobs-are-safe)).
 Always call cactup through `@CACTUP@` in scripts, never by a bare `cactup`.
 
 {{cactup:template-vars}}
+
+MDB generation 6 removed four variables, each of which only copied a knob:
+`ALLOCATION`, `EMAIL`, `MAIL` and `MAIL_TYPE`. Read `@KNOB(allocation)@`,
+`@KNOB(mail)@` and `@KNOB(mail-type)@` instead, in the form that fits
+(`-OPTIONAL`, `-OR-DROP-LINE`), or `knob("…", default)` in a `.py` script.
+`@USER@` is now always the login name of whoever runs cactup.
 
 ### Examples of variable expansion
 
@@ -253,7 +322,7 @@ mpirun -np @TASKS@ @EXECUTABLE@ @PARFILE@  →  mpirun -np 8 /path/to/cactus_sim
 ```
 
 > **Note:** there is no `@UNIVERSE_WRAPPER@` token. When a config's build/run
-> universe declares a wrapper, cactup wraps the *entire* command your script
+> universe declares a wrapper, cactup wraps the *entire* command that your script
 > runs (see [Universes](meta-toml.html#universes)) — the script itself just
 > invokes `@EXECUTABLE@` and cactup applies the wrapper around it.
 
@@ -271,7 +340,7 @@ runscripts/
 ```
 
 Route them in meta.toml. Each key names a script file, and its entry lists the
-queues it serves:
+queues that it serves:
 
 ```toml
 [submitscripts]
@@ -285,7 +354,7 @@ queues it serves:
 
 Users never pick a script for a simulation: cactup routes by the chosen queue
 (and the config's build universe, below). A script serves exactly the queues
-it lists, with no fallback, so the normal submit scripts must list every
+that it lists, with no fallback, so the normal submit scripts must list every
 queue in `[queues.*]`, and so must the normal run scripts; cactup checks that
 when it loads the machine.
 
@@ -329,8 +398,8 @@ In meta.toml, associate scripts with build universes:
 
 Then cactup automatically selects the right script based on the config's build universe.
 
-The `build-universes` key gates purely on the universe a config was **built**
-in (never the universe you run or submit in). An omitted key means "compatible
+The `build-universes` key gates purely on the universe that a config was **built**
+in (never the universe that you run or submit in). An omitted key means "compatible
 with every build universe"; an explicitly empty list is a validation error.
 
 ### Gating queues by build universe
@@ -375,6 +444,12 @@ block for submitscripts), and that expanded text *is* the script.
 
 ### Python (`.py`)
 
+Reach for Python when the script must compute something: a count from two
+variables, a value chosen by queue, a refusal for a layout the site rejects.
+A line that is there only when a variable or knob is set needs no Python; a
+`.sh` script writes it with `@VAR-OR-DROP-LINE(NAME)@` or
+`@KNOB-OR-DROP-LINE(name)@`.
+
 `.py` scripts are **not** `@VAR@`-substituted. cactup runs the file with
 `python3`, handing it the variable set as JSON on stdin; a prelude binds every
 variable as a **module global in canonical string form** (named exactly like the
@@ -401,17 +476,19 @@ sys.stdout.write("\n".join(lines) + "\n")    # stdout is the generated script
 ```
 
 `knob(name)` is the Python counterpart of `@KNOB(name)@`: an unset or empty
-knob refuses the run with the same message cactup would print for the token.
+knob refuses the run with the same message that cactup would print for the token.
 `knob(name, default)` mirrors `@KNOB-OPTIONAL(name, default)@`, and the raw
 `knobs` dict is there when you want `in`/`.get()`. Environment variables are
-plain `os.environ`. The same conventions hold for a `.py` **parfile**.
+plain `os.environ`, read where the script is rendered (see "Where the value
+comes from" above): a `.py` run script that needs the job's environment
+writes a shell expansion into the script that it prints. The same
+conventions hold for a `.py` **parfile**.
 
 An account directive never goes out empty: `#SBATCH -A ` with nothing after it
 makes sbatch read the next directive as the account. Read the allocation from
 the `allocation` knob: `-a ACCOUNT` sets it for one command, and it already
-holds a simulation's own value where there is one. (`ALLOCATION` and
-`@ALLOCATION@` still work, as aliases of that knob, but new scripts should not
-need them.) In a `.sh` script, where the site does not require an account:
+holds a simulation's own value where there is one. In a `.sh` script, where
+the site does not require an account:
 
 ```bash
 #SBATCH -A @KNOB-OR-DROP-LINE(allocation)@
@@ -443,13 +520,13 @@ Python is useful for complex script generation, but shell is simpler for most ma
 
 #### Refusing a request
 
-Some clusters have rules cactup cannot know about — a partition that only grants
-GPUs in certain multiples, a combination of directives the scheduler silently
-mangles. When the variables you were handed describe a job your machine cannot
+Some clusters have rules that cactup cannot know about — a partition that only grants
+GPUs in certain multiples, a combination of directives that the scheduler silently
+mangles. When the variables that you were handed describe a job that your machine cannot
 actually run, `raise CactupError(...)`:
 
 ```python
-gpus = typed['GPUS_PER_TASK'] * typed['TASKS_PER_NODE']
+gpus = typed['GPUS_PER_NODE']
 if gpus > gres:
     raise CactupError(
         f"this layout binds {gpus} GPUs per node but {QUEUE} only reserves {gres}.\n"
@@ -475,7 +552,7 @@ full traceback, so a typo stays debuggable instead of looking like a site rule.
 
 ## Environment setup: @ENV_SETUP@
 
-The `@ENV_SETUP@` variable expands to shell commands that set up the environment of the script's phase: the submit environment in a submit or build-submit script (in the submit universe, never the build universe a build's `make` runs in), the run environment in a run script:
+The `@ENV_SETUP@` variable expands to shell commands that set up the environment of the script's phase: the submit environment in a submit or build-submit script (in the submit universe, never the build universe that a build's `make` runs in), the run environment in a run script:
 
 ```bash
 export PATH="/opt/bin:$PATH"
@@ -544,7 +621,7 @@ To see the expanded script without running it, use `--trace`:
 cactup --trace sim submit mysim mysim.par -n 4 -w 1:00:00
 ```
 
-The `--trace` flag prints every command cactup runs, including the script content.
+The `--trace` flag prints every command that cactup runs, including the script content.
 
 ## Writing a minimal submit script
 
@@ -595,14 +672,28 @@ If the script has errors, cactup will show them.
 
 ### SLURM with GPU
 
-`@GPU@` is `true`/`false` for the selected queue's GPU flag; there is no
-per-task GPU-count token, so hard-code the `--gres` count your queue provides
-(one per node here):
+`@GPU@` is 1 on a GPU run and 0 otherwise. `@GPUS_PER_TASK@` is the GPUs given
+to each rank, and `@GPUS_PER_NODE@` the GPUs used on each node
+(`TASKS_PER_NODE × GPUS_PER_TASK`), 0 on a CPU run, so its drop-line form
+leaves the line out there:
 
 ```bash
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:@VAR-OR-DROP-LINE(GPUS_PER_NODE)@
 #SBATCH --cpus-per-task=@CPUS_PER_TASK@
 ```
+
+`@CPUS@` and `@CPUS_PER_NODE@` are the same products for cores, for a site
+that counts one SLURM task per core (`-n @CPUS@`). When `--tasks` does not
+divide evenly over the nodes, `@TASKS_PER_NODE@` is the count on the busiest
+node, and so are both `_PER_NODE` products: ask for the whole job with `@CPUS@`
+or `@GPUS@`, never `NODES × CPUS_PER_NODE`. When the tasks fall short of an
+explicit `--tpn`, or outnumber the slots on one host, the per-node values are
+off too. On any such layout, cactup warns
+about every script and parfile that reads `@TASKS_PER_NODE@`,
+`@CPUS_PER_NODE@` or `@GPUS_PER_NODE@`. For a `.py` script, it goes by the
+names spelled in the code. A directive line cannot
+compute anything, since the scheduler reads it and not a shell; a run script
+can, when the job runs: `$(( @NODES@ * @MAX_CPUS_PER_NODE@ ))`.
 
 ### PBS/Torque
 
@@ -616,7 +707,7 @@ per-task GPU-count token, so hard-code the `--gres` count your queue provides
 
 Your script does **not** wrap the executable in `singularity`/`apptainer`
 itself. Declare a `[universes.*]` entry with a `wrapper-argv` (or `wrapper`) in
-meta.toml and point the build/run at it; cactup wraps the whole command your
+meta.toml and point the build/run at it; cactup wraps the whole command that your
 script runs. The script stays container-agnostic:
 
 ```bash

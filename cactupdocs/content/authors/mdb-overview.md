@@ -42,7 +42,7 @@ Each machine (in the system or user MDB) is a directory directly under the MDB r
 <mdb>/<machine-name>/
   meta.toml                    # Machine metadata and configuration
   optionlists/
-    default.toml               # One TOML per optionlist flavor
+    default.toml               # One TOML per flavor
     cuda.toml                  # (machine-specific names)
   submitscripts/
     default.sh                 # One file per submit script
@@ -66,7 +66,7 @@ The **meta.toml** file defines:
 - Build environment: make command, make-jobs default, and (optional) queued-build defaults
 - Scheduler: submit, status, stop commands; queue patterns; environment setup
 - Queues: one `[queues.<name>]` section per queue (GPU yes/no, max walltime)
-- Script routes: `[submitscripts]` and `[runscripts]` map queues to script files, plus an optional `[buildsubmitscripts]` for clusters that queue builds (optionlist flavors need no entry; they are the files in `optionlists/`)
+- Script routes: `[submitscripts]` and `[runscripts]` map queues to script files, plus an optional `[buildsubmitscripts]` for clusters that queue builds (flavors need no entry; they are the files in `optionlists/`)
 
 See [meta.toml Reference](meta-toml.html) for the full schema.
 
@@ -99,7 +99,7 @@ All three are shell (`.sh`) or Python (`.py`) scripts. See [Scripts & Variables]
 
 ### hostname.regexp and discover.py
 
-The **hostname.regexp** file holds one regular expression; the machine claims every host it matches (tested against the full hostname and its short form):
+The **hostname.regexp** file holds one regular expression; the machine claims every host that it matches (tested against the full hostname and its short form):
 
 ```
 ^mike\d+(\.hpc\.lsu\.edu)?$
@@ -126,7 +126,7 @@ Show a machine's configuration:
 
 ```sh
 cactup machine show mylab     # Show machine details
-cactup machine show mylab --flavors   # Show optionlist flavors
+cactup machine show mylab --flavors   # Show flavors
 ```
 
 Show the detected machine for the current host:
@@ -146,7 +146,7 @@ If you manage an HPC cluster or workstation, you can add it to cactup:
 
 2. **Edit the generated meta.toml** to set compiler commands, queue names, paths, etc.
 
-3. **Add optionlist flavors** with compiler flags for your cluster
+3. **Add flavors** with compiler flags for your cluster
 
 4. **Write submit and run scripts** that format jobs for your scheduler (SLURM, PBS, etc.)
 
@@ -179,7 +179,7 @@ cactup machine list
 ```
 
 One of them is always present: **generic**, a single-node workstation with no
-batch system, the fallback for any machine nothing else claims.
+batch system, the fallback for any machine that nothing else claims.
 
 ## Understanding universe
 
@@ -192,7 +192,7 @@ A **universe** is an optional build wrapper. Examples:
 The build universe is **recorded** with your config and affects:
 
 - How the config is built (container vs native, which modules are loaded)
-- How simulations are submitted and run (they run in the same universe they were built in)
+- How simulations are submitted and run (they run in the same universe that they were built in)
 
 Machines can define universes in meta.toml to support hybrid builds (native + Singularity on the same cluster).
 

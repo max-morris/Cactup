@@ -7,12 +7,14 @@
 pub mod autodetect;
 pub mod discover;
 pub mod meta;
+pub mod migrate;
 pub mod optionlist;
 pub mod sync;
 
 // Convenience re-exports for the consuming subsystems.
 pub use meta::{BuildAction, Hardware, Meta, Phase, Queue, ScriptKind, Universe, WrappedCommand, HOST_UNIVERSE};
 pub use optionlist::Optionlist;
+pub use migrate::OverlayGenerationError;
 
 use crate::Res;
 use anyhow::{anyhow, bail, Context};
@@ -151,11 +153,13 @@ impl Mdb {
             for entry in entries {
                 let entry = entry?;
                 // A machine directory is one holding a meta.toml; anything
-                // else (e.g. __pycache__) is not a machine.
-                if !entry.path().join("meta.toml").is_file() {
+                // else (e.g. __pycache__) is not a machine, and neither is a
+                // hidden one: that is where a refused overlay's "start over"
+                // keeps the old files (`.<name>.old`).
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') || !entry.path().join("meta.toml").is_file() {
                     continue;
                 }
-                let name = entry.file_name().to_string_lossy().into_owned();
                 out.insert(name, layer); // User is scanned second and wins
             }
         }
@@ -170,6 +174,11 @@ impl Mdb {
 
     /// The winning directory for `name`, if the machine exists in either layer.
     pub fn machine_dir(&self, name: &str) -> Option<(PathBuf, Layer)> {
+        // A hidden directory is no machine (see `machines`), so a parked
+        // `.<name>.old` is never loaded, let alone migrated.
+        if name.starts_with('.') {
+            return None;
+        }
         for (root, layer) in [(&self.user_root, Layer::User), (&self.system_root, Layer::System)] {
             let dir = root.join(name);
             if dir.join("meta.toml").is_file() {
@@ -190,30 +199,57 @@ impl Mdb {
         let (dir, layer) = self
             .machine_dir(name)
             .ok_or_else(|| anyhow!("No machine named \"{name}\" in the MDB (try `cactup machine list`)"))?;
-        Machine::load(name, dir, layer, &self.generations_guide())
+        // An overlay of another generation may not even parse under this
+        // binary's closed schema, so its generation is settled first, on the
+        // raw table: brought forward when older, refused when newer.
+        if layer == Layer::User {
+            self.check_overlay(name, &dir)?;
+        }
+        Machine::load(name, dir, layer)
     }
 
     /// Where a user reads what changed between MDB generations: the
-    /// `GENERATIONS.md` shipped in the system MDB when it has one, else the
-    /// documentation site.
+    /// `GENERATIONS.md` shipped in the system MDB when it has one, else its
+    /// published copy.
     pub fn generations_guide(&self) -> String {
         let local = self.system_root.join("GENERATIONS.md");
         if local.is_file() {
             local.display().to_string()
         } else {
-            format!("{}/authors/mdb-generations.html", crate::update::DEFAULT_UPDATE_URL)
+            migrate::GENERATIONS_URL.to_owned()
         }
     }
 
-    /// Gate a user-MDB overlay's `meta.toml` on its recorded generation
-    /// without loading the machine (the `--from-existing` base check in
-    /// `machine create`). Loading a user-layer machine applies the same gate.
+    /// Where migrated overlays keep their old files:
+    /// `<CACTUP_HOME>/machine-backups`, beside the user layer.
+    pub fn backup_root(&self) -> PathBuf {
+        self.user_root.with_file_name("machine-backups")
+    }
+
+    /// Settle a user-MDB overlay's generation without loading the machine
+    /// (loading a user-layer machine does this first, and so does the
+    /// `--from-existing` base check in `machine create`): one older than this
+    /// binary is brought forward on disk, one newer is refused, and one that
+    /// records none is assumed current, with a warning once per machine per
+    /// process. Text that does not parse, or a value that is not a
+    /// generation, passes: the typed parse that follows reports it properly.
     pub fn check_overlay(&self, name: &str, dir: &Path) -> Res<()> {
+        let want = crate::build_info::MDB_GENERATION;
         let meta_path = dir.join("meta.toml");
         let text = std::fs::read_to_string(&meta_path)
             .with_context(|| format!("Failed to read '{}'", meta_path.display()))?;
-        check_overlay_generation(name, &meta_path, &text, &self.generations_guide())?;
-        Ok(())
+        let (guide, backups) = (self.generations_guide(), self.backup_root());
+        let place = migrate::Place { name, dir, backups: &backups, system_root: &self.system_root, guide: &guide };
+        match migrate::recorded(&text) {
+            migrate::Recorded::Unreadable => Ok(()),
+            migrate::Recorded::Missing => {
+                warn_unmarked(name, &meta_path, &text, &guide);
+                Ok(())
+            }
+            migrate::Recorded::At(found) if found == want => Ok(()),
+            migrate::Recorded::At(found) if found > want => Err(place.newer(found, None).into()),
+            migrate::Recorded::At(found) => migrate::bring_forward(&place, found),
+        }
     }
 
     /// Every machine that claims `hostname`, sorted by name (§4.3).
@@ -315,8 +351,8 @@ fn check_root_generation(root: &Path) -> Res<()> {
     let want = crate::build_info::MDB_GENERATION;
     match read_generation(root)? {
         Some(found) if found != want => bail!(
-            "The MDB at '{}' is generation {found}, but this cactup reads generation {want}; \
-             point --mdb-path at a generation-{want} MDB{}",
+            "The MDB at '{}' is generation {found}; this cactup reads generation {want}.\n\
+             Point --mdb-path at a generation-{want} MDB{}.",
             root.display(),
             if found > want { " or run `cactup update`" } else { "" }
         ),
@@ -324,112 +360,41 @@ fn check_root_generation(root: &Path) -> Res<()> {
     }
 }
 
-/// A user-MDB overlay written for a different MDB generation than this
-/// cactup reads (its `[cactup] mdb-generation`). An older overlay needs the
-/// changes `GENERATIONS.md` lists for each newer generation; a newer one
-/// needs a newer cactup.
-#[derive(Debug)]
-pub struct OverlayGenerationError {
-    /// The machine name.
-    pub name: String,
-    /// The overlay's `meta.toml`.
-    pub path: PathBuf,
-    /// The generation the overlay records.
-    pub found: u32,
-    /// This binary's generation.
-    pub want: u32,
-    /// Where the generation changes are described: a local `GENERATIONS.md`
-    /// or the documentation page.
-    pub guide: String,
-}
-
-impl OverlayGenerationError {
-    /// The short form for a one-line listing (`machine list`).
-    pub fn brief(&self) -> String {
-        if self.found < self.want {
-            format!(
-                "written for MDB generation {}, this cactup reads {}; see `cactup machine show {}`",
-                self.found, self.want, self.name
-            )
-        } else {
-            format!("needs MDB generation {}; run `cactup update`", self.found)
-        }
+/// Warn, once per machine per process, that an overlay records no
+/// generation. It is assumed current and never rewritten: guessing where it
+/// starts would be exactly the silent change migration must not make. When
+/// its keys give an older generation away, the warning says which.
+fn warn_unmarked(name: &str, meta_path: &Path, text: &str, guide: &str) {
+    static WARNED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let first = WARNED.lock().map(|mut warned| warned.insert(name.to_owned())).unwrap_or(false);
+    if first {
+        eprintln!("{}", unmarked_warning(name, meta_path, text, guide).yellow());
     }
 }
 
-impl std::fmt::Display for OverlayGenerationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { name, path, found, want, guide } = self;
-        if found < want {
-            write!(
-                f,
-                "user-MDB machine \"{name}\" in '{}' was written for MDB generation {found}, but this \
-                 cactup reads generation {want}; migrate it as described in {guide} and set \
-                 `mdb-generation = {want}` under [cactup], or re-create it with \
-                 `cactup machine delete {name}` and `cactup machine create {name}`",
-                path.display()
-            )
-        } else {
-            write!(
-                f,
-                "user-MDB machine \"{name}\" in '{}' was written for MDB generation {found}, which \
-                 requires a newer cactup; run `cactup update`",
-                path.display()
-            )
-        }
-    }
-}
-
-impl std::error::Error for OverlayGenerationError {}
-
-/// Gate a user-MDB overlay on the generation its raw `meta.toml` records.
-/// A missing `[cactup] mdb-generation` is assumed to be this binary's, with
-/// a warning printed once per machine per process. Text that does not parse,
-/// or a value that is not a generation, passes: the typed parse that follows
-/// reports it properly.
-fn check_overlay_generation(
-    name: &str,
-    meta_path: &Path,
-    text: &str,
-    guide: &str,
-) -> Result<(), OverlayGenerationError> {
+fn unmarked_warning(name: &str, meta_path: &Path, text: &str, guide: &str) -> String {
     let want = crate::build_info::MDB_GENERATION;
-    let Ok(table) = text.parse::<toml::Table>() else { return Ok(()) };
-    let recorded = table.get("cactup").and_then(|c| c.get("mdb-generation"));
-    let found = match recorded {
-        Some(toml::Value::Integer(n)) => match u32::try_from(*n) {
-            Ok(n) => n,
-            Err(_) => return Ok(()),
-        },
-        Some(_) => return Ok(()),
-        None => {
-            static WARNED: std::sync::Mutex<std::collections::BTreeSet<String>> =
-                std::sync::Mutex::new(std::collections::BTreeSet::new());
-            let first = WARNED.lock().map(|mut warned| warned.insert(name.to_owned())).unwrap_or(false);
-            if first {
-                eprintln!(
-                    "{}",
-                    format!(
-                        "Warning: user-MDB machine \"{name}\" in '{}' records no MDB generation; assuming \
-                         generation {want}. Add `mdb-generation = {want}` under [cactup] to silence this.",
-                        meta_path.display()
-                    )
-                    .yellow()
-                );
-            }
-            return Ok(());
-        }
-    };
-    if found == want {
-        return Ok(());
+    match migrate::looks_like(text) {
+        // Generation 1 is never brought forward automatically: the hand
+        // recipe, then the stamp it leads to.
+        Some(1) => format!(
+            "Warning: user-MDB machine \"{name}\" in '{}' records no MDB generation and looks like \
+             generation 1.\nUpdate it by hand following {}, then add `mdb-generation = 2` under [cactup].",
+            meta_path.display(),
+            migrate::guide_section(guide, 2)
+        ),
+        Some(older) => format!(
+            "Warning: user-MDB machine \"{name}\" in '{}' records no MDB generation and looks like \
+             generation {older}.\nAdd `mdb-generation = {older}` under [cactup] to bring it forward.",
+            meta_path.display()
+        ),
+        None => format!(
+            "Warning: user-MDB machine \"{name}\" in '{}' records no MDB generation; assuming \
+             generation {want}.\nAdd `mdb-generation = {want}` under [cactup] to silence this.",
+            meta_path.display()
+        ),
     }
-    Err(OverlayGenerationError {
-        name: name.to_owned(),
-        path: meta_path.to_owned(),
-        found,
-        want,
-        guide: guide.to_owned(),
-    })
 }
 
 /// A loaded, validated machine.
@@ -442,16 +407,12 @@ pub struct Machine {
 }
 
 impl Machine {
-    fn load(name: &str, dir: PathBuf, layer: Layer, generations_guide: &str) -> Res<Machine> {
+    /// Load a machine whose generation, for a user-layer one, is already
+    /// settled (`Mdb::check_overlay`).
+    fn load(name: &str, dir: PathBuf, layer: Layer) -> Res<Machine> {
         let meta_path = dir.join("meta.toml");
         let text = std::fs::read_to_string(&meta_path)
             .with_context(|| format!("Failed to read '{}'", meta_path.display()))?;
-        // An overlay of another generation may not even parse under this
-        // binary's closed schema, so its generation is checked first, on the
-        // raw table, to report the real problem.
-        if layer == Layer::User {
-            check_overlay_generation(name, &meta_path, &text, generations_guide)?;
-        }
         let mut meta: Meta = toml::from_str(&text)
             .with_context(|| format!("Failed to parse '{}'", meta_path.display()))?;
         meta.validate(name)?;
@@ -547,7 +508,7 @@ impl Machine {
         }
     }
 
-    /// The machine's optionlist flavors (§4.4): the stems of the `.toml`
+    /// The machine's flavors (§4.4): the stems of the `.toml`
     /// files in its `optionlists/` directory, sorted. There is no list of
     /// them to keep in sync — the directory is the list.
     pub fn flavors(&self) -> Res<Vec<String>> {
@@ -571,7 +532,7 @@ impl Machine {
         Ok(flavors)
     }
 
-    /// Select the optionlist flavor for a build (§4.4): explicit `--flavor`
+    /// Select the flavor for a build (§4.4): explicit `--flavor`
     /// if given; else the sole flavor; else the sole `default = true` one.
     pub fn select_optionlist(&self, explicit: Option<&str>) -> Res<String> {
         let listed = self.flavors()?;
@@ -581,29 +542,44 @@ impl Machine {
                 .iter()
                 .find(|n| *n == name)
                 .cloned()
-                .ok_or_else(|| anyhow!("No optionlist flavor named \"{name}\" (known: {})", listed.join(", ")));
+                .ok_or_else(|| anyhow!("No flavor named \"{name}\" (known: {})", listed.join(", ")));
         }
 
         if let [single] = listed.as_slice() {
             return Ok(single.clone());
         }
         let mut defaults = Vec::new();
+        let mut descriptions = Vec::new();
         for flavor in &listed {
-            if optionlist::load_header(&self.optionlist_path(flavor))?.default {
+            let header = optionlist::load_header(&self.optionlist_path(flavor))?;
+            if header.default {
                 defaults.push(flavor);
             }
+            descriptions.push(header.description);
         }
         match defaults.as_slice() {
             [single] => Ok((*single).clone()),
-            [] if listed.is_empty() => bail!("Machine \"{}\" has no optionlist flavor", self.name),
-            [] => bail!(
-                "Machine \"{}\" has several optionlist flavors ({}) and none is marked \
-                 default = true; pick one with --flavor", // §4.4
-                self.name,
-                listed.join(", ")
-            ),
+            [] if listed.is_empty() => bail!("Machine \"{}\" has no flavor", self.name),
+            // No default: every build names its flavor (§4.4). The list says
+            // what each one is, so the choice is made knowingly.
+            [] => {
+                let width = listed.iter().map(String::len).max().unwrap_or(0);
+                let lines: Vec<String> = listed
+                    .iter()
+                    .zip(&descriptions)
+                    .map(|(flavor, description)| match description {
+                        Some(d) => format!("  {flavor:width$}  {d}"),
+                        None => format!("  {flavor}"),
+                    })
+                    .collect();
+                bail!(
+                    "Machine \"{}\" has several flavors and no default.\n{}\nPick one with --flavor.",
+                    self.name,
+                    lines.join("\n")
+                )
+            }
             several => bail!(
-                "Machine \"{}\" marks several optionlist flavors default = true ({}); \
+                "Machine \"{}\" marks several flavors default = true ({}); \
                  pick one with --flavor", // §4.4
                 self.name,
                 several.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
@@ -645,6 +621,26 @@ mod tests {
         }
         assert!(!machines.keys().any(|n| n.contains("pycache")));
         assert!(machines.values().all(|l| *l == Layer::System));
+    }
+
+    /// A GPU flavor is the default only on a machine whose every queue has
+    /// GPUs. Where CPU queues sit beside the GPU ones, every build names
+    /// its flavor, so nobody builds for the GPUs while meaning the CPUs.
+    #[test]
+    fn a_gpu_flavor_is_the_default_only_where_every_queue_has_gpus() {
+        let mdb = dev_mdb();
+        for (name, _layer) in mdb.machines().unwrap() {
+            let machine = mdb.load(&name).unwrap();
+            if machine.flavors().unwrap().len() < 2 {
+                continue;
+            }
+            let Ok(flavor) = machine.select_optionlist(None) else { continue };
+            let header = optionlist::load_header(&machine.optionlist_path(&flavor)).unwrap();
+            if header.runs_on.gpu {
+                let cpu: Vec<&String> = machine.meta.queues.iter().filter(|(_, q)| !q.gpu).map(|(n, _)| n).collect();
+                assert!(cpu.is_empty(), "machine {name}: default flavor {flavor} is a GPU build, beside CPU queues {cpu:?}");
+            }
+        }
     }
 
     /// Sweep the whole dev MDB (the simfactory2 port): every machine must
@@ -821,7 +817,8 @@ mod tests {
         // flavors are named <ISA>-<accelerator>-<how built>, and each queue's
         // build-universes keeps a binary off the nodes it cannot run on.
         let rostam = mdb.load("rostam").unwrap();
-        assert_eq!(rostam.select_optionlist(None).unwrap(), "x86-cuda-image");
+        // CPU partitions beside the GPU ones: every build names its flavor.
+        assert!(rostam.select_optionlist(None).is_err());
         assert_eq!(
             rostam.flavors().unwrap(),
             ["arm-cuda-native", "x86-cpu-image", "x86-cuda-image", "x86-cuda-native"]
@@ -883,7 +880,8 @@ mod tests {
         assert!(rs.route("medusa", "cactus-cuda", false).is_err());
         let ss = rostam.meta.scripts(ScriptKind::Submit);
         assert_eq!(ss.route("medusa", "cactus-cpu", false).unwrap().0, "default");
-        assert!(rostam.script_path(ScriptKind::Submit, "default").unwrap().python);
+        // A template since generation 7: --gres takes @GPUS_PER_NODE@.
+        assert!(!rostam.script_path(ScriptKind::Submit, "default").unwrap().python);
         // The spark build's conda environment is each user's own.
         let arm = optionlist::Optionlist::load(&rostam.optionlist_path("arm-cuda-native")).unwrap();
         assert!(arm.render().contains("MPI_DIR = /work/@USER@/spark-deps/env"));
@@ -1013,6 +1011,13 @@ mod tests {
         // `generic` is always present via the embedded built-in fallback, even
         // though neither temp root defines it.
         assert_eq!(machines.keys().cloned().collect::<Vec<_>>(), ["box", "generic", "solo"]);
+        // A hidden directory is set aside, not a machine: never listed, and
+        // never loaded by name either.
+        fs::create_dir_all(user.path().join(".box.old")).unwrap();
+        fs::copy(user.path().join("box/meta.toml"), user.path().join(".box.old/meta.toml")).unwrap();
+        assert_eq!(mdb.machines().unwrap().len(), 3);
+        assert!(mdb.machine_dir(".box.old").is_none());
+        assert!(mdb.load(".box.old").is_err());
         assert_eq!(machines["box"], Layer::User);
         assert_eq!(machines["generic"], Layer::System);
         assert_eq!(machines["solo"], Layer::System);
@@ -1132,7 +1137,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         write_minimal_machine(root.path(), "box", "");
         let ol = root.path().join("box/optionlists");
-        fs::write(ol.join("cuda.toml"), "[options]\nVERSION = \"1\"\n").unwrap();
+        fs::write(ol.join("cuda.toml"), "[cactup]\ndescription = \"GPU build\"\n[options]\nVERSION = \"1\"\n").unwrap();
         fs::write(ol.join("notes.md"), "not a flavor").unwrap();
         fs::write(ol.join(".scratch.toml"), "[options]\n").unwrap();
         fs::create_dir_all(ol.join("old.toml")).unwrap();
@@ -1140,7 +1145,12 @@ mod tests {
         let machine = mdb.load("box").unwrap();
         assert_eq!(machine.flavors().unwrap(), ["cuda", "default"]);
         let err = format!("{:#}", machine.select_optionlist(None).unwrap_err());
-        assert!(err.contains("several optionlist flavors (cuda, default)"), "{err}");
+        // No default: the refusal lists each flavor, with its description.
+        assert_eq!(
+            err,
+            "Machine \"box\" has several flavors and no default.\n  \
+             cuda     GPU build\n  default\nPick one with --flavor."
+        );
         assert_eq!(machine.select_optionlist(Some("cuda")).unwrap(), "cuda");
     }
 
@@ -1155,26 +1165,23 @@ mod tests {
         assert!(err.contains("has no flavors"), "{err}");
     }
 
-    fn overlay_error(e: &anyhow::Error) -> &OverlayGenerationError {
-        e.downcast_ref::<OverlayGenerationError>()
-            .unwrap_or_else(|| panic!("not a generation error: {e:#}"))
-    }
-
     #[test]
     fn user_overlays_are_gated_on_their_generation() {
+        use migrate::tests::{overlay_error, Home};
         let want = crate::build_info::MDB_GENERATION;
         let system = tempfile::tempdir().unwrap();
-        let user = tempfile::tempdir().unwrap();
+        let home = Home::new();
+        let user = home.mdb.user_root.clone();
         let generation = |n: u32| format!("[cactup]\nmdb-generation = {n}\n");
-        write_minimal_machine(user.path(), "current", &generation(want));
-        write_minimal_machine(user.path(), "unmarked", "");
+        write_minimal_machine(&user, "current", &generation(want));
+        write_minimal_machine(&user, "unmarked", "");
         // Older, and with a key this generation's closed schema rejects: the
         // generation is what gets reported, not the parse error.
-        write_minimal_machine(user.path(), "older", "[cactup]\nmdb-generation = 0\nretired-key = 1\n");
-        write_minimal_machine(user.path(), "newer", &generation(want + 1));
+        write_minimal_machine(&user, "older", "[cactup]\nmdb-generation = 0\nretired-key = 1\n");
+        write_minimal_machine(&user, "newer", &generation(want + 1));
         // The system layer carries no per-machine generation and is not gated.
         write_minimal_machine(system.path(), "sys", &generation(0));
-        let mdb = Mdb::with_roots(system.path().to_owned(), user.path().to_owned());
+        let mdb = Mdb::with_roots(system.path().to_owned(), user.clone());
 
         assert_eq!(mdb.load("current").unwrap().meta.cactup.mdb_generation, Some(want));
         assert_eq!(mdb.load("unmarked").unwrap().meta.cactup.mdb_generation, None);
@@ -1183,11 +1190,12 @@ mod tests {
         let e = mdb.load("older").unwrap_err();
         let stale = overlay_error(&e);
         assert_eq!((stale.found, stale.want), (0, want));
-        assert_eq!(stale.path, user.path().join("older/meta.toml"));
-        // No GENERATIONS.md in this system root: the docs page is named.
+        assert_eq!(stale.path, user.join("older/meta.toml"));
+        // No GENERATIONS.md in this system root: its published copy is
+        // named, at the anchor of the one generation to follow.
         let text = e.to_string();
-        assert!(text.contains("authors/mdb-generations.html"), "{text}");
-        assert!(text.contains(&format!("mdb-generation = {want}")), "{text}");
+        assert!(text.contains(&format!("{}#generation-2", migrate::GENERATIONS_URL)), "{text}");
+        assert!(text.contains("mdb-generation = 2"), "{text}");
 
         let e = mdb.load("newer").unwrap_err();
         assert_eq!(overlay_error(&e).found, want + 1);
@@ -1195,13 +1203,27 @@ mod tests {
 
         // A system MDB that ships GENERATIONS.md is pointed at locally, and
         // the machine-create base check applies the same gate.
-        let dev = Mdb::with_roots(dev_mdb().system_root, user.path().to_owned());
-        let e = dev.check_overlay("older", &user.path().join("older")).unwrap_err();
+        let dev = Mdb::with_roots(dev_mdb().system_root, user.clone());
+        let e = dev.check_overlay("older", &user.join("older")).unwrap_err();
         assert_eq!(
             overlay_error(&e).guide,
             dev.system_root.join("GENERATIONS.md").display().to_string()
         );
-        dev.check_overlay("unmarked", &user.path().join("unmarked")).unwrap();
+        dev.check_overlay("unmarked", &user.join("unmarked")).unwrap();
+    }
+
+    #[test]
+    fn an_unmarked_overlay_that_looks_older_says_so() {
+        let path = Path::new("/u/machines/m/meta.toml");
+        let plain = unmarked_warning("m", path, "[machine]\n", "/g.md");
+        assert!(plain.contains(&format!("assuming generation {}", crate::build_info::MDB_GENERATION)), "{plain}");
+        let older = unmarked_warning("m", path, "[environment]\nenv-build-setup = \"x\"\n", "/g.md");
+        assert!(older.contains("looks like generation 2") && older.contains("mdb-generation = 2"), "{older}");
+        // Generation 1 is never brought forward: the hint leads to the hand
+        // recipe, not to a promise.
+        let first = unmarked_warning("m", path, "[variants.submitscript]\n", "/g.md");
+        assert!(first.contains("by hand"), "{first}");
+        assert!(first.contains("\"Generation 2\" in '/g.md'") && first.contains("mdb-generation = 2"), "{first}");
     }
 
     #[test]

@@ -23,9 +23,27 @@ mdb-generation = 3
 ```
 
 `cactup machine create` writes that line. An overlay without it is assumed
-to match the running cactup's generation, with a warning. An overlay from an
-older generation is refused when it is loaded; the entry for each newer
-generation below says what to change to bring it forward.
+to match the running cactup's generation, with a warning. A cactup newer than
+an overlay brings it forward on its own the first time it loads it, and keeps
+a copy of the old files in `~/.cactup/machine-backups/<name>/generation-<N>/`
+(kept forever; the copy is for reading, or for a cactup still on the old
+generation: copied back, it is brought forward again by the next load). Each
+entry below says what that migration does for you and what it leaves to you.
+Where it cannot keep the machine behaving exactly as before, it stops and
+says what to change by hand: follow the recipe of that entry, then set
+`mdb-generation` to its number, and cactup goes on from there. If it could
+not update the machine just now (another cactup held it too long, or a file
+could not be read or written), nothing needs editing: clear that and run the
+command again. Changes marked optional are never made for you. A script is
+edited only where a template token gives way to another in a `.sh` file, a
+`.py` script never. A generation-1 overlay is not migrated automatically:
+follow Generation 2's recipe by hand. An overlay newer than the running
+cactup is refused: run `cactup update`.
+
+A cactup older than this feature does not update overlays: it refuses an
+older one. To use it, apply the recipe of every entry below after the
+overlay's generation, in order, then set `mdb-generation` to the newest of
+them.
 
 ## Generation 1
 
@@ -41,6 +59,13 @@ submit, run and build-submit scripts are routed by queue and get tables named
 after their directories. Where a flavor's binary may run is grouped under
 `[cactup.runs-on]` in its optionlist. That table is checked only when the
 binary runs (`sim`, `test`), never for the queue a build is submitted to.
+
+Automatically: nothing. A generation-1 overlay is never migrated, because
+its script routing and flavor list rest on defaults that no longer exist, so
+there is no safe mechanical translation. cactup refuses it, untouched, and
+points here; follow the recipe below by hand. Once
+`mdb-generation = 2` is set, the later generations are brought forward
+automatically.
 
 To bring a generation-1 overlay forward:
 
@@ -136,7 +161,10 @@ telling whether a job is still alive.
   round, the submit universe's keys (the route's `universe`, else a
   declared `host` universe) now reach it, where before they did not. Put
   what the batch script needs in the machine's `submit-env-setup` (or the
-  submit universe's).
+  submit universe's). The same goes for `@ENV_SETUP@` written inline in a
+  `.sh` build-submit script: it expanded to the build universe's block and
+  now expands to the submit universe's (the block cactup puts at the top of
+  a `.sh` script was already the submit universe's).
 - New, optional, in `[scheduler]`: `job-ids = "scheduler" | "pids"` (default
   `"scheduler"`; `"pids"` declares that a job id is the pid of a process on
   the host the job was submitted from, as on a machine whose `get-status` is
@@ -154,6 +182,19 @@ telling whether a job is still alive.
   line for the job nor a line the pattern matches is a failed query, which
   `stop` and `delete` refuse on, so the pattern must match what the command
   really prints for a job the scheduler no longer knows.
+
+Automatically: cactup renames the three phase setups in `[environment]` and
+in every `[universes.*]` table, in place and keeping comments (step 1). It
+adds no provisioning key and moves no line out of a setup, so each setup runs
+where it did; if a setup looks like it makes or fetches something, the update
+prints a note naming it, and step 2 is yours to do. It stops, changing
+nothing, when one table has both the old and the new name of a setup (it
+cannot tell which you mean), when the renamed `meta.toml` would not load, or
+when a build-submit script (a `.py` one that prints `ENV_SETUP`, or a `.sh`
+one with `@ENV_SETUP@` inline) would now get a different environment block
+for a build universe its route serves. Nothing is changed then, not even
+step 1's renames: follow the recipe below by hand, step 1 included, then set
+`mdb-generation = 3`. Step 4 is optional and never made for you.
 
 To bring a generation-2 overlay forward:
 
@@ -233,9 +274,9 @@ To bring a generation-2 overlay forward:
    moved into `provision`, `submit-provision` or `run-provision` now stops
    the submit or run script whenever it fails, in any shell. Make sure it
    succeeds wherever it runs, or end what may fail with `|| true`.
-3. If a `.py` build-submit script of yours prints `ENV_SETUP`: it now gets
-   the submit universe's block, as a `.sh` one always did, not the build
-   universe's. If it relied on a build universe's `env-setup` or
+3. If a `.py` build-submit script of yours prints `ENV_SETUP`, or a `.sh`
+   one has `@ENV_SETUP@` inline: it now gets the submit universe's block (the
+   one a `.sh` script always had at its top), not the build universe's. If it relied on a build universe's `env-setup` or
    `submit-env-setup` reaching it, move what the batch script needs into
    `submit-env-setup` (the machine's, or the submit universe's); and check
    that the submit universe (the route's `universe`, else a declared `host`
@@ -266,6 +307,10 @@ it and the home quota does not suffer.
 
 Nothing else changed: a generation-3 machine is a valid generation-4 machine
 once its `mdb-generation` says 4.
+
+Automatically: cactup only raises `mdb-generation`; it never adds
+`inputs-home`, so inputs keep going to `~/.cactup/inputs`. Step 1 is
+optional. This step never stops.
 
 To bring an overlay machine forward:
 
@@ -313,6 +358,11 @@ allocation is set, with a shell `${alloc:+-A "$alloc"}` over
 `alloc='@KNOB-OPTIONAL(allocation)@'`, since that `-A` sits in the middle of
 a line.
 
+Automatically: cactup only raises `mdb-generation`. Scripts are not edited:
+`@ALLOCATION@` and `ALLOCATION` keep working, and the new meaning of `-a`
+comes from the binary. The drop-line changes (steps 2 to 5) are optional and
+never made for you. This step never stops.
+
 To bring an overlay machine forward:
 
 1. Set `mdb-generation = 5` under `[cactup]` in `meta.toml`. Nothing else is
@@ -340,3 +390,196 @@ directive (`#SBATCH -A ` with no allocation set):
 5. An `-A` in the middle of a command line (`srun -A @ALLOCATION@ …`) can't
    use a drop-line token. Bind it to a shell variable first,
    `alloc='@KNOB-OPTIONAL(allocation)@'`, and pass `${alloc:+-A "$alloc"}`.
+
+## Generation 6
+
+Generation 6 draws one line through the template tokens. A **variable**
+(`@NAME@`) is a fact of one invocation, worked out by cactup: the topology,
+the walltime, this simulation's paths, the job to chain to, who runs it. A
+**knob** (`@KNOB(name)@`) is the user's choice, kept across invocations. An
+**environment variable** (`@ENV(NAME)@`) is whatever the rendering process
+has in its environment. Four things changed with it.
+
+**A variable's drop-line form.** `@VAR-OR-DROP-LINE(NAME)@` is replaced
+exactly as `@NAME@` would be; with an empty string, the number 0 or false,
+the whole line holding it is removed, newline included, under the same rules
+as `@KNOB-OR-DROP-LINE(name)@` (generation 5): one empty drop token on a line
+drops it, a drop token in a comment does nothing, and it is an error in a
+single command, in `[paths]` values and `wrapper-argv` words, and on a line
+tied to the next or the one before it.
+
+**Variables that only copied a knob are gone:** `ALLOCATION` (the
+`allocation` knob), `EMAIL` (the `email` knob), `MAIL` and `MAIL_TYPE` (the
+`mail` and `mail-type` knobs). Read the knob instead. `-a`, `--mail` and
+`--mail-type` are shorthand for `-K allocation=`, `-K mail=` and
+`-K mail-type=`, so the flags reach the knob.
+
+**The mail knobs.** `mail` is the one notification address. With none set,
+it falls back to a stored `email` (the knob of earlier releases), then to
+`git config user.email`, as `email` did; a stored `mail` outranks a stored
+`email`. `mail-type` has no default of its own any more: its values are the
+scheduler's words, passed through as written, so each script names its
+scheduler's default (`@KNOB-OPTIONAL(mail-type, ALL)@` for Slurm,
+`@KNOB-OPTIONAL(mail-type, abe)@` for PBS). Every in-repo script hard-coded
+its type before (`ALL`, or `abe` on PBS); each reads the knob now. So a
+`mail-type` stored for an earlier release takes effect: it must be in the
+scheduler's words (`END,FAIL` for Slurm, `ae` for PBS). A script with no
+address line (fuchs, tianhe1a, crux, qb, smic, golub) has the scheduler mail
+the submitting user whatever `mail` says; `mail-type` `NONE` (`n` on PBS)
+stops that.
+
+**`user` is no knob.** `@USER@` is the login name of whoever runs cactup, in
+scripts as it already was in `[paths]`, even where a `user` knob said
+otherwise. The `email` and `user` knobs are retired: a stored value stays on
+disk, unread except as `mail`'s fallback.
+
+Together these are what most `.py` submit scripts were for:
+
+```sh
+#SBATCH -d afterany:@VAR-OR-DROP-LINE(CHAINED_JOB_ID)@
+#SBATCH --gpus-per-task=@VAR-OR-DROP-LINE(GPUS_PER_TASK)@
+#SBATCH --mail-type=@KNOB-OPTIONAL(mail-type, ALL)@ --mail-user=@KNOB-OR-DROP-LINE(mail)@
+```
+
+The first line goes when there is no job to chain to, the second when the
+job uses no GPU, the third when no address is set (both mail options share
+the line, so they go together).
+
+The in-repo machines use them: 41 `.py` scripts whose only logic was such a
+line, a refusal without an account (now `@KNOB(allocation)@`), or none at
+all, are `.sh` scripts now. With no `mail-type` stored they
+render the same text (frontier's default submit script drops a disabled
+`##SBATCH` line that sbatch never read). The `.py` scripts that remain compute something: a
+`--gres` count, a memory size, a queue name split in two, a refusal for a
+layout the site rejects. thornyflat's keep their `#PBS -M` and `#PBS -m`
+directives on two lines, which one token cannot drop together. db1's and
+qbc's build universes pass `-A @KNOB-OPTIONAL(allocation)@` to `srun`, as
+`-A @ALLOCATION@` did.
+
+Automatically: cactup raises `mdb-generation`. In `meta.toml`, the
+optionlists and `.sh` scripts it spells the removed variables as knob reads,
+and says so:
+`@ALLOCATION@` as `@KNOB-OPTIONAL(allocation)@` and `@MAIL_TYPE@` as
+`@KNOB-OPTIONAL(mail-type, all)@`, which render what the variables did, and
+`@EMAIL@` and `@MAIL@` as `@KNOB-OPTIONAL(mail)@`, as the in-repo machines
+did. `@MAIL@` was empty with no `mail` knob, where the read now falls back to
+the git identity; the note says so. These are the exact equivalents, not
+always the best forms: an account line reads better as `@KNOB(allocation)@`
+or `@KNOB-OR-DROP-LINE(allocation)@` (step 2). `.py` scripts are never
+edited: one that still names a removed variable is noted (step 2), and fails
+loudly when it is rendered, before anything is queued, with a Python
+`NameError`. The step stops where a machine could change without a word: on
+a `.py` script that reads a removed variable by name
+(`globals().get("EMAIL")`), which would come back empty (step 2), and on a
+read of the `email`, `user`, `mail` or `mail-type` knob anywhere (step 3): a
+mail line dropped, or written where it was not.
+
+To bring an overlay machine forward:
+
+1. Set `mdb-generation = 6` under `[cactup]` in `meta.toml`.
+2. Replace the removed variables in `.py` scripts. cactup has spelled them
+   in `meta.toml`, the optionlists and `.sh` scripts as the reads below that
+   keep their old value; check its notes, and pick the better form where one
+   is given:
+   - `@ALLOCATION@` becomes `@KNOB(allocation)@` where an account is
+     required, `@KNOB-OR-DROP-LINE(allocation)@` for a directive on a line of
+     its own, or `@KNOB-OPTIONAL(allocation)@` mid-line (empty when unset,
+     as `@ALLOCATION@` was).
+   - `@EMAIL@` and `@MAIL@` become `@KNOB-OR-DROP-LINE(mail)@` on a mail
+     directive, else `@KNOB-OPTIONAL(mail)@`. `@MAIL@` had no default:
+     `mail` now falls back to the git identity, so a script that used
+     `@MAIL@` writes a mail line where it wrote none, unless `mail` is set
+     blank.
+   - `@MAIL_TYPE@` becomes `@KNOB-OPTIONAL(mail-type, ALL)@`, with your
+     scheduler's default in place of `ALL`. A hard-coded `--mail-type=ALL`
+     can take the same token, so the user's choice reaches the scheduler.
+   - In a `.py` script: `ALLOCATION` becomes `knob("allocation", "")`,
+     `EMAIL` and `MAIL` become `knob("mail", "")`, and `MAIL_TYPE` becomes
+     `knob("mail-type", "ALL")`, again with your scheduler's default. A read
+     by name (`globals().get("EMAIL")`) becomes the same call.
+3. Replace reads of the changed knobs:
+   - `email` becomes `mail`: `@KNOB-OR-DROP-LINE(email)@` is
+     `@KNOB-OR-DROP-LINE(mail)@`, `knob("email", …)` is `knob("mail", …)`.
+     Note that `mail` now has the git identity as its default, as the
+     `EMAIL` variable had.
+   - `user` becomes `@USER@` (`USER` in a `.py` script).
+   - A read of `mail` gets the git identity where it got nothing before;
+     drop the read, or keep it if that is what you want.
+   - A read of `mail-type` with no default of its own
+     (`@KNOB-OPTIONAL(mail-type)@`, `knob("mail-type", "")`) gets nothing
+     where it got `all`; name your scheduler's default in it. The required
+     `@KNOB(mail-type)@` now fails when the knob is unset.
+
+Optionally:
+
+4. A `.py` script whose only logic is a line written when a variable or a
+   knob is set can become a `.sh` script with the same name. Write each
+   `lines.append` as a line of the script, a variable as `@NAME@`, a knob as
+   `@KNOB(name)@`, and a guarded line with `@VAR-OR-DROP-LINE(NAME)@` or
+   `@KNOB-OR-DROP-LINE(name)@`. The variable form drops where `if NAME:`
+   was false: an empty string, the number 0, false. Put several guarded
+   directives on one line, so the token drops them all. Leave out
+   `lines.append(ENV_SETUP)`: a `.sh` submit script gets the environment
+   setup inserted after its leading block of comments and directives, a
+   runscript right after its `#!` line. Then delete the `.py` file; a script
+   may not exist as both.
+
+## Generation 7
+
+Four variables carry the products of the topology that scheduler directives
+take:
+
+| Variable | Value |
+|---|---|
+| `CPUS` | `TASKS × CPUS_PER_TASK`, the cores of the whole job |
+| `CPUS_PER_NODE` | `TASKS_PER_NODE × CPUS_PER_TASK`, the cores used by the job on each node |
+| `GPUS` | `TASKS × GPUS_PER_TASK`; 0 on a CPU run |
+| `GPUS_PER_NODE` | `TASKS_PER_NODE × GPUS_PER_TASK`; 0 on a CPU run |
+
+When `--tasks` does not divide evenly over the nodes, `TASKS_PER_NODE` is the
+count on the busiest node, and so are the two `_PER_NODE` products. Ask for the
+whole job's count with `CPUS` or `GPUS`, never `NODES × CPUS_PER_NODE`.
+
+A directive line is read by the scheduler, never by a shell, so it cannot
+compute a product itself, and a template has no arithmetic. Before these, a
+script that asked for `--gres=gpu:N` per node, or one SLURM task per core,
+had to be a `.py` script.
+
+The in-repo machines use them, and other `.py` scripts with nothing left to
+compute are `.sh` again:
+
+- db1's four submit scripts and rostam's two take `--gres=gpu:@GPUS_PER_NODE@`;
+  rostam drops its GPU line on a CPU run with
+  `@VAR-OR-DROP-LINE(GPUS_PER_TASK)@`.
+- wheeler's two take `-n @CPUS@`.
+- expanse's and golub's two each tested the queue, and only one answer was
+  reachable: each script serves one queue (expanse `compute`, golub
+  `secondary`), so `--mem=0` stays and golub's `queue:feature` split had
+  nothing to split. golub's `meta.toml` says how to ask for a node feature.
+- The default run scripts of crux, golub, sciama, leonardo-DCGP and
+  marconiA3 print `@CPUS_PER_NODE@`, and work out their float ratios
+  (threads per core, MPI processes per node) in the job's shell. A run
+  script is shell: what it computes when the job runs needs no template.
+
+They render the same text as before, but for the mail and GPU directives
+that now share a line, the wording of the required-allocation refusal, and
+a ratio in a log line that is not a whole number, which the job prints to
+six digits.
+
+Nothing else changed: a generation-6 machine is a valid generation-7 machine
+once its `mdb-generation` says 7.
+
+Automatically: cactup only raises `mdb-generation`. Step 2 is optional. This
+step never stops.
+
+To bring an overlay machine forward:
+
+1. Set `mdb-generation = 7` under `[cactup]` in `meta.toml`.
+
+Optionally:
+
+2. A `.py` script whose only computation is one of the four products can
+   become a `.sh` script with the same name: write the product as its
+   variable (`typed["TASKS_PER_NODE"] * typed["GPUS_PER_TASK"]` is
+   `@GPUS_PER_NODE@`), and follow generation 6, step 4, for the rest. In a
+   `.py` script the four are globals like any other variable.

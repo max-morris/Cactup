@@ -1,6 +1,6 @@
 #!/bin/bash
 # fuchs TEST submitscript (script "test") — marked test = true in meta.toml
-# (design §11.2). Same #SBATCH header as submitscripts/default.py but WITHOUT
+# (design §11.2). Same #SBATCH header as submitscripts/default.sh but WITHOUT
 # restart chaining (a testsuite is one-shot — no recovery, no chain, design
 # §11.6); the payload re-invokes `cactup test run` on the compute node with
 # the §11.6 locator flags (--test-dir + --results-id) instead of `sim run`.
@@ -16,7 +16,7 @@
 #SBATCH --cpus-per-task=@CPUS_PER_TASK@
 #SBATCH --job-name=@TEST_NAME@
 #SBATCH --mem-per-cpu=2600
-#SBATCH --mail-type=ALL
+#SBATCH --mail-type=@KNOB-OPTIONAL(mail-type, ALL)@
 #SBATCH --output=@STDOUT_FILE@
 #SBATCH --error=@STDERR_FILE@
 cd @SOURCEDIR@ || exit 1

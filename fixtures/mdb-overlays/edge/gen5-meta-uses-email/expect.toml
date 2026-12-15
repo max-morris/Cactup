@@ -1,0 +1,11 @@
+# Generation 5, a meta.toml string using @EMAIL@ and @MAIL@, variables
+# removed by generation 6: the 5->6 step spells both as the mail knob, notes
+# that @MAIL@ now falls back to git's address, and leaves scripts alone.
+result-generation = "current"
+outcome = "migrated"
+findings = [
+    "scripts-untouched",
+    "holds:meta.toml=NOTIFY=@KNOB-OPTIONAL(mail)@ CC=@KNOB-OPTIONAL(mail)@ exec",
+    "spelled:meta.toml now reads knobs for @EMAIL@ and @MAIL@, removed by generation 6",
+    "mail-default:@MAIL@ was empty without a mail knob",
+]

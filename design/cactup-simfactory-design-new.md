@@ -32,7 +32,7 @@ These were settled during design review and are treated as fixed below.
 | D9 | Optionlist on-disk format | **TOML + render step.** Optionlists are authored as TOML; cactup renders them to the native Cactus `NAME = value` optionlist before `make`. Render rules, the `VERSION` semantics, and ordering are specified in §7.8. |
 | D10 | Pre-existing simfactory simulation dirs | **Greenfield / ignore.** cactup manages only simulations it created. A directory is recognized as a cactup simulation **iff** it contains `.cactup/simulation.toml`. cactup neither reads nor migrates legacy `SIMFACTORY/` simulations. |
 | D11 | Global-DB locking | **Brief lock around DB access only.** The exclusive lock is held only while reading/mutating/persisting the database — never across a compile or a simulation run. Per-simulation coordination uses the simulation's own on-disk state, not the global lock (see §2.3). |
-| D12 | Optionlist flavor ↔ queue compatibility | **The optionlist flavor declares where its binary may run** (`[cactup.runs-on]`: `queues` and `gpu`). `sim submit`/`sim run` and `test run`/`test submit` enforce it; a `build submit` job's queue is never checked against it, since that job runs `make`, not the binary (see §4.4, §7.4, §7.9). |
+| D12 | Build flavor ↔ queue compatibility | **The flavor declares where its binary may run** (`[cactup.runs-on]`: `queues` and `gpu`). `sim submit`/`sim run` and `test run`/`test submit` enforce it; a `build submit` job's queue is never checked against it, since that job runs `make`, not the binary (see §4.4, §7.4, §7.9). |
 | D13 | Linking & system libraries | **Fully static MUSL binary.** cactup deploys to clusters as a single copyable binary: the release artifact targets `x86_64-unknown-linux-musl` and must stay fully statically linked (`ldd`: "statically linked"). No crate that binds a system shared library (no openssl/native-tls — reqwest uses rustls; no libgit2 — git is pure-Rust gix; no pkg-config'd C deps); C code a dependency compiles in statically at cargo-build time is fine. Our own code never uses the `libc` crate directly — OS facts come from `/proc` or std (e.g. §2.3's pid probing). What neither offers, the build cache's compiler wrapper (§18.4) gets from `rustix`: sending a signal to another process and waiting on it by pid (`kill(2)`, `waitpid(2)`). `rustix` makes Linux system calls itself, without libc, so the binary stays static: the point is not to depend on the system's C library, not to avoid system calls std happens not to wrap. |
 | D14 | Distribution, self-update & MDB generations | **CI builds, publishes and deploys; installed binaries keep themselves current.** Every passing `master` push builds static musl binaries for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (reused unchanged when no build input changed), publishes `mdb/` as the `mdb` git branch, and deploys docs + binaries + `cactup-init.sh` + `latest.json` to GitHub Pages. A binary is a **dist** build iff CI stamped it (`CACTUP_DIST=1`, build id, date); any local cargo build is a **dev** build (repo `mdb/`, no sync, no self-update). Dist builds clone the MDB into `~/.cactup/mdb`, sync the newest commit of their own **MDB generation** (warning loudly when a newer generation exists), and update themselves per the `autoupdate` knob (`auto`/`notify`/`off`). Each build lives at `~/.cactup/bin/cactup-<build>` behind a `bin/cactup` symlink and substitutes that path for `@CACTUP@`, so a job runs the exact build it was submitted with. The published MDB is the one on-disk artifact with a compatibility promise, and the generation is its only mechanism (§17). |
 | D15 | Shared build cache | **A compiler wrapper inside cactup, over an instance-wide store.** Objects one installation or configuration of an instance built are reused by the others whenever, and only when, compiling afresh would produce the same bytes. No existing compiler cache fits (none handles Fortran module files, and none shares a directory between hosts over NFS without POSIX locks), so cactup is its own: it stands in front of Cactus's object compiles, injected by a makefile fragment that leaves the optionlist and `config-data` untouched. The cache may only ever cost a miss: anything it does not fully understand compiles as if it were not there. Objects will be keyed by the cactup machine and by the host that compiles them, so that one filesystem spanning several architectures never mixes them, and nothing will be evicted automatically. On by default (knob `build-cache`, `serve`; decision 34); §18 says what it caches and how. |
@@ -532,7 +532,7 @@ of a server or update site.
 | `cactup-config.toml` | S at build finish; L on build, the up-to-date refresh and the thornlist retarget | (a) S at `execute` start | Sticky and put-back. The 1 → 2 bump predates down-steps and is grandfathered (`down_floor` 2): §7.4's accepted narrow window. | Chain `[1 → 2]`. |
 | `<sim>/.cactup/cfg/cactup-config.toml` | `sim create`, once, by `replace` | login readers (`sim export`) | Written once, at the oldest version that holds it. | The config chain. |
 | `.sim` | `cactup export` | (c) every cactup import, the server | Written at the oldest generation that holds the content (`SimFile::required_format`), so a file needing nothing new stays readable by older cactups. | Reads generations 1 to `SIM_FORMAT`; a newer one is refused with an upgrade message, and a file claiming a generation older than its content needs is refused as invalid. |
-| `cactarium.toml`, `cactarium-stack.toml` | authors | the server | Read 1..=`MANIFEST_FORMAT` forever: tags are immutable. | n/a |
+| `cactarium.toml`, `cactarium-stack.toml`, `cactarium-sim.toml` | authors | the server | Read 1..=`MANIFEST_FORMAT` forever: tags are immutable. | n/a |
 | Stack release (API JSON, `FrozenStack`) | the server | (c) all clients | Gated by the `api-generation` header, and cactup checks the release's `format` against the shared crate's `STACK_FORMAT` before the typed parse, so a newer one says to upgrade rather than failing on an unknown key. The server should keep answering older-generation clients in their generation beside the new one until a deliberate cutoff (a rule for the Cactarium repository). | n/a |
 | `latest.json` | CI (`ci/assemble-site.sh`) | (c) every deployed binary and the installer | **Never versioned and never broken**: a refusal would leave old binaries unable to update themselves. It carries no version key; **the path is the version**. Keys may only be added (it is read leniently), and a change that cannot be additive is published at a new path beside the old one. | n/a |
 
@@ -555,7 +555,7 @@ written older).
 | File | Descriptor | Key | Current | `frozen_read` |
 |---|---|---|---|---|
 | `~/.cactup/database.json` | `database::DATABASE` (JSON; `legacy`: bare `detected-machine`) | `schema` | 1 | no |
-| `<inst>/.cactup/installation.toml` | `installation::INSTALLATION` (chain `[1 → 2]`, a no-op; down-step `[2 → 1]` unless some `[[added]]` has `libraries`, which an older writer would drop; once written as 2 a file stays 2. Binaries released before the bump read a schema-2 file's `root-dir` as `Cactus` on some paths, so with a custom `!DEFINE ROOT` they may report a missing tree instead of "upgrade") | `schema` | 2 | no |
+| `<inst>/.cactup/installation.toml` | `installation::INSTALLATION` (chain `[1 → 2, 2 → 3, 3 → 4, 4 → 5]`, no-ops; down-step `[2 → 1]` unless some `[[added]]` has `libraries`, which an older writer would drop; down-step `[3 → 2]` unless the record has `linked-to` (a symbolic copy, §3.1), into which an older binary would write through its links; down-step `[4 → 3]` unless some `[[added]]` has `flesh` (a flesh package), which an older writer would drop, composing the base's flesh back beside the package; down-step `[5 → 4]` unless the record has a `claim-overrides` entry (`cactup claims override`), which an older binary would resolve without (`remove` could sweep a package that only an added dependency holds); once written as N a file stays N. Binaries released before the first bump read a schema-2 file's `root-dir` as `Cactus` on some paths, so with a custom `!DEFINE ROOT` they may report a missing tree instead of "upgrade") | `schema` | 5 | no |
 | `simulations.toml` | `installation::SIM_REGISTRY` | `schema` | 1 | no |
 | `tests.toml` | `installation::TEST_REGISTRY` | `schema` | 1 | no |
 | `<inst>/.cactup/fetch-state.toml` | `fetch::FETCH_STATE` | `schema` | 1 | no |
@@ -565,8 +565,8 @@ written older).
 | `<test>/.cactup/test.toml` | `testsuite::TEST` | `schema` | 1 | yes |
 | `.cactup-builds/NNNN/build.toml` | `build::attempt::BUILD` (`legacy`: `variant` → `flavor`) | `schema` | 1 | yes |
 | `configs/<c>/cactup-config.toml` (and the sim's frozen copy) | `build::CONFIG` (chain `[1 → 2]`, `down_floor` 2) | `schema` | 2 | yes |
-| `.sim` | shared crate, `SimFile` (`SIM_FORMAT`) | `format` | 3 | n/a |
-| `cactarium.toml`, `cactarium-stack.toml` | shared crate (`MANIFEST_FORMAT`) | `format` | 1 | n/a |
+| `.sim` | shared crate, `SimFile` (`SIM_FORMAT`) | `format` | 4 | n/a |
+| `cactarium.toml`, `cactarium-stack.toml`, `cactarium-sim.toml` | shared crate (`MANIFEST_FORMAT`) | `format` | 2 | n/a |
 | Stack release JSON | shared crate (`STACK_FORMAT`) | `format` | 1 | n/a |
 | `latest.json` | none: the path is the version | n/a | n/a | n/a |
 
@@ -617,9 +617,13 @@ permanently delete instead of trash). Each use is defined at its command below.
 Where a single command has more than one thing to force, `-f` is a **generic
 "bypass all nagging"** umbrella that implies the specific flags; the specific
 flags exist for callers who want to force exactly one thing. On `sim submit`/`sim
-run`: `--overwrite` (replace an existing sim on implicit create) and
-`--force-queue` (bypass the optionlist↔queue compatibility check, §4.4) are the
-two specific flags, and `-f` implies both.
+run`: `--overwrite` (replace an existing sim on implicit create),
+`--no-sim-check` (use a config that does not match a `.sim` given in place of
+the parfile, §8.3), `--force-queue` (bypass the optionlist↔queue compatibility
+check, §4.4) and `--ignore-machine` (§7.4) are the specific flags, and `-f`
+implies them all. `sim create` has `--overwrite`, `--no-sim-check` and
+`--ignore-machine`; its `-f` implies them and also proceeds while a build of
+the config is running.
 
 There is no `--basedir` flag. A simulation's directory is fixed at create time
 (defaulting under the installation's sim-home) and may be overridden only then,
@@ -629,7 +633,6 @@ path flag.
 
 ```
 cactup install [release] [--alias …] [--silent] [--install-prefix …] …   (existing)
-cactup uninstall <alias> [-f]                                             (new; see §3.1)
 cactup show                        (aggregate state view: active installation +
                                     active config + resolved machine; read-only,
                                     never prompts, never writes the DB)
@@ -643,6 +646,37 @@ cactup installation refetch [THORNLIST | --release TAG] [-f]
                                                    see §3.2)
 cactup installation delta [<alias>]               (how the source trees diverged
                                                    from the last fetch — §3.3)
+cactup installation delete <alias> [-f]           (delete an installation: the
+                                                   Cactus tree and cactup's files
+                                                   beside it; the directory only
+                                                   once empty, the default symlink
+                                                   if it points there; refuses
+                                                   while a build is in flight
+                                                   unless -f)
+cactup installation cp <alias> <new-name>         (copy an installation: the
+       [--install-prefix P] [-s|--symbolic]        Cactus tree without configs/
+                                                   and exe/, imports/, the
+                                                   pristine thornlist, and the
+                                                   installation record and fetch
+                                                   state; new sim-home/test-home
+                                                   for the new alias, no active
+                                                   config, no simulations or test
+                                                   runs; staged in
+                                                   P/.cactup-cp-<new>.partial and
+                                                   registered last; holds the
+                                                   fetch locks of the source and
+                                                   of what it links into; DB
+                                                   entry records `copied-from`.
+                                                   -s: a symbolic copy, below)
+cactup installation reify <alias> [PATH…]         (make a symbolic copy's files
+                                                   its own: every copy link under
+                                                   PATH, or all of them, becomes
+                                                   a copy, a repo's borrowed
+                                                   objects are copied in, a link
+                                                   to a file the source no longer
+                                                   has is removed; all of them:
+                                                   `linked-to` goes. Holds its own
+                                                   and the source's fetch locks)
 cactup inst …                      (short form of `installation`, a duplicate
                                     clap variant routed identically, so the docs
                                     generator renders both)
@@ -676,9 +710,9 @@ cactup config delete <name>
 cactup config delta [<name>]         (how the sources diverged from the last
                                       build of this config — §3.3)
 
-cactup sim create [-f] <sim> <parfile> [--config C] [--sim-dir P]
-cactup sim submit [-f] [--overwrite] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--checkpt-buffer W]
-cactup sim run    [-f] [--overwrite] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--debug] [--checkpt-buffer W] [--restart-id N --sim-dir P]
+cactup sim create [-f] [--overwrite] [--no-sim-check] <sim> <parfile> [--config C] [--sim-dir P]
+cactup sim submit [-f] [--overwrite] [--no-sim-check] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--checkpt-buffer W]
+cactup sim run    [-f] [--overwrite] [--no-sim-check] [--force-queue] [--universe U | --no-universe] <sim> [<parfile> --config C] <TOPOLOGY…> [--debug] [--checkpt-buffer W] [--restart-id N --sim-dir P]
 cactup sim stop   <sim> [-f]
 cactup sim clean <sim>
 cactup sim delete <sim> [-f]
@@ -725,6 +759,42 @@ test scripts, as it picks every script (§11.2); `--variants` on `machine
 show`, now `--flavors`. They are kept indefinitely (`args::RETIRED_FLAGS`). This
 paragraph is the one place they are documented: user docs never mention them.
 
+**Symbolic copies (`installation cp -s`).** A symbolic copy makes the same
+real directories as a copy, and in them, for every file of the Cactus tree
+and of `imports/`, an absolute symlink to the same file in the source (a
+*copy link*). Real all the same: `.cactup/`, the pristine thornlist, the
+live thornlist (edited by hand, and an editor writes through a link), every
+repo's `.git` (git accepts no `HEAD` that links elsewhere, and writes refs,
+the index and reflogs in place), and any file named `.git*` (git reads
+`.gitignore`/`.gitattributes` only from a file). A repo's object store
+borrows the source's through `objects/info/alternates`, under a
+`# cactup: …` marker line that tells it from the user's own lines. The
+record names the source home (`installation.toml` `linked-to`, which made it
+version 3: an older binary must refuse the copy rather than write through
+its links).
+
+Copy-on-write: nothing may open a copy link for writing. A checkout (gix's,
+and git's) unlinks a link before writing the file, so a refetch gives every
+file it changes a copy of the installation's own and leaves the rest links;
+new objects land in the copy's store. cactup's whole-file writes (the
+thornlists, `import`'s parfile, a download's temp file) remove a link first
+(`cow::Cow::before_replace`); what writes in place (an svn/cvs/hg checkout)
+has its directory reified first (`cow::Cow::reify`). Status reads
+(`fetch::git::status_paths_until`, `local_edits`) count a link that resolves
+to a regular file with the index entry's content and executable bit as that
+file, unchanged (stat first, while the index is the copied one; else hashed),
+so refetch's dirty guard, `inst delta`, a build's source state and
+`sim export` see a symbolic copy as they see its source. Plain `git status` in
+the copy still reports each link as a type change.
+
+A symbolic copy follows its source: a file it has not made its own changes
+when the source's does. So `installation delete` refuses a source while any
+installation's `linked-to` names it (not even `-f`); refetch and add in a
+source say which symbolic copies see the change; refetch and add in a copy
+hold the source's fetch lock. A plain copy of a symbolic copy copies what its
+links point at and copies in its borrowed objects; a symbolic copy of one
+links to its paths (a chain). `installation reify` ends the dependence.
+
 ### 3.1 Command mapping from simfactory
 
 | simfactory command | cactup equivalent | Notes |
@@ -747,7 +817,7 @@ paragraph is the one place they are documented: user docs never mention them.
 | `sync`, `--remote`, `login`, `execute` | *dropped* (D1) | |
 | `checkout` | `cactup installation refetch` | Native CRL fetcher (§3.2); the Perl `GetComponents` is no longer downloaded or invoked anywhere. `install` uses the same fetch path. |
 | `get-archived-simulation`, `list-archived-simulations` | *dropped* (D2) | |
-| `setup` / `setup-silent` | `cactup machine create [--silent]` (§4.7); `install` calls the silent form on an unrecognized host | Creates a local machine in the user MDB from `generic` with autodetected hardware. No per-tree `defs.local.ini`. |
+| `setup` / `setup-silent` | `cactup machine create [--silent]` (§4.7); `install` calls the silent form on an unrecognized host | Creates a local machine in the user MDB from `generic` with autodetected hardware, made into the kinds of machine inferred for the host (Slurm, CUDA). No per-tree `defs.local.ini`. |
 | `remove-submitscript` | *dropped* | Submit/run scripts are resolved at submit time from the MDB, not baked into the config (§7.6), so there is nothing to remove. |
 
 ### 3.2 `installation refetch` and the native fetcher
@@ -1645,12 +1715,19 @@ word is retired for both.)
   machine has exactly one flavor, it is used implicitly. If it has more than
   one, the one whose `[cactup]` header says `default = true` is the implicit
   pick, and the user picks any other at `cactup build` time via `--flavor`;
-  with several flavors and none marked default, `--flavor` is required. The
+  with several flavors and none marked default, `--flavor` is required, and
+  the refusal lists each flavor with its description. A flavor is marked
+  default only when it suits nearly every build (a GPU build where every
+  queue has GPUs); a machine of CPU and GPU partitions marks none (`qbd`,
+  `rostam`, `athena`, `saturn`), so no build lands on the wrong hardware
+  unnoticed. The
   chosen flavor is recorded in the config metadata (§7.4) and is
   **sticky**: later rebuilds of that config reuse it without the flag, and
   `--flavor` is repeated only to switch flavors, or to move a config back off a
-  `--optionlist` file (§7.8). A recorded flavor the machine has since dropped is
-  a hard error naming it, never a silent fallback.
+  `--optionlist` file (§7.8). A recorded flavor the machine has since renamed
+  or dropped is a hard error naming it, never a silent fallback: the error
+  lists the flavors for `--flavor`, and naming the one that it became builds
+  nothing when its options are the same.
   `cactup build --optionlist PATH` displaces this selection entirely, building
   from a file outside the MDB — an MDB-shaped `.toml`, an `[options]`-only
   `.toml`, or a native Cactus `.cfg`. It is mutually exclusive with `--flavor`,
@@ -1837,15 +1914,94 @@ Replaces simfactory's `sim setup`/`setup-silent` machine-creation path
 MDB** (§4.1) so it survives MDB updates and is auto-detected next time.
 
 ```
-cactup machine create [<name>] [--from-existing [<base>]] [--silent] [--no-discover]
+cactup machine create [<name>] [--from-existing [<base>] | --kind <kind>[,<kind>…]] [--silent] [--no-discover]
 cactup machine delete <name>
 ```
 
-- Copies a base machine into `~/.cactup/machines/<name>/`. The base is `generic`
-  by default; `--from-existing <base>` clones the named machine as a starting
-  point, and `--from-existing` with **no argument** clones the currently-detected
-  machine (§4.3). This is the coarse-override path (D2): the whole machine
-  directory is copied.
+- Copies a base machine into `~/.cactup/machines/<name>/`. Without
+  `--from-existing`, the base is `generic`, made into the kinds of machine
+  given or inferred (below); `--from-existing <base>` clones the named machine
+  as it is, and `--from-existing` with **no argument** clones the
+  currently-detected machine (§4.3). This is the coarse-override path (D2):
+  the whole machine directory is copied.
+- **Kinds (`--kind`).** Without a base, the copy of `generic` is made into
+  kinds of machine. Each kind fills a slot: how jobs run (`generic`, no batch
+  system, or `slurm`) and what the build targets (`cpu` or `cuda`). `--kind`
+  names kinds; kinds of different slots combine (`--kind slurm,cuda`,
+  `--kind "slurm cuda"`, or the flag repeated); two of one slot are refused,
+  and `--kind` never combines with `--from-existing`. A bare `--kind` lists
+  the kinds. **A slot that `--kind` leaves open is inferred**: `slurm` when
+  `sinfo` answers (an installed `sinfo` that fails is a note, and `generic`);
+  `cuda` when a partition has NVIDIA GPUs, or, on a machine without Slurm,
+  when `nvidia-smi` lists a GPU on this host. A GPU on a Slurm login node
+  never implies `cuda`: the partitions describe the nodes. An inferred
+  `slurm` or `cuda` is said in a note. `generic` with `cpu` (nothing found)
+  leaves the copy of `generic` as it is, which is what a bare `create` made
+  before kinds. The same inference serves the machine created for an
+  unrecognized host at install (§4.7 install integration). The templates
+  are embedded in the binary (`src/commands/machine/kind/`), not published
+  in the MDB, so they always match the generation that the overlay is
+  stamped with.
+  - `slurm` replaces `[scheduler]` with Slurm's (sbatch/squeue/scancel, as on
+    `mike`), and asks `sinfo` for the partitions: one queue each, marked
+    `gpu` where its GRES names GPUs, with its time limit as `max-walltime`.
+    `[hardware]` describes the default partition's nodes; another partition
+    overrides `max-cpus-per-node`/`memory`/`max-gpus-per-node` where it
+    differs, and a GPU partition gets `default-cpus-per-task` = cores / GPUs
+    (one rank per GPU fills a node, as on `qbd`). A partition whose nodes
+    differ is described by its smallest one. The scripts — `.sh` submit and
+    build-submit scripts, whose optional directives are drop-line tokens
+    (`--partition` and `--account` only when set, `--gpus-per-task` only on a
+    GPU run, mail only with an address; §6.1), `srun` run scripts — serve
+    every queue. A bare `build` still compiles on this host; `[build]` sizes a
+    `build submit` job as one whole node of the default CPU partition, and
+    `create` ends with one line saying how to make the queue the default
+    (`[build] default-action = "submit"`). With
+    no `sinfo` answer the machine gets one queue whose scheduler `name` is
+    empty, so jobs go to Slurm's default partition.
+  - **GPU vendors.** A GPU partition's vendor comes from the words of its
+    GRES types and node features (`sinfo %f`): NVIDIA where one is
+    `nvidia`, `tesla`, `cuda` or a known NVIDIA GPU (`a100`, `h100_80gb`,
+    `nvidia_a100-sxm4-80gb`), checked first, since `amd` or `intel` in the
+    features usually names the CPUs; another vendor's where one is an AMD or
+    Intel GPU (`mi250x`, `gfx90a`, `radeon`, `pvc`, `max1550`); unknown
+    otherwise. Unknown GPUs are taken for NVIDIA's (most Slurm GPUs are),
+    and a note says so.
+  - `cpu` keeps `generic`'s optionlist as the one flavor (`default`), its
+    `runs-on` opened to every queue (`queues` absent, `gpu = false`).
+  - `cuda` writes two flavors. `cpu` is `generic`'s optionlist: it builds
+    without nvcc and runs on every queue, GPU partitions included. Neither
+    is marked default, so every build names its flavor; only where every
+    queue runs `cuda` (a workstation, or NVIDIA partitions only, the
+    partitions known from `sinfo`) is `cuda` marked `default = true`. `cuda` is the CUDA optionlist (nvcc as CUCC and LD,
+    relocatable device code, `DISABLE_INT16`/`DISABLE_REAL16`,
+    `AMREX_ENABLE_CUDA`, `-DSIMD_DISABLE`, as on `athena`/`qbd`), with
+    `runs-on` listing the partitions of NVIDIA (or unknown) GPUs and `gpu =
+    true`; a partition of another vendor's GPUs gets only `cpu`. Alone (no
+    Slurm), `cuda` marks the `local` queue `gpu` and lists it. The
+    architecture comes from the GPU names of its partitions, else from
+    `nvidia-smi --query-gpu=compute_cap`, else `sm_80`; several become
+    `-gencode` pairs.
+  - **Default queues.** A flavor gets a `runs-on.default-queue` only when
+    the machine's default queue is not among its preferred ones: the CPU
+    build (`cpu`, or kind `cpu`'s lone `default`) the first partition
+    without GPUs, `cuda` the first of its own. So without `-q` a CPU build lands on a CPU partition
+    even where Slurm's default partition has GPUs.
+  - **CPU target.** On a Slurm machine, `-march=native` in either flavor
+    (generic's, the CUDA template's) becomes the least x86-64 level of the
+    partitions and this host, spelled as a CPU gcc 8 knows: v4
+    `skylake-avx512`, v3 `haswell`, v2 `nehalem`, each with
+    `-mtune=generic`. A partition's level comes from its node features
+    (`sinfo %f`), the least of its node shapes; this host's from the flags
+    in `/proc/cpuinfo`. A name that spans generations takes the lower level
+    (`skylake` is v3). One partition that names no CPU drops the flag
+    altogether, with a note. Arm partitions are left out of the minimum.
+    A workstation keeps `-march=native`.
+  - The probes (`sinfo`, `nvidia-smi`) run before the first file is written
+    and are bounded (20 s each); `sinfo` is skipped for `--kind generic` and
+    `nvidia-smi` for `--kind cpu`. A missing or failing tool is a printed
+    note and a fallback, never an error. Ctrl-C stops `create` with nothing
+    written.
 - **Override provenance & staleness warning (D2).** When a machine is created
   with `--from-existing`, cactup records the source machine name and a
   content hash of the source machine dir at clone time in the new machine's
@@ -1869,7 +2025,7 @@ cactup machine delete <name>
   detected, so no node count is derived from it (§8.5).
 - Sets `simulation-home`/`install-home` (prompted; defaults are the
   `~/.cactup/simulations` and `~/.cactup/cacti` fallbacks, §4.2) and prompts for
-  `user`/`email`/`allocation` knobs unless `--silent` (which takes defaults — the
+  `mail`/`allocation` knobs unless `--silent` (which takes defaults — the
   successor to `setup-silent`).
 - **Generates a `hostname.regexp`** claiming the current host (exact FQDN or
   short name, escaped) so the machine is auto-detected on subsequent runs,
@@ -2176,9 +2332,26 @@ word no knob can be named (`validate_knob_name` rejects it, hence also
 separate headings.
 
 Recognized knobs (from `cactup-simfactory-design.txt`): `allocation`, `mail`,
-`mail-type` (default `all`), `queue`. **ASSUMPTION:** also `account`-style
-extras (`user`, `email`) are derived automatically (`$USER`, `git config
-user.email`) the way simfactory's `setup` did, but can be overridden as knobs.
+`mail-type`, `queue`, `build-queue`. `mail` is derived from `git config
+user.email` when unset, the way simfactory's `setup` did. `mail-type` has no
+default of its own: its values are the scheduler's words (`ALL`, `END,FAIL`
+for Slurm; `abe`, `n` for PBS), passed through as written, so a script names
+its scheduler's default (`@KNOB-OPTIONAL(mail-type, ALL)@`). A knob is the
+user's choice and holds across invocations; a fact of one invocation is a
+variable (§6), never a knob, and a knob is never copied into a variable.
+
+**Retired knobs** (`RETIRED_KNOBS`, MDB generation 6): `user` (cactup runs
+on the cluster, so the user is whoever runs it: `@USER@` is the login name,
+`mdb::whoami`) and `email` (merged into `mail`, named to match `mail-type`).
+A stored value of either stays on disk for an older binary, but is no knob:
+it is left out of the snapshot and of the custom knobs, `cactup knob NAME
+VALUE` and `-K NAME=…` refuse it, `cactup knob delete NAME` removes it
+(`email` moves to `mail` instead when no `mail` is stored, so a blank one
+does not turn into git's address), and
+`cactup knob` lists it under "Retired knobs". A stored `email` still stands
+in for an unset `mail`, before the git identity, so no answer is asked for
+twice (`Database::knob_answered`). This needs no `database.json` bump: the
+file keeps its keys, and only their reading changed.
 
 Additionally `wisdom-frequency` and `wisdom-kind` (§16). Unlike the free-form
 knobs above, these have closed value sets: each knob is described by a
@@ -2239,9 +2412,9 @@ For any value that can come from several places (mirrors `simfactory-docs.txt`
 
 1. Explicit CLI flag (e.g. `-q/--queue`) — highest.
 2. `-K name=value` overlay (this command only). `-a/--allocation ACCOUNT` is
-   shorthand for `-K allocation=ACCOUNT`, not a flag of its own: it joins the
-   overlay (`Args::knob_overlay`), so `@ALLOCATION@` and `@KNOB(allocation)@`
-   can never disagree. The two spellings are equally explicit, so one command
+   shorthand for `-K allocation=ACCOUNT`, `-m/--mail` for `-K mail=` and
+   `-M/--mail-type` for `-K mail-type=`, not flags of their own: each joins
+   the overlay (`Args::knob_overlay`). The two spellings are equally explicit, so one command
    giving both with different values is refused before anything runs, naming
    both; the same value both ways is fine. `cactup import`'s `--allocation`
    (long only: its `-a` is `--alias`) joins the overlay the same way, for the
@@ -2278,9 +2451,9 @@ values that belong to that simulation rather than to the user — what
 with these laid over it, and the `-K` overlay over both (a knob `-K` names
 keeps its `-K` value): `-K` (and `-a`) > the simulation's knobs > the global
 knobs. Which knobs the overlay set travels with the snapshot
-(`Database::is_overlaid`), not a process global. `@ALLOCATION@` is the
-allocation knob of this effective map (a simulation's own included), so it
-too follows command line > simulation > global. Import
+(`Database::is_overlaid`), not a process global. `@KNOB(allocation)@`
+reads this effective map (a simulation's own included), so it follows
+command line > simulation > global. Import
 never changes a global knob. When a stored global value contradicts the
 simulation's, submit and run warn, naming the `-K` that would choose
 otherwise. `sim show` lists them.
@@ -2291,7 +2464,8 @@ simfactory's two-file config DB and its merge/layering engine
 (`simfactory-docs.txt` §10) are **removed**. Their responsibilities are
 redistributed:
 
-- `user` / `email` / `allocation` / `queue` defaults → **knobs** (§5);
+- `email` / `allocation` / `queue` defaults → **knobs** (§5), `email` as
+  `mail`; `user` → the login name of whoever runs cactup (`@USER@`);
   build jobs take theirs from a separate `build-queue` knob (§7.9).
 - `sync-sources` / `sync-parfiles` → gone (no sync, D1).
 - `default-configuration-name` → cactup's **active config** per installation
@@ -2304,11 +2478,36 @@ redistributed:
 
 ## 6. Templating / variable substitution
 
-Per D7, cactup implements **literal `@NAME@` replacement plus two computed
-token families**, `ENV` and `KNOB`, each in four forms:
+A token reads from one of three namespaces, told apart by who sets the value
+and how long it lasts:
+
+- **Variable** (`@NAME@`, `@VAR-OR-DROP-LINE(NAME)@`): a fact of this one
+  invocation (a submit, a run, a build, a test), worked out by cactup for
+  it: topology, walltimes, this simulation's paths, the restart, the job to
+  chain to, who runs it (`USER`) and where (`MACHINE`, `HOSTNAME`). A closed
+  list (§6.3); an unknown name is an error. Frozen with the invocation's
+  record (§9.3).
+- **Knob** (`@KNOB(name)@` and its forms): the user's choice, kept across
+  invocations (§5): stored with `cactup knob`, overridden for one command
+  with `-K` (or a flag that is shorthand for it). Open-ended (custom knobs).
+  Frozen as the snapshot (§5.1).
+- **Environment variable** (`@ENV(NAME)@` and its forms): the process
+  environment of whoever renders the text, read at that moment and never
+  frozen: the login node for a queued job's scripts, its run script
+  included (rendered at submit, §8.3.1), the compute node for its parfile.
+
+The line between the first two is kept sharp: a value chosen by the user is
+never also a variable (generation 6 removed `ALLOCATION`, `EMAIL`, `MAIL`
+and `MAIL_TYPE`, which copied knobs), and a fact of the invocation is never a
+knob (`user` was retired for `@USER@`).
+
+Per D7, cactup implements **literal `@NAME@` replacement plus three computed
+token families**: `ENV` and `KNOB`, each in four forms, and `VAR`, in its
+drop-line form only:
 
 | Token | Value |
 |---|---|
+| `@VAR-OR-DROP-LINE(NAME)@` | the variable `NAME`, as `@NAME@`; an empty string, `0` or false removes the whole line holding the token |
 | `@ENV(NAME)@` | environment variable `NAME`; unset or **empty** is a hard error, never an empty splice |
 | `@ENV-OPTIONAL(NAME)@` | `NAME`, or the empty string when unset/empty |
 | `@ENV-OPTIONAL(NAME, default)@` | `NAME`, or `default` when unset/empty |
@@ -2318,7 +2517,7 @@ token families**, `ENV` and `KNOB`, each in four forms:
 | `@ENV-OR-DROP-LINE(NAME)@` | `NAME`; unset or empty removes the whole line holding the token |
 | `@KNOB-OR-DROP-LINE(name)@` | the knob; unset or empty removes the whole line holding the token |
 
-`ENV` arguments are `UPPER_SNAKE`, `KNOB` arguments are kebab-case knob
+`ENV` and `VAR` arguments are `UPPER_SNAKE`, `KNOB` arguments are kebab-case knob
 identifiers (§5); blanks around the argument and default are tolerated; the
 required and drop-line forms reject a default (it would defeat them); the
 suffixes are `-OPTIONAL` and `-OR-DROP-LINE`. The **default** is `"double-quoted"`, `'single-quoted'` — quotes
@@ -2334,12 +2533,24 @@ variable set; a set without one (MDB `[paths]`, ad-hoc sets) rejects every
 reading as unset. The required `@KNOB(allocation)@` refusal names `-a` as well
 as `-K`, since `-a ACCOUNT` is shorthand for `-K allocation=ACCOUNT` (§8.5).
 
-**Drop-line forms** (MDB generation 5). An `-OR-DROP-LINE` token whose value is
-set and non-empty is replaced exactly as the required form would be; unset or
-empty, the whole source line holding it is removed, newline included — for a
-directive that must not go out with an empty value (`#SBATCH -A
-@KNOB-OR-DROP-LINE(allocation)@`: a bare `#SBATCH -A ` makes sbatch read the
-next directive as the account). Rules:
+**Drop-line forms** (MDB generation 5; the variable form, generation 6). An
+`-OR-DROP-LINE` token whose value is set and non-empty is replaced exactly as
+the required form would be; unset or empty, the whole source line holding it
+is removed, newline included — for a directive that must not go out with an
+empty value (`#SBATCH -A @KNOB-OR-DROP-LINE(allocation)@`: a bare
+`#SBATCH -A ` makes sbatch read the next directive as the account). A
+variable's form, `@VAR-OR-DROP-LINE(NAME)@`, is replaced as `@NAME@` is, and
+drops its line for an empty string, the number `0` or false
+(`VarValue::is_empty`):
+`#SBATCH -d afterany:@VAR-OR-DROP-LINE(CHAINED_JOB_ID)@` goes when there is
+nothing to chain to,
+`#SBATCH --gpus-per-task=@VAR-OR-DROP-LINE(GPUS_PER_TASK)@` when the job uses no
+GPU; and the knob form
+`#SBATCH --mail-type=@KNOB-OPTIONAL(mail-type, ALL)@ --mail-user=@KNOB-OR-DROP-LINE(mail)@`
+takes both mail options with it when no address is set. An unknown `NAME` is an error, as for `@NAME@`. `VAR` has no
+other form: `@NAME@` is already the required one, and a variable is always
+set, so an `-OPTIONAL` form would mean nothing. Rules, for every drop-line
+form:
 - A line with several drop tokens goes if any of them is empty.
 - Every other token on a dropped line is still substituted, and still fails
   (an unknown `@NAME@`, say); its output goes with the line.
@@ -2361,7 +2572,8 @@ next directive as the account). Rules:
   `"…"` string spanning lines.
   A mid-line value inside a quoted command (the qbc/db1 runscripts' `srun -A`)
   is not a line to drop; those keep a shell `${alloc:+-A …}` instead.
-- `.py` scripts take no tokens: `knob(name, "")` and an `if` do the same.
+- `.py` scripts take no tokens: `knob(name, "")` (or the variable) and an
+  `if` do the same.
 - `VarSet::check`, which is lenient about an unset `@ENV(…)@`, keeps such a
   line rather than dropping it.
 
@@ -2369,10 +2581,12 @@ next directive as the account). Rules:
 knows (TACC/LRZ-style hashed storage roots in `[paths]`, §4.2); because of
 it, `[paths]` values are resolved at **use time** (`Meta::resolved_paths`),
 not at MDB load, so entries for other machines still load and validate
-everywhere. There is no expression evaluation and no ternary sugar. Any MDB
-script that needs conditional logic (e.g. simfactory's
-`@("@CHAINED_JOB_ID@" != "" ? "-d afterany:@CHAINED_JOB_ID@" : "")@`) is
-rewritten as a Python `.py` script.
+everywhere. There is no expression evaluation and no ternary sugar.
+simfactory's commonest conditional,
+`@("@CHAINED_JOB_ID@" != "" ? "-d afterany:@CHAINED_JOB_ID@" : "")@`, is a
+drop-line token (`-d afterany:@VAR-OR-DROP-LINE(CHAINED_JOB_ID)@` on a line of its
+own); any MDB script that needs more (arithmetic, a choice between values, a
+refusal) is rewritten as a Python `.py` script.
 
 **Submit-time check (`VarSet::check`).** `sim submit`/`sim run` dry-run a
 `.par` parfile against the assembled variable set *before* creating the
@@ -2596,22 +2810,48 @@ flags exactly** — this is the primary divergence from simfactory's names.
 > run/submit scripts that referenced the old names must be updated when ported.
 > Porter's map:
 > `@NUM_PROCS@`→`@TASKS@`, `@NODE_PROCS@`→`@TASKS_PER_NODE@`,
-> `@NUM_THREADS@`→`@CPUS_PER_TASK@`, `@PROCS@`/`@PROCS_REQUESTED@`/`@PPN_USED@`→
-> removed (compute from `@TASKS@`/`@CPUS_PER_TASK@`/`@MAX_CPUS_PER_NODE@` if
-> needed), `@PPN@`→`@MAX_CPUS_PER_NODE@`, `@NUM_THREADS@` (machine default) →
+> `@NUM_THREADS@`→`@CPUS_PER_TASK@`, `@PROCS@`→`@CPUS@` and `@PPN_USED@`→
+> `@CPUS_PER_NODE@` (generation 7; removed before), `@PROCS_REQUESTED@`→
+> removed (compute from `@NODES@`/`@MAX_CPUS_PER_NODE@` if needed),
+> `@PPN@`→`@MAX_CPUS_PER_NODE@`, `@NUM_THREADS@` (machine default) →
 > `default-cpus-per-task`, `@NUM_SMT@`→`@THREADS_PER_CPU@`,
 > `@CPUFREQ@`→removed (no script used it), `@SIMFACTORY@`→`@CACTUP@`.
 
 **Topology (canonical — one variable per §8.5 flag):**
 `NODES` (`-n`), `TASKS` (`-T`, total MPI ranks), `TASKS_PER_NODE` (`-t`/tpn),
 `CPUS_PER_TASK` (`-c`/cpus), `GPU` (`-g`; `1`/`0`),
-`GPUS_PER_TASK` (`-G`/gpus-per-task; always `0` when `GPU` is `0`), `ALLOCATION` (`-a`; an
-alias of the effective `allocation` knob, §5.1),
+`GPUS_PER_TASK` (`-G`/gpus-per-task; always `0` when `GPU` is `0`),
 `QUEUE` (`-q`; the scheduler-facing name — the selected queue's `name` override
-when set, else its `[queues.<q>]` key — §4.2), `MAIL` (`-m`), `MAIL_TYPE` (`-M`),
+when set, else its `[queues.<q>]` key — §4.2),
 `JOB_NAME` (`-J` — not `-j`; see below),
 `WALLTIME` (`-w`; the scheduler wall for **this job**, `(DD-)?HH:MM:SS`),
 `STDOUT_FILE` (`-o`), `STDERR_FILE` (`-e`).
+
+**Topology products** (generation 7): `CPUS` (`TASKS × CPUS_PER_TASK`),
+`CPUS_PER_NODE` (`TASKS_PER_NODE × CPUS_PER_TASK`), `GPUS`
+(`TASKS × GPUS_PER_TASK`) and `GPUS_PER_NODE` (`TASKS_PER_NODE ×
+GPUS_PER_TASK`); the GPU pair is 0 on a CPU run, so
+`@VAR-OR-DROP-LINE(GPUS_PER_NODE)@` drops a GPU directive. When an explicit
+`TASKS` does not divide evenly over `NODES`, `TASKS_PER_NODE` is the count on
+the busiest node (§8.5), so the `_PER_NODE` pair describes that node and
+`NODES × CPUS_PER_NODE` can exceed `CPUS`: the whole job's count is `CPUS` or
+`GPUS`, never a product of `NODES`. The same holds whenever `TASKS` is not
+`NODES × TASKS_PER_NODE`: tasks short of an explicit `--tpn` (`-n 2 --tpn 4
+-T 4`), and more tasks than slots on one host or in an allocation, where
+every per-node value counts too few. On such a layout every login-side render
+(sim submit and run, test submit and run, build submit) warns once, naming
+each file that reads `TASKS_PER_NODE`, `CPUS_PER_NODE` or a non-zero
+`GPUS_PER_NODE`: the tokens of a template, the names spelled in a `.py`
+script's code outside comment lines (a script gets every variable, so its
+source is the only record). `MAX_*_PER_NODE` describe the hardware and do
+not count. A scheduler
+directive is read by the scheduler, never by a shell, and the engine has no
+arithmetic (D7), so without them a `--gres=gpu:N` per node or a task per core
+forced a `.py` script. They are facts of the invocation, worked out by
+cactup, as every variable is (§6). A product with a scheduler-specific
+meaning (simfactory's `PROCS_REQUESTED`, whole nodes' worth of cores) stays
+out: what a scheduler counts differs by site. Arithmetic in a run script
+belongs to the job's shell (`$(( … ))`), which runs it.
 
 cactup exposes **two distinct walltimes** for a parfile to consume, so an author
 can wire the *hard scheduler wall* and the *when-to-checkpoint hint* to different
@@ -2649,7 +2889,14 @@ queued job runs the exact build it was submitted with across a self-update
 (D14, §17.2); a dev build uses `current_exe()`.
 
 **Identity / machine:**
-`MACHINE`, `HOSTNAME`, `USER`, `EMAIL`, `EXECHOST`, `JOB_ID`, `CHAINED_JOB_ID`.
+`MACHINE`, `HOSTNAME`, `USER` (the login name of whoever runs cactup,
+`mdb::whoami`, as `[paths]` substitutes it), `EXECHOST`, `JOB_ID`,
+`CHAINED_JOB_ID`.
+
+**Not variables:** `-a`, `-m` and `-M` are knob shorthands (§5.1), so a
+script reads `@KNOB(allocation)@`, `@KNOB(mail)@` and `@KNOB(mail-type)@`.
+Generation 6 removed `ALLOCATION`, `EMAIL`, `MAIL` and `MAIL_TYPE`, which only
+copied those knobs.
 
 **Machine-derived** (read from `meta.toml` — the **queue-effective** hardware
 values for the job's queue (§4.2), available to scripts but not topology
@@ -2676,8 +2923,8 @@ re-invocation as `--config-dir`, the build analog of `SIMULATION_DIR`) and
 — passed as `--attempt-id`, the build analog of `RESTART_ID`). A queued
 build otherwise reuses the **existing** §6.3 set rather than inventing
 parallel names: the whole TOPOLOGY block (`QUEUE`, `WALLTIME`, `NODES`,
-`TASKS`, `CPUS_PER_TASK`, `GPUS_PER_TASK`, `ALLOCATION`, `MAIL`, `MAIL_TYPE`,
-`JOB_NAME`, `STDOUT_FILE`, `STDERR_FILE`) and the identity/machine block
+`TASKS`, `CPUS_PER_TASK`, `GPUS_PER_TASK`,
+`JOB_NAME`, `STDOUT_FILE`, `STDERR_FILE`, and the knob snapshot) and the identity/machine block
 (`MACHINE`, `HOSTNAME`, `USER`, `ALIAS`, `CACTUP`, `SOURCEDIR`,
 `CONFIGURATION`, `SCRIPTFILE`, `JOB_ID`, `EXECHOST`, `MAX_CPUS_PER_NODE`,
 `ENV_SETUP`, …) now reach a `buildsubmitscript` exactly as they reach a
@@ -2732,7 +2979,7 @@ cactup config delta [<name>]       # divergence from the last build (§3.3)
   subcommand. `--thornlist` defaults to the thornlist the config was last
   built from (§7.5), falling back to
   `<Cactus root>/thornlists/installation-default.th` for a fresh config.
-  `--flavor` selects the optionlist flavor (required iff the machine has >1
+  `--flavor` selects the flavor (required iff the machine has >1
   flavor and none is marked default — §4.4).
   `--universe <U>` runs the build inside a declared universe (e.g. an Apptainer
   image), `--no-universe` forces the host context; both override the
@@ -2797,10 +3044,10 @@ locate the right attempt automatically; there is nothing to `tail` by hand.
 - **Submit/Run scripts are no longer baked into the config** at build time.
   simfactory copied a `SubmitScript`/`RunScript` into `configs/<name>/`; cactup
   routes the correct *script* at submit/run time based on the chosen queue
-  (§4.4). The config only owns the **optionlist flavor** (which genuinely
+  (§4.4). The config only owns the **flavor** (which genuinely
   affects the binary). This removes `remove-submitscript` and the
   `--no-submitscript` dance.
-- The optionlist flavor is chosen via `--flavor` and recorded in metadata.
+- The flavor is chosen via `--flavor` and recorded in metadata.
 
 ### 7.4 Config metadata (per-installation on-disk TOML — D6)
 
@@ -2984,7 +3231,7 @@ thorn (an uncommented thorn line — a line the list already carries as
 `#DISABLED` is not a conflict) that a `disabled-thorns` array then switches
 back off, `build prepare` prints a loud yellow warning naming each such thorn,
 the `disabled-thorns` entry that matched it, and which layer that entry came
-from: the machine (§7.5) or the selected optionlist flavor (§7.8). Without it
+from: the machine (§7.5) or the selected flavor (§7.8). Without it
 the drop is completely silent — the user asked for the thorn, the processed
 list quietly omits it, and the absence only surfaces much later as a missing
 thorn at runtime. The warning is informational; it never fails the build.
@@ -3025,6 +3272,33 @@ refetch post-pass records per-repo fetched HEADs in
 `<installation home>/.cactup/fetch-state.toml`; wiring those into the rebuild
 decision is a planned follow-up (TODO in `_impl_fetch.md`), which will
 retire the warning.
+
+**The closure check.** A thornlist must build every thorn together with what
+it cannot compile or link without. `cactup build` checks it once the rebuild
+decision says a build will run, before `make` and before any queue, and `sim
+export` and `sim pack -I` check the list a `.sim` is written from; each
+refuses, naming every thorn, what it needs and which fetched thorn would meet
+it, so a missing thorn costs seconds, not a queue wait, and never leaves the
+machine in a `.sim` (the Cactarium refuses such a `.sim` or stack release
+too). What a thorn needs is the shared crate's rule (`ccl::needs_of`, the one
+the Cactarium and `--trim` read): the implementations it `INHERITS` or
+befriends, the capabilities, thorns and functions it `REQUIRES`, and the
+`USES INCLUDE` headers its sources `#include` outside any preprocessor
+conditional (an include guard is none). Cactus compiles a used header from
+every provider in the configuration and from none as an empty file, so such
+a header fails to compile without its provider: EinsteinInitialData/
+TwoPuncturesX includes TwoPunctures' `TP_Guts.h` and is the case this exists
+for. A header counts only where a thorn cactup knows of provides it
+(`ccl::counts`): the thorns of every repo the installation fetched, read
+whole from `repos/`, not only those linked into `arrangements/`. One nothing
+provides is a hook others may fill (ADMMacros' `CalcTmunu.inc`) or reaches
+the thorn through a capability's include directory, and is no need. Sources
+are read only where they can matter (a thorn's, when a known thorn the list
+does not build provides one of its `USES INCLUDE` headers), so a closed list
+reads no source file. A built thorn whose `interface.ccl` cannot be read
+turns the check off: Cactus reports that one, and nothing is guessed about
+what it provides. Checked against every config built in an ET 2026_05 tree,
+the rule flags nothing.
 
 ### 7.6 Build precedence & flags
 
@@ -3187,7 +3461,7 @@ which ones are. The resolution order is:
    - a **flavor**, when the machine still has it. When the machine has since
      renamed or dropped it, this is a **hard error** naming the missing flavor
      and listing what the machine now offers ("config \"c\" was built with
-     optionlist flavor \"X\", which machine \"m\" no longer has (it now offers:
+     flavor \"X\", which machine \"m\" no longer has (it now offers:
      …) — pass --flavor to pick one of those, or --optionlist to build from a
      file") — there is nothing to fall back on, because a snapshot records the
      text one build used, not a standing definition of a flavor.
@@ -3338,7 +3612,15 @@ build submit` force either explicitly. `build list`, `build show`, `build log`,
 `build stop`, and `build prune` monitor and manage the resulting **build
 attempts** the same way their `sim` equivalents (§8.6, §8.7) monitor a
 simulation — full command shapes are in §3. `<name>` defaults to the active
-config everywhere, matching `config show`/`config delta` (§3.3).
+config everywhere, matching `config show`/`config delta` (§3.3). A submit
+refused before its job is queued, by the build-submit script or by the
+scheduler's submit command (an account it does not take), removes the
+attempt that it staged, as `sim submit` removes its restart: it neither
+shows in `build list` nor takes the id, and the next submit goes ahead. An
+attempt for which a job may be queued stays: a submit whose output yields no
+job id (`scheduler::UnparsedJobId`), and a blocking submit that ends without
+an outcome (interrupted, or failing: `sbatch --wait` may hold the job id
+back until the job is over).
 
 **Blocking submission (`--block`).** `cactup build submit --block` (and a bare
 `cactup build` that auto-selects submit) waits for the queued build to finish
@@ -3370,7 +3652,12 @@ compute node's own cactup has already written the outcome into the very
 A machine with no `blocking-submit` key gets the ordinary `submit`, followed
 by polling the attempt until it reports an outcome — reusing the exact loop
 `--follow` already builds on `tail::LogTail` and `tail::PollBackoff` for, just
-in a silent mode that skips the output streaming. Ctrl-C detaches without
+without the output streaming. Neither route is silent (§2.4): from the moment
+it is known the build is queued, one progress line names the job, the state
+the scheduler last gave and the time waited (`--follow` draws it until the
+output starts), and the native route says before it submits that the command
+holds until the job ends, since `sbatch --wait` may report the job id only at
+the end. Ctrl-C detaches without
 touching the queued job, exactly as `--follow` does. Both routes derive the
 verdict identically, from the attempt's own recorded outcome and never a
 relayed exit code, so the only difference a user sees between them is that the
@@ -3441,7 +3728,7 @@ queues it.
 work splits into two phases with different privileges (D11):
 
 - **`prepare`** — everything that needs the MDB, the installation's git repos,
-  or the knobs: resolving the optionlist flavor and universe, resolving the
+  or the knobs: resolving the flavor and universe, resolving the
   thornlist and its machine/flavor thorn toggles, making the rebuild decision
   (§7.8), and staging the rendered optionlist, processed thornlist, and
   assembled `make` step list. This runs **only on the login node**, whether the
@@ -3734,7 +4021,7 @@ live sim *and* no trashed sim references it.
 ### 8.2 `sim create`
 
 ```
-cactup sim create [-f] [--ignore-machine] <sim> <parfile> [--config C] [--sim-dir P]
+cactup sim create [-f] [--overwrite] [--no-sim-check] [--ignore-machine] <sim> <parfile> [--config C] [--sim-dir P]
 ```
 
 Port of `create()` (`simfactory-docs.txt` §14.1):
@@ -3753,9 +4040,11 @@ Port of `create()` (`simfactory-docs.txt` §14.1):
 3. Determine the simulation directory: `--sim-dir <path>` if given, else
    `<sim-home>/<config>/<SimName>` (§8.1). Register it in the per-installation
    `simulations.toml` registry (§8.1).
-4. Create the simulation skeleton (§9). `-f` deletes a pre-existing simulation of
-   the same name first (simfactory fataled instead; cactup's `-f` overwrites per
-   `cactup-simfactory-design.txt`).
+4. Create the simulation skeleton (§9). `--overwrite` (or `-f`) replaces a
+   pre-existing simulation of the same name, or a directory standing where the
+   new one goes (simfactory fataled instead; cactup overwrites per
+   `cactup-simfactory-design.txt`). Only `-f` proceeds while a build of the
+   config is running.
 5. Write the cactup simulation metadata (§9.3), and hard-link the executable from
    `<sim-home>/CACHE/exe/<build-id>` into the sim's `.cactup/exe` (populating the
    cache entry for this `build-id` first if it isn't cached yet, and
@@ -3781,15 +4070,61 @@ No restart is created yet (matches simfactory).
 ### 8.3 `sim submit`
 
 ```
-cactup sim submit [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <TOPOLOGY…>
-cactup sim submit [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>   # implicit create
+cactup sim submit [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] [<sim>] <TOPOLOGY…>
+cactup sim submit [-f] [--overwrite] [--no-sim-check] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>   # implicit create
 ```
 
 Port of `submit()` (`simfactory-docs.txt` §14.2):
+- Without `<sim>` (and so without a parfile), the one simulation of the
+  installation's active config is started (`sim run` too); with none, or
+  several, the command stops and says which.
+- **A `.sim` in place of the parfile** (here, in `sim run` and in `sim
+  create`): the config's binary must have been built from the file's code:
+  every thorn that the file builds in the config's thornlist snapshot, from
+  the same repository, and every repo pinned by the file at that commit,
+  clean, in the config record's `sources` (a config built before cactup
+  kept either is compared with the installation as it is now, as `import -I`
+  compares it; a snapshot that cannot be read or parsed is an error, never
+  that fallback).
+  An installation made from the file (its `simfile` provenance) passes only
+  while it still matches; any other that matches passes too. A mismatch
+  makes nothing and points at `cactup import`; `--no-sim-check` (or `-f`,
+  which implies it) turns it into a note. It does not replace an existing
+  simulation: that is `--overwrite`'s, which in turn does not accept a
+  mismatch.
+  The inputs are settled as §8.9's import settles them, without `--input`
+  (a missing value points at the knob), and the file's run hints fill in the
+  TOPOLOGY flags that are not given: all of it before anything is made or
+  taken up, so the same command again checks the file again. The parfile is
+  written to `<installation>/imports/` as import writes it, and the inputs
+  become the simulation's own knobs (set again when it is taken up).
 - If `<sim>` doesn't exist and a parfile is given, create it first (the
   `create-submit` fusion). If `<sim>` **does** exist and a parfile is *also*
   given, that is an **error** unless `--overwrite`/`-f` is passed — cactup
   will not silently ignore a parfile that contradicts an existing sim.
+- **The create stands.** A simulation created by the fusion is kept at
+  once, whatever its submit does next: a submit (or run) refused by cactup
+  or by the scheduler leaves it, and says so; while it has no restart, the
+  error ends saying to run the same command again. The same command again
+  uses it, rather than asking for `--overwrite`, when it has no restart and
+  was made from the same parfile (name and bytes) for the same config, at
+  the build that is current now (`build-id`: a rebuild since would leave it
+  with the old executable). Otherwise the command stops naming which of
+  these differs. `--overwrite`/`-f` first runs the checks that need no
+  simulation (the config, the queue and the topology, and for a submit the
+  scripts serving the queue), so a request refused there leaves the old
+  simulation as it was; past them it replaces the old simulation when the
+  new one is made, whatever the start does next. The old one is set aside
+  only for the create itself, so a create that fails part way puts it back
+  (`sim::Provisional`). A job refused by the
+  scheduler takes its restart back (its `-active` link and its directory),
+  so no active restart without a job is left to refuse the next submit;
+  restarts already queued by the same command (a chain) stay. A job that the
+  scheduler queued although its `submit` command failed is not detected: its
+  directory is gone, so its run fails at start, unless a later submit has
+  made that restart again. (A provisional create, undone by a failed
+  submit, was tried and dropped: a simulation that vanished after an error
+  confused more than one left behind.)
 - Validate the built config's `runs-on` queues and `gpu` flag against the
   chosen queue (§4.4 / D12); error on mismatch unless `--force-queue`/`-f`. Before that,
   the config and the simulation must both have been built for the resolved
@@ -3894,7 +4229,7 @@ job starts, or mid-run — leaves at most one stale symlink, which the next
 
 ```
 cactup sim run [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <TOPOLOGY…> [--debug]
-cactup sim run [-f] [--overwrite] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>
+cactup sim run [-f] [--overwrite] [--no-sim-check] [--force-queue] [--ignore-machine] [--universe U | --no-universe] <sim> <parfile> [--config C] <TOPOLOGY…>
 ```
 
 Port of `run()` / `userRun` / `submitRun` (`simfactory-docs.txt` §14.3): runs
@@ -3936,7 +4271,7 @@ proc-distribution math. Flags (those passed through to submit scripts marked *):
 | `-a/--allocation` * | account; shorthand for `-K allocation=` (§5.1) | knob (a simulation's own, else the global one) |
 | `-q/--queue` * | scheduler queue | `queue` knob (passed over when the binary may not run there) → the flavor's `runs-on.default-queue` → machine default queue (§4.4). A build job: `build-queue` knob → `[build].queue` → machine default (§7.9) |
 | `-m/--mail` * | notify address | knob |
-| `-M/--mail-type` * | notify type | knob (`all`) |
+| `-M/--mail-type` * | notify type | knob, else the script's |
 | `-n/--nodes` * | node count | derived: `ceil(TASKS / TASKS_PER_NODE)` for a scheduled job; inside an allocation, its own node count where known; 1 on a single host (see below) |
 | `-T/--tasks` | total tasks (MPI ranks) | inferred: `nodes * tpn` |
 | `-t/--tpn` * | tasks per node | full node (see below) |
@@ -4052,7 +4387,11 @@ facts fill any topology the user left unset.
   GPU ceiling, refusing an explicit `--nodes` whose ranks fit its CPUs but not
   its GPUs, gives the same advice. A run inside an allocation or on a single
   host is never refused on the CPU ground: what fits an allocation cactup does
-  not know, and oversubscribing one host's CPUs is a choice. A task asking for
+  not know, and oversubscribing one host's CPUs is a choice. It is warned
+  about instead, as is any layout whose busiest node runs more CPUs of work
+  than `MAX_CPUS_PER_NODE` (an explicit `--tpn` or `-c` past the node, or a
+  testsuite's 2 tasks on a node with room for 1). A count detected on a login
+  node never counts for a job that runs elsewhere. A task asking for
   more GPUs than a node has is refused first, as that: no node count helps it.
   Counts of zero are refused by the parser; a zero from the MDB counts as 1.
 - **Script-route default tasks (§4.2).** When *no* process-layout flag
@@ -4111,9 +4450,11 @@ facts fill any topology the user left unset.
   simply inherited `gpu2`'s 32, it would run 2 ranks on a 4-GPU node and waste
   half of it — a reminder that `max-gpus-per-node` bounds a layout but never
   builds one.
-- A script that needs "total cores" or "cores requested" computes them from
-  `TASKS`, `CPUS_PER_TASK`, `NODES`, and `MAX_CPUS_PER_NODE` — cactup no
-  longer pre-derives `PROCS`/`PROCS_REQUESTED`/`PPN_USED`.
+- "Total cores" and "cores used on each node" are the variables `CPUS` and
+  `CPUS_PER_NODE` (generation 7; §6.3), with `GPUS` and `GPUS_PER_NODE` for
+  GPUs. "Cores requested" (simfactory's `PROCS_REQUESTED`) is not derived: a
+  script computes it from `NODES` and `MAX_CPUS_PER_NODE`, in its shell where
+  it can.
 
 **ASSUMPTION:** SMT (`THREADS_PER_CPU`) defaults to the machine (or queue)
 `threads-per-cpu` (1) and is not a topology flag in v1; expose later if needed.
@@ -4499,7 +4840,7 @@ flag either; internally cactup still tracks `chained-job-id` in `restart.toml`
 
 ```
 cactup sim export <sim> [file] [-f] [-y] [--name N] [--summary S] [--description D]
-                  [--author A]… [--license SPDX] [--allow-dirty] [--allow-unpushed]
+                  [--author A]… [--license SPDX] [--local]
 ```
 
 Writes a simulation as a `.sim` file (default `<sim>.sim`): the Cactup
@@ -4529,23 +4870,192 @@ the config's own record only while that still describes the same `build-id`.
   single-file downloads into the config record (`downloads`, beside
   `sources`), so a later refetch cannot change what a simulation of that
   build records. A config built before hashes were recorded has none to
-  give: export leaves such a download unpinned and says to rebuild, rather
-  than hash a file the binary may not have been built from. Any other
-  component is listed unpinned.
+  give: export leaves such a download unpinned, rather than hash a file the
+  binary may not have been built from, and refuses it unless `--local`
+  ("rebuild config X to pin it"): there is nothing Cactarium could review.
+  Any other component is listed unpinned.
+- **`--local`** is the one way past every refusal below (decision 3 of the
+  dependency plan, November 2026; `--allow-dirty` and `--allow-unpushed`
+  were removed with no shim). It needs no marker in the file: Cactarium
+  refuses exactly the files that needed it. Without it, every refusal of
+  every kind is collected into one error, a line each with its own fix,
+  ending "Pass --local to export for use here only."
 - **Dirty sources** (a state string with `+Nmod`, §7.4) are refused —
-  no commit reproduces that binary — unless `--allow-dirty`, which marks them
-  `dirty`.
-- **Unpublished commits** are refused unless `--allow-unpushed`: a pin passes
+  no commit reproduces that binary ("commit them and rebuild") — and with
+  `--local` marked `dirty`.
+- **Unpublished commits** are refused ("push it, then run `cactup inst
+  refetch`", which updates the remote-tracking refs): a pin passes
   when cactup's fetch record shows it fetched that very commit, or when it is
   the tip or in the history of a remote-tracking branch or tag in the
   installation's repo — read locally, so a commit pushed since the last fetch,
   or below a shallow boundary, reads as unpublished and errs toward asking.
+- **Repos nothing pins** are refused (Max's decision 5, artifacts fully
+  specified): a git repo with no commit (`export::unpinned_git`: "the
+  build recorded no commit; rebuild config X", or for `pack -I` "not
+  fetched by the installation; run `cactup inst refetch`", and for a repo
+  the installation's own list lacks, which a plain refetch would not
+  fetch, "fetch it with `cactup inst refetch <the packed list>`"), an svn, cvs,
+  hg or darcs component, a section downloading several files.
+- **Downloads on a private address** (and inputs' URLs) are refused:
+  `fetch::anonymous::private_download` resolves the host and refuses when
+  any address fails `probe::is_public_address`, as the git probe does; a
+  host that does not resolve here passes to Cactarium. Tests' loopback
+  servers are listed in `PUBLIC_IN_TESTS`.
+- **One line per refused repo, and nothing refused sent.** A repo whose URL
+  is refused (offline or by its probe) gets no "unpinned", "no hash" or
+  "cannot be pinned" line besides; a download refused offline (its form, a
+  private address) is left out of the lookup, as a refused git URL is.
+- **`ignore` components** (`!TYPE = ignore`: on this machine only) are
+  refused, as the crate's parser lists them (`crl::Thornlist::ignored`,
+  crate PR #11; they are never in `components()`).
+- **Registered packages and reviewed downloads** (`sim::registered`). One
+  `POST /lookup` (crate `api::LookupRequest`, chunked at
+  `MAX_LOOKUP_PINS` pins plus downloads, each request validated before it
+  is sent) asks about every git pin at a full commit and every download pin
+  (by URL and sha256), never about a URL refused offline (it may carry a
+  credential); a git remote probed is asked about as the URL it will be
+  published as. It runs at the same time as the probes, under one renderer,
+  with a line of its own, through the watcher (Ctrl-C fails at once). A git
+  pin whose `package` is null is refused ("push it and register it with
+  `cactup package init <repo> --publish`, or fork a registered package"),
+  unless its probe already refused its URL. A download passes only when its
+  `review` is `approved`; null (never submitted) names
+  `cactup download submit <url>`, `pending` says it awaits verification and
+  review, `rejected` says so; and `verification` refines a pending one
+  (crate PR #11): `failed` says "Cactarium could not verify <url>:
+  <reason>" with "resubmit it with `cactup download submit <url>`" (a
+  resubmission retries the fetch), `fetching` says it is being verified,
+  `ok`/`vouched` that it awaits review. No `verification` (an older server)
+  keeps the wording above. An `[[input]]` with a `url` and `sha256` goes
+  through the same review: its sha256 is known only once `finish` has
+  downloaded it, after the questions, so inputs are asked about in a second
+  lookup there. A lookup that fails is one line among the refusals
+  (`registered::lookup_failed`: the first line of why, the client's own
+  "Cannot ask Cactarium …" not wrapped twice), so nothing else refused is
+  lost; Ctrl-C in flight is "Interrupted" alone. For `sim pack` without an
+  installation (whose `!REPO_COMMIT`s no local check can place), a pin of a
+  registered package whose `commit-known` is false is refused.
+  `commit-known = false` is not refused (the local published check decides).
+- **Pin labels.** Each git pin of a registered package gets
+  `RepoPin.cactarium` from the lookup: `owner/pkg@<version>` (a track's
+  `@track:X.Y.Z` too) when a version froze the commit, else a bare
+  `owner/pkg`; never a `#` stamp (the pin's `commit` names it), never on a
+  download, never with `--local` (nothing is asked). The labels are valid
+  at format 1, so `SimFile::required_format` (which looks only at the
+  `[sim]` stamp and the inputs) is unchanged: a labeled file still writes
+  the oldest format that holds it. Export still pins from what was built;
+  the lookup only labels and refuses.
+- **Shareable URLs** (`sim::shareable`; export and pack alike). A `.sim`
+  leaves the machine, so every repo URL in it must be one anybody can fetch
+  and nothing in it may carry credentials. The shared crate decides
+  (`url`, `probe`), the same code that Cactarium runs, so the two refuse
+  exactly the same URLs.
+  - *Every component's URL* is judged, once per URL string, not once per
+    repo name (two sections may share one). A quoted URL is refused for its
+    quotes (the parser keeps them, and gix will not fetch such a URL;
+    `url::unquote` only shows it cleanly).
+  - *Every git remote* goes through `probe::start`: refused by its form
+    (`url::shareability`: credentials or a query string, a local path,
+    `git://`, which can't be probed and has no encryption, an ssh URL with
+    no https equivalent, anything else), or probed with a candidate to
+    publish: an https or http remote itself, an ssh remote's https
+    equivalent. The probe (`fetch::anonymous`) is a bare GET of
+    `probe::probe_url` with reqwest, not gix (gix consults credential
+    helpers even with prompts off): no auth, cookies, netrc or referer, a
+    `git/cactup-<version>` user agent, no redirect followed. The host is
+    resolved once and every address must pass `probe::is_public_address`
+    (else `url::private_address_refusal`); the
+    connection is pinned to those addresses (`resolve_to_addrs`), so DNS
+    cannot swap one in between (an environment proxy connects on its own,
+    and then the pin cannot hold). A host that does not resolve here at all
+    is not refused for that: a proxy-only login node resolves nothing
+    itself. The check is skipped and the host pinned to no address
+    (`resolve_to_addrs(host, &[])`), so reqwest never resolves it
+    unchecked: a direct connection fails, said as "dns lookup failed", and
+    a proxied one is unaffected (reqwest resolves only the proxy).
+    Cactarium vets addresses server-side for what is published there, so
+    this side may be lenient. `probe::outcome` turns the response into an
+    `Outcome` (Answer, Redirect, Busy, Other), and
+    `probe::next_step` decides: publish the candidate, ask once more at a
+    redirect to the same repo (GitLab's `.git` form; the candidate is still
+    what is published), or refuse (`moved_refusal` for a move on the same
+    host, `busy_refusal` for a busy or failing host, 408, 429 or 5xx,
+    which says to try again later, else `unanswered_refusal`, in https or
+    ssh wording), cactup appending what the probe saw ("answered 401
+    Unauthorized") but to a busy refusal, which says its status. A probe
+    that got no HTTP response at all (a failed connection, a silence) is
+    `url::unreachable_refusal`, its detail built from the error's kind
+    ("connection refused", "dns lookup failed", "no answer within N s",
+    the probe's own wait), never reqwest's words, which quote the URL:
+    nothing was asked, so the repo is not blamed. A refusal names the repo
+    without quotes or `.git`, cut at its first `?` or `#` (the parser names
+    a repo after its URL's last segment, query and all; `shown_repo`, used
+    by every message that shows a repo name, `sim pack`'s tip failures
+    with `--local` included), and with its `!URL`'s line when another
+    section gives another URL the same name. One request per remote, all
+    at once (`ask_all_at`, up to `anonymous::PROBES_AT_ONCE` = 128: a
+    silent host holds its worker for the whole window, so a narrower
+    fan-out left the remotes behind a few unasked) within one 30 s window,
+    each connecting within what is left of it, a progress line each,
+    through the watcher (§2.4: Ctrl-C fails at once, "Interrupted"). A
+    remote published as another URL (an ssh one) is rewritten in the
+    thornlist's `!URL` lines (an import fetches what the thornlist names,
+    and the pins are built from it; a `$1`/`$2` template is rewritten as
+    one, unless its host is a variable, which the crate's https equivalent
+    would lowercase), said on one line ("published as … (was …)"); the
+    result is parsed back and must give the same components but for the
+    URLs rewritten, so one that no `!URL` line spells out (built from a
+    `!DEFINE`) is refused. Tests reach their local servers only through
+    `cfg(test)` routes and resolvers (`ROUTES`, `RESOLVES`, `WIRES`,
+    `SWAPS`, `fetch::git::ASK_ROUTES`), never a runtime knob or the real
+    network.
+  - *A non-git component's URL* (a download, svn) is not probed:
+    `url::download_shareability` judges it, so a query is fine unless a key
+    looks like a credential (`url::is_credential_key`), and ssh-based
+    schemes (`svn+ssh`), local paths and schemes other than https, http and
+    ftp are refused. A cvs root (no URL) is refused only for a password
+    (`:pserver:anonymous@…` is anonymous access): the main one, a CVSNT
+    option whose key holds `pass` (`;password=`), or a `;proxy=u:p@host`
+    userinfo. The crate percent-decodes a query key before it judges it
+    (`%74oken`), and a refusal hides a fragment, which the crate's `Redacted` shows. A
+    `!AUTH_URL` is held to
+    its type's rule where it is fetched (svn, cvs), and for git, which
+    never fetches it, only to carrying no credentials.
+  - *The whole thornlist text* that goes into the `.sim`, comments, unused
+    `!DEFINE`s and overridden lines included, is searched for credentials:
+    a `scheme://` URL that `download_shareability` finds carrying them (the
+    userinfo may hold quotes and backticks), an scp-like token that
+    `shareability` does, a cvs root with a password. One in what is
+    fetched is refused above. One where nothing fetches it is hidden, not
+    refused (Max's decision: export reads the frozen
+    `cfg/cactup-thornlist.src.th`, which nobody edits, so a refusal could
+    not be fixed): its secret becomes `***` in the `.sim`'s copy, one
+    yellow line quoting each line as it now reads (a number would be of
+    the spliced text, not the user's file). The hidden text is parsed
+    back and must give the same components, or the export fails.
+    `!ANON_USER`/`!ANON_PASS` hold bare anonymous logins, never a URL, and
+    are never refused.
+  - *An input's URL* (`--input-url`, or one typed at the prompt) is judged
+    as a download's.
+  - The whole check, probes, lookup and rewrite included, runs before any
+    question is asked. Offline first (URL forms, dirty, unpublished,
+    `ignore`, unhashed downloads), then the probes and the lookup at once.
+    `sim pack` without an installation, when a repo is unpinned, checks the
+    URLs (and the offline content refusals) first, alone, and then asks its
+    tips of the rewritten https URLs (never of an ssh URL, with the user's
+    keys): a URL refused fails with no tip asked. The lookup follows the
+    tips. With every repo pinned, no tip is asked, and it checks everything
+    at once like export. Messages show URLs redacted (`url::Redacted`, also behind
+    `fetch::git::redacted`; `scrub` hides a URL's userinfo, password and
+    query in a lower layer's words, as given, percent-decoded, and as
+    `reqwest::Url` re-encodes them). `--local` writes every URL as it is,
+    hides nothing and probes nothing.
 - **Inputs.** Every required `@KNOB(name)@` in a `.par` that is not a
   standard knob (§5) becomes an `[[input]]`: something the simulation needs
   from outside the source tree. `vars` lists the `@VAR@`s used. Both come
   from the shared crate's parfile lexer (`par::references`), which lexes as
   substitution does — comments (`par::comment_spans`) and `@@` skipped — and
-  which the Cactarium's review uses too, so the registry flags exactly what
+  which Cactarium's review uses too, so the registry flags exactly what
   export declares. A `.py` parfile has neither. An input can be given where
   its file is downloaded (`--input-url KNOB=URL`, else asked on a terminal):
   the file is downloaded once into the inputs directory and its `sha256`
@@ -4563,7 +5073,10 @@ the config's own record only while that still describes the same `build-id`.
   from the latest restart; machine-shaped settings stay out.
 - **Provenance**: exporter version and time, machine, flavor or optionlist,
   build universe, flags, and `machine-disabled` (thorns disabled in the list
-  Cactus was handed but not in the source list).
+  Cactus was handed but not in the source list). The installation's claim
+  overrides (`cactup claims`) go into `extra["claims-overrides"]`, their
+  canonical keys joined by `; ` (export and `pack -I`): informational, since
+  an import never resolves dependencies.
 - **Descriptive fields** default to the simulation's name, the parfile's
   leading comment block (its first line as the summary), the git `user.name`,
   and the `default-license` knob; on a terminal each one a flag did not give
@@ -4599,9 +5112,15 @@ not build", since Cactus's ThornList reader skips `!` lines; the parser's
 and a trim leaves it exactly as it is) — every provider of a `REQUIRES`d capability (which one a build
 settles on is not ours to guess), `REQUIRES THORNS`, and the implementers of
 an `INHERITS`/`FRIEND` implementation or providers of a `REQUIRES FUNCTION`
-only when no kept thorn already offers it. The flesh and every component that
+only when no kept thorn already offers it, and every provider of a header a
+kept thorn includes outside any conditional (§7.5's closure check; sources are
+read only for a thorn using a header some listed thorn provides). The trimmed
+list then passes the closure check like any other. The flesh and every component that
 is not an arrangement thorn stay, as does a thorn whose `interface.ccl` cannot
-be read. A trimmed thorn is not deleted: it moves out of its `!CHECKOUT` into
+be read (missing, not a regular file, or over the crate's size limit). Bytes
+that are no UTF-8 (a Latin-1 comment) do not make a file unreadable: they are
+replaced, as the crate reads them, so such a thorn's requirements are followed
+and, if nothing needs it, it is trimmed (before November 2026 it was kept). A trimmed thorn is not deleted: it moves out of its `!CHECKOUT` into
 a `#DISABLED Arrangement/Thorn` line, so it is neither fetched nor built but
 stays one edit from coming back. Every kept checkout keeps its place — inline
 on the `!CHECKOUT` line (checkout-only) or on a line of its own (built) — and
@@ -4627,7 +5146,14 @@ kind of install-time provenance, `simfile`, beside `release` and `thornlist`;
 `cactup import <file.sim>` reproduces a `.sim` in one step: `install
 --simfile` under the file's name (or `--alias`), `cactup build` of a config of
 that name — in the foreground, or, on a machine that queues builds, submitted
-and blocked on (§7.9), with `--flavor` and `-j`/`--make-jobs` passed to it —
+with the plain `submit` and followed (`build submit --follow`, §7.9), with
+`--flavor` and `-j`/`--make-jobs` passed to it: the job is named at once, a
+line shows its state and the time waited until the build's output starts,
+and the output then streams as a foreground build's does. Never through
+`blocking-submit`, which can hold back even the job id until the job ends,
+leaving an import silent for the whole queue wait. Ctrl-C detaches, leaving
+the job running, and the import fails "interrupted"; running the same
+command again once the build is over finishes it —
 then `sim create` from the file's parfile, and with
 `--submit`/`--run` the simulation started. `import` takes every flag of the
 groups `sim submit` and `sim run` start with — the TOPOLOGY flags (§8.5), the
@@ -4649,7 +5175,7 @@ none), else a prompt offering the user's global value. `<inputs>` is the
 
 An **archive input** (`.sim` format 2: `unpack = true`, with `url` and the
 archive's `sha256` required, an optional `path` and `[[input.fixup]]`s; the
-shared crate validates all of it, so the Cactarium and cactup agree) is
+shared crate validates all of it, so Cactarium and cactup agree) is
 unpacked into `<inputs>/unpacked/<key>/`, `<key>` a digest of the archive's
 hash and its fixups in order, so two files that edit the same archive
 differently never share a tree. The archive is downloaded beside it,
@@ -4700,6 +5226,62 @@ fetch record (`fetch-state.toml`) must name every pinned commit, and only
 those are probed on disk, the active installation first. `--new-installation`
 skips the search.
 
+`--in-place` imports into an existing installation instead: the one named by
+`-I`, else the active one. One that has the file's code is used as it is;
+any other is refetched (§3.2) from the file's thornlist, pinned as `install
+--simfile` pins it and written to `<installation>/imports/<thornlist name>`,
+with `--replace-thornlist` (a hand-edited live list is kept in a snapshot, as
+a refetch keeps it) but never over local changes: the packages that `cactup
+add` put on it are composed onto the new base as usual, a repo with
+uncommitted changes is skipped, and the import then stops, naming each
+difference that remains and the refetch with `--overwrite-modified` that
+would remove it (a checkout from elsewhere is a package added with `cactup
+add` standing in for one of the file's repos: the message names `cactup
+remove` instead). The DB's `current_thornlist` names the written list and
+`current_release` is cleared; the install-time provenance is untouched. The
+live list becomes the file's thornlist plus the added packages, so every
+other config built from it loses the thorns that the file does not name at
+its next build: the live list is replaced, not merged, because thorns the
+file never had could change the simulation's own config. The user docs and
+the help say so. It conflicts with `--new-installation`, `--alias`,
+`--install-prefix` and `--no-symlink`. The "already exists" refusal for the
+default alias names `-I <alias> --in-place`, since `--in-place` alone takes
+the active installation.
+
+**The summary.** Whatever happens, `import` ends with what it changed, one
+line per step done: the installation (installed at its path, refetched to
+the commits pinned by the file, or used as it was; an install or a refetch
+that stopped part way, or a refetch that left differences, is listed as
+such, since it may have changed the tree), the config (built, or already
+built: its `build-id` unchanged), the simulation (created at its directory,
+or used as it was), the start (each restart made, with its job, or run in
+the foreground, or not started), and the knobs set during the import (the
+install's questions). A finished import ends with the submit command when
+nothing was started. A failed one says at which step it stopped and lists
+what it did before that ("Nothing was changed." when nothing). Its error
+follows, and ends with the way on: the submit or run command again when
+the start failed; `--sim` or `--config` when the simulation or the config
+of that name cannot be used; else, when it stopped while fetching the
+sources, building or creating the simulation after something was done, the
+import again once the cause is fixed: the same command, or with `-I <alias>`
+when the same command would not find the installation that it made
+(`--new-installation`, or a file with no commit pins).
+
+**The config is checked.** After the build, the config must have the
+file's code (`config_differences`, as for a `.sim` given to `sim submit`):
+a config of that name built earlier from a thornlist of its own is rebuilt
+from that list, which may lack the file's thorns. A mismatch stops the
+import before the simulation is made.
+
+**Run again.** The same import, run again after one that stopped, goes on
+from where that one stopped: it finds the installation that it made (it has
+the file's code), builds the config unless it is built already, and uses the
+simulation that it created while that has never started (the same parfile,
+for the same build of the same config), setting the inputs given now. A
+simulation of that name that cannot be used (started, made from another
+parfile or for another config, or older than the config's build) stops it,
+naming why; `--sim` names a new one.
+
 `cactup sim unpack <file.sim> [--dir D] [-f]` goes the other way, for whoever
 works with loose files: it writes the thornlist and the parfile under the
 names they carried, the thornlist with every pinned repo pinned by
@@ -4711,7 +5293,7 @@ It names the repos left unpinned and the knob inputs the parfile needs.
 
 ### 8.10 The Cactarium registry
 
-The Cactarium (a registry of thorn packages, stacks and `.sim` files) is
+Cactarium (a registry of thorn packages, stacks and `.sim` files) is
 reached over its HTTP API, whose request and response shapes are the shared
 crate's `api` module — the structs the server itself serves — so the two
 sides cannot drift apart silently. `src/cactarium.rs` is only transport:
@@ -4721,6 +5303,12 @@ sides cannot drift apart silently. `src/cactarium.rs` is only transport:
 - **Generations:** every request says the API generation cactup speaks; an
   answer from a newer generation is refused with "run `cactup update`".
 - **Errors:** an error body's `message` is printed as the server wrote it.
+- **Kinds:** every `/resolve` says the kind of entry the command wants
+  (`kind=package` from `add`, `stack` from install and refetch, `sim` from
+  import), so a registry that knows the parameter refuses another kind
+  saying so (`owner/name is a sim, not a package`) before reading the rest of
+  the reference. An older one ignores it, and the client still checks
+  `Resolved::kind`.
 - **Tokens:** `cactup login [--token T]` stores one per registry in
   `~/.cactup/credentials`, written owner-only; `CACTARIUM_TOKEN` overrides.
   Never a knob: knob values are frozen into every restart's metadata (§5.1),
@@ -4733,7 +5321,7 @@ What uses it, all on the login node (D11):
   exact release; its frozen thornlist is pinned (`crl::pin_text`) and installed
   like `--simfile`, and the DB records the release as `stack` provenance.
   `@head`/`@master` are installed unpinned, and said not to be reproducible.
-  A tip of a stack the Cactarium does not trust (`x-cactarium-untrusted:
+  A tip of a stack not trusted by Cactarium (`x-cactarium-untrusted:
   true`, or no such header on a tip at all: the check fails closed; the
   server may instead refuse such tips with a 403, whose message is printed
   as is) is code nobody reviewed: cactup says so loudly and takes it only on
@@ -4743,14 +5331,50 @@ What uses it, all on the login node (D11):
   warning; without a terminal and without the flag it refuses. Install and
   `refetch --release` reach stack tips through
   `cactarium::stack_release_text`, `add` reaches package tips through the
-  same `confirm_untrusted`.
-- `cactup import owner/name[@range|=X.Y.Z]` downloads the published sim
+  same `confirm_untrusted`. A release is frozen, so nothing is resolved;
+  after a stack install (after its symlink and `cactup use` lines), and
+  after a refetch to a stack that wrote its list with no fetch failure (its
+  last output), `claims::warn_problems` runs `claims check`'s check over the
+  result and prints each problem as a yellow warning ending in its way past
+  (`cactup add --upgrade <pkg>`, a `cactup claims override …`), plus what it
+  could not check. It is bounded: each request 15 s (`with_timeout`), the
+  whole check 20 s of wall clock (it runs on a thread; at the deadline or a
+  Ctrl-C a stop flag, `Client::stopped_by`, ends its requests at once, and
+  it says "did not answer in time" or "interrupted"), and base packages at
+  commits no version froze are not read (`PresentOptions::no_unreleased_reads`;
+  they go on the "Not checked" line). Neither problems nor a check that did
+  not run fail the command, each said in one line. A Ctrl-C that arrives
+  while it runs ends the check only: it records that it took the interrupt
+  (`claims::interrupt_taken_by_warnings`), and `main` then does not turn the
+  finished command's Ok into "Interrupted". The flag itself stays set, and
+  a Ctrl-C from before the check began is not taken.
+- `cactup import owner/name[/sim][@range|=X.Y.Z]` downloads the published sim
   (versions are semver, like packages and stacks; the newest matching, or
   the newest at all) to `~/.cactup/simfiles/<owner>/<name>/<X.Y.Z>.sim`,
-  checked against the registry's `x-sha256`, then imports it as a file. It
+  checked against the registry's `x-sha256`, then imports it as a file. It is
+  downloaded whenever the registry answers, a cached copy of the version
+  notwithstanding: an admin's reread of a moved tag changes a version's file,
+  and a copy kept by version alone would be imported stale for good. A copy
+  that changed is said (yellow); the cached copy stands in only when the
+  registry or the download cannot be reached. An
+  entry holding several sims (`[sim.files]`, manifest format 2) names each:
+  `owner/name/sim` goes to `/resolve` as is, which answers with the newest
+  version in range that has the sim (and `newer-without-sim` when a newer one
+  in range dropped it: cactup warns and goes on); the download takes
+  `?sim=<sim>`; the copy is cached at
+  `simfiles/<owner>/<name>/<sim>/<X.Y.Z>.sim` (`import::simfile_cache_path`;
+  a sim name starts with a letter, so it never meets a version's file); and
+  the file's stamp (`owner/name/sim@X.Y.Z`, `.sim` format 4) must name that
+  sim, checked with the hash before anything is written to the cache. Only
+  one version written out in full (`@=X.Y.Z` or `@X.Y.Z`; `TrackedReq::is_exact`)
+  is exact; `@^X.Y.Z` and the like are ranges. Cache paths are made only of
+  parsed versions, in their canonical form. A bare `owner/name` of such an entry is refused by the server, listing
+  its sims, and that message is printed. A registry from before multi-sim
+  entries (it reads the third segment as a thorn: it refuses a sim name that
+  is no thorn name, or answers without `sim`) is refused, saying so. It
   resolves even an exact version, which is how a yank is told; an exact
   version already downloaded still imports when the registry cannot be
-  reached, its yank status unknown. A sim the Cactarium publishes from its
+  reached, its yank status unknown. A sim published by Cactarium from its
   repository (`cactarium-sim.toml`) may have `repo-file` inputs (`.sim`
   format 3): files of that repository, fetched at the version's commit (by
   id, at depth 1) from the URL and commit `/resolve` gives for the file's
@@ -4766,14 +5390,73 @@ What uses it, all on the login node (D11):
   is something to ask about; a registry it cannot reach gets one dim note.
 - `cactup sim publish <file.sim> <owner/name> [--version X.Y.Z]` uploads a
   fully specified file (anything else is refused locally, naming what is
-  unspecified) as that version, else the next major version; the registry
+  unspecified) as that version, else the next major version. Before the
+  upload it runs export's checks (§8.9, `sim::registered::check_publish`):
+  offline first, sharing export's code (`classify` on the file's thornlist,
+  each pin's URL by `probe::start` or the download rule,
+  `export::content_problems` and `unpinned_git`, private input downloads,
+  dirty pins, untracked thorns), and nothing is sent while any is refused;
+  then the token (`token_for`, so a user without one is not kept waiting);
+  then one lookup of every git pin, download pin and input download. Every
+  problem is a line of one error, with nothing uploaded. The registry
   says whether it is public or pending review. A pending release (new releases of a public entry wait for an
   admin unless the entry, its owner or the publisher is trusted) is not
   served, listed or resolved until approved, and cactup says so.
+- `cactup download submit <url> [--note TEXT]` (`commands::download`)
+  submits a download for review (`POST /downloads`, bearer token, crate
+  `api::DownloadSubmission`): the URL is refused first if it carries
+  credentials or is no download URL (`url::download_shareability`), the
+  token is looked up before anything is downloaded, then the file is
+  streamed through a sha256 (`fetch::download::download_to` into a hashing
+  writer, nothing written to disk) on a thread of its own with a line of
+  progress in bytes, so Ctrl-C ends the wait at once even on a silent
+  server. The answer is printed in terse lines: "Submitted it to … for
+  review." or, for a 409 (`api::DownloadConflict`, no error), "Already
+  submitted."; then where the download stands, from one lookup of it
+  (`DownloadInfo::verification`, `reason`; `registered::download_status`):
+  being verified, verified and awaiting review, approved, rejected, or "could
+  not verify it: <reason>" with "Submitting it again retries the check." A
+  server that says nothing of its check (no `verification`) gets the old
+  lines: the review, and the 409's message when it says more than "already
+  submitted". A server without the route is an older Cactarium.
+- In a shared `.sim` (§8.9), a repo of another kind than git that nothing
+  pins (svn, cvs, hg, darcs; one section downloading several files) is
+  refused too, since artifacts must be fully specified (Max's decision 5).
 - `cactup stack publish <cactarium-stack.toml> <owner/name> --version V
   [--thornlist F]` cuts a release from a stack definition (a recipe, or a flat
   list with `--thornlist`); the registry resolves and freezes it, and refuses
   a version that exists — releases never change.
+- **Unreviewed releases** (`--risky-allow-untrusted-artifacts`, second meaning,
+  §8.12). Under the flag every request of `add`, `remove`, `claims`, `import`,
+  `install` and `inst refetch` (all through `Client::for_command`, which
+  `Client::exchange` honors in the one place a request leaves) carries
+  `x-cactarium-include-unreviewed: true` and, unless the request has an
+  `Authorization` of its own, the stored token (`CACTARIUM_TOKEN`, else
+  `cactup login`'s), whether or not the user is an admin; the server decides
+  what the header gets (an admin's token: releases awaiting review, and entries
+  awaiting their first review; anyone else: releases awaiting review of public
+  entries when the site's untrusted-tips setting is `allow`). An answer that
+  serves anything unreviewed has `x-cactarium-unreviewed: true`, and cactup
+  warns once per release (`warn_unreviewed`; the flag is the confirmation). A
+  release with `review = pending` is printed in red by a plan. Without the
+  flag no request carries the header or the token, a client drops pending
+  releases from version lists and batch reads, treats a pending single read as
+  absent, and refuses a `/resolve` or stack answer that awaits review. Export,
+  publish, `download submit`, `login`, `refresh` and `inst show` never send the
+  header, so a shared `.sim` rests on reviewed releases. A sim awaiting review
+  downloads to `<v>.unreviewed.sim` (`import::simfile_cache_path`), which the
+  offline fallback never reads, and a failed download of one fails instead of
+  falling back to an older copy; `download_sim` fails when the download says
+  unreviewed where `/resolve` did not. Nothing reads an `.unreviewed.sim` after
+  the import that downloaded it, so it is kept exactly while an installation's
+  provenance (`simfile` in the database) names it: every sim download that
+  works sweeps the cache (`import::sweep_unreviewed`) and deletes each one named
+  by no installation, other than the one just downloaded, once it is older than
+  7 days by the fileserver's clock (an import between its download and the
+  installation that records it keeps its copy). Silent and best effort.
+- The dependency endpoints (`/lookup`, `/providers`, `POST /packages/read`,
+  `/whoami`, `POST /repos`) and what `add`, `remove`, `claims`, `package init`
+  and `stack init` do with them are §8.12.
 - `cactup refresh <owner/name>` has the registry check a package's (or a
   repo-kept stack's) repository for new release tags now, instead of at its
   next poll, and says how many versions it found and how many of the entry's
@@ -4799,7 +5482,9 @@ cactup says which package the thorn came from and where to report it.
 
 ### 8.11 `cactup add`: Cactarium packages on top of a base
 
-`cactup add owner/name[/Thorn][@version|@track:range]… [--replace] [-f]` puts
+`cactup add owner/name[/Thorn][@version|@track:range]… [--replace] [-f]
+[--upgrade] [--upgrade-all] [--no-deps] [--ignore-claim C]… [-y] [--dry-run]`
+(the last five are §8.12) puts
 packages' thorns into the active installation at the commit the registry froze
 for each resolved version (a tag is only a label; a moved tag never moves an
 install). `owner/name/Thorn` adds one thorn, and several specs of one package
@@ -4825,7 +5510,8 @@ it `owner/name at commit <first 12 digits>`, and the yank check skips it (no
 version to yank). An answer whose commit does not start with what was asked
 for is refused.
 
-**The model.** `installation.toml` records each added package under
+**The model.** (§8.12.4 adds `added-for` and `claim-overrides` to this record.)
+`installation.toml` records each added package under
 `[[added]]` (package, exact version, tag, commit, URL, repo name, the
 checkouts with their directories in the repo, and the base repos it
 `replaces`). The pristine thornlist (§3.2) stays the **base** — what was
@@ -4845,10 +5531,33 @@ its ThornList and skips `!` lines, §7.5). So:
 - only the added repo is fetched by `add`; nothing else in the installation
   moves.
 
-`cactup remove owner/name… [-f]` undoes an add, one package after another: the record goes, the live list
-is recomposed without it, and only the base repos it replaced are fetched again
-— back to the base's pins. The package's own repo stays on disk, unlisted, for
-`inst refetch --prune` to remove.
+`cactup remove owner/name… [-f] [--no-deps] [-y] [--dry-run]` undoes an add:
+the record goes, the live list is recomposed without it, and only the base
+repos it replaced are fetched again — back to the base's pins. The package's own
+repo stays on disk, unlisted, for `inst refetch --prune` to remove. Which other
+packages go with it, and when it is refused, is §8.12: dependents block it,
+and packages brought in only for the ones named are swept in the same command.
+
+**Flesh packages.** A package marked `flesh` by Cactarium takes the place
+of the base's flesh, keyed on the flesh (every base repo with a component
+that checks `Makefile`, `lib` or `src` into the root), whatever its name or
+URL. Its `[[added]]` entry records `flesh`, the base flesh's items at the
+root when the package was added (`Makefile`, `lib`, `src`, …), and
+`replaces` names the base's flesh repos. `compose` drops every component of
+those repos and writes one `$ROOT` section checking those items out of the
+package's clone (`repos/<its name>`, pinned at its commit), so the root's
+links into `repos/` move to that clone. A flesh package needs a clone name
+of its own: one named like the base's flesh clone is refused. A plan has at
+most one flesh: two named or brought in at once are refused, and a flesh
+coming in takes the place of a flesh package already added (its entry goes),
+unless a package staying needs the flesh it would displace (`--no-deps` gets
+past). `remove` points the links back into the base's flesh clone (fetched
+again if it was pruned); a base with no flesh gets the links removed. The
+command's last line says every config needs a rebuild, and so does the plan
+when it is shown. The flesh used by a build is where the root's `Makefile`
+links into `repos/`, and a build whose flesh now comes from a repo absent
+from its last build's record rebuilds from scratch (§7.4). A record with a
+flesh package is written as schema 4 (§2.5).
 
 **Libraries.** A package can build against a library package (`[package]
 library = true` in the registry: no thorns, e.g. et/fuka, which KadathThorn
@@ -4929,16 +5638,485 @@ at one path, or in one directory of a clone (two `.` checkouts at one
 `add` also refuses a library clone name already on disk that is not a clone
 cactup fetched from that repository (by its fetch record), and the planner
 refuses two repos whose names differ only in case. `cactup add
-owner/library` on its own is refused with what a library is, and so is a
-flesh package.
+owner/library` on its own is refused with what a library is. A flesh package
+named directly is added like any other (above, §8.12).
 
 **Collisions.** A package whose repository the base already has (same derived
 name or same normalized URL), or that checks out a thorn the base already
 checks out, is refused unless `--replace`, which records the base repos it
-stands in for. Composition then drops those repos' checkouts of the claimed
+stands in for (a plan's `replace` step does the same for a dependency, §8.12). Composition then drops those repos' checkouts of the claimed
 thorns from the base by parsed component (the same rewrite `--trim` uses,
 without the `#DISABLED` lines), and the composed list must still parse, so two
 sources can never silently claim one checkout.
+
+### 8.12 Dependencies
+
+Packages declare **claims** about each other (a dependency, an
+incompatibility, a fork), and `cactup add` and `cactup remove` act on them.
+This section describes the system as built (decisions 1-10 of the dependency
+plan, November 2026); §8.11 is the base under it (`[[added]]`, `compose`,
+libraries, flesh), §8.9 the sharing checks, which use the same lookup, §8.10
+the registry transport, §2.5 the record formats. Code: `src/deps/` (the
+resolver, pure), `src/commands/{add,resolution,claims,package,stack}.rs`
+(the commands and the registry reads), `src/sim/registered.rs` (the lookup
+refusals of §8.9).
+
+**What Cactarium serves.** Per package, `GET /packages/{o}/{n}/versions`
+gives every approved version with its thorns (each with its CCL facts), its
+claims and whether it is the flesh. A claim is a `ClaimInfo`: `kind`
+(`dependency`, `incompatible-with`, `fork-of`), `target`, `range` or `sha`,
+`needs` (thorns of the target), `needed-by` (thorns of the package that need
+it; empty means the package as a whole), `alternatives` (an any-of) and
+`into` (a library, §8.11). `GET /versions/{commit|head|master}` serves a
+package read at a snapshot; a snapshot is no release, and the dependency check
+of publication never ran on it. `POST /lookup` maps pins (URL and commit) and
+downloads (URL and SHA-256) to packages and review states, `POST
+/packages/read` reads many packages at commits in one request (200 items),
+`GET /providers` lists the thorns that meet a CCL requirement, and `GET
+/whoami`, `POST /repos` and `POST /downloads` serve `package init` and
+`download submit`. A 404 or 405 from `/lookup`, `/providers` or the batch route
+means an older server only when the answer carries `api-generation`; an
+answer without it is not Cactarium's, and the error names the `cactarium-url`
+knob. Requests that resolve dependencies (`Client::patient`) wait up to 120 s
+for an answer's head; every client request gives way to Ctrl-C within 50 ms.
+
+**The unreviewed flag.** `--risky-allow-untrusted-artifacts` has a second
+meaning, described in §8.10 (the header, the token, and which commands follow
+the flag). Here it matters in one way: a release with `review = pending` may be
+chosen only under it.
+
+#### 8.12.1 The model
+
+The resolver (`deps::resolve`) knows the registry only through the `Facts`
+trait (version lists, snapshots at a commit or tip, providers of a
+requirement); the commands implement it in parallel, with progress, and print
+or confirm what comes back.
+
+- A **package** is `owner/name`, or `local:<name>` for a repo of the base
+  thornlist that no registered package is known to be: a pseudo-package, so
+  its thorns take part in clashes. The base is mapped to packages by one
+  `/lookup` of every repo's URL and commit.
+- A **release** is a package at a version, a branch tip or a commit, with its
+  thorns, claims, `flesh` and `pending` flags. A **present** package is a
+  release plus the thorns enabled and where it comes from: the base, an
+  `[[added]]` entry, or the plan. A base repo at a commit that no version froze is
+  a **stand-in**: its thorns are read from the clone, its claims from an exact
+  read at that commit (`versions/{commit}`), made before the search, in
+  batches. What cannot be read stays unknown, and only the decisions that need
+  it fail (§8.12.2).
+- A **need** is a dependency of a chosen release: target, range or commit,
+  thorns, the dependent that wants it. A single-target dependency is a need; an
+  any-of is a decision. A library dependency (`into`) is placement, never a
+  need (§8.11), and its version constraint still enters the search.
+- **Overrides** (§8.12.7) and `--ignore-claim`s are applied to every release as
+  it is loaded, before anything else sees its claims.
+
+#### 8.12.2 The resolver
+
+`resolve(specs, present, rules, options, facts)` returns a `Plan` or a typed
+`Refusal`. The search is deterministic backtracking with conflict-directed
+backjumping over an assignment of a release to each package decided and an
+alternative to each any-of decided; everything else (which packages are in
+play, needs, takers, enabled thorns, constraints) is derived from the
+assignment at each node, so nothing stale survives a change of mind. Every map
+is ordered, so the same inputs give the same plan whatever order the server
+listed them in.
+
+- **Order of decisions:** present packages something touched, then the
+  packages that the plan brings in (named first, each group by id), then any-of
+  dependencies (by dependent, then declaration order).
+- **Candidates.** A present package that may stay tries its present release
+  first; otherwise newest first, approved before awaiting review, never
+  `invalid` or `upstream-missing`, yanked only for an exact constraint (an
+  installed release is never pushed out for being yanked), and a candidate
+  older than the present release after all others. Such a candidate stays a
+  candidate, so any constraint that excludes the newer releases (a named `@^1`,
+  a dependency's range under `--upgrade`) gives a `downgrade` step. A named spec for an added
+  package targets the newest release that fits (a named base package stays put
+  unless `--upgrade`, `--upgrade-all` or `--replace`); an unnamed present package is
+  fixed unless `--upgrade` (only what the plan touches) or `--upgrade-all`
+  (every package starts as a need for its newest fitting release). A named
+  spec never moves a base package without `--upgrade`, `--upgrade-all` or
+  `--replace`. An upgrade, a replacement or a fork standing in carries the
+  present enabled thorns plus the new needs, never the needs alone.
+- **Taking a need.** A need is taken by its target when present or named; by a
+  package that an override says satisfies it (no version check); by a fork in play
+  whose `fork-of` stands in for it (`ForkOf::stands_in_for`: the declared range
+  or `#sha` against the upstream's published versions); else the target is
+  decided. A `#sha` need goes through the snapshot read; `At::Unknown` (a
+  stand-in) satisfies a range with a note.
+- **Transitive needs.** Enabling a thorn pushes the dependencies whose
+  `needed-by` contains it, and those with an empty `needed-by` when the package
+  first enters. `--no-deps` pushes nothing beyond the named specs (libraries
+  excepted), and the dependency claims of installed packages stop binding: the
+  plan notes each one left unmet ("--no-deps leaves it unmet"). Clashes,
+  incompatibilities, forks beside their upstream and the CCL check still
+  refuse.
+- **Any-of.** An alternative present at a release that fits, else one already
+  in play, else the first listed that conflicts with nothing ("conflicts with
+  nothing" being "the rest of the search succeeds"). The choice and its rule
+  are printed and recorded (`ChoiceRule`: already installed, already in the
+  plan, the first listed, the first listed that conflicts with nothing). No
+  "fewest packages" rule.
+- **Conflicts**, pruned as soon as the packages involved are settled: two
+  enabled thorns of one name (case-insensitive) from different packages,
+  pseudo-packages included; a fork and its upstream both present (always); a
+  chosen release's `incompatible-with` matching another (both directions); two
+  fleshes, or a flesh dependency unmet by the installed or planned flesh (or a
+  fork standing in); two packages placing one library at incompatible versions
+  or paths.
+- **CCL check on the delta.** Every hard requirement (`ccl::needs_of`) of every
+  newly enabled thorn must be met by the final set, with the registry's facts
+  for planned thorns and a local scan for present ones. This covers what
+  publication does not: `--no-deps`, ignores, snapshots, base and local thorns.
+  An unmet requirement always refuses, whatever the number of providers
+  (artifacts are fully specified: decision 5): the refusal names the thorn, the
+  requirement and the package that leaves it undeclared, and lists what `GET
+  /providers` returns as `cactup add` lines (or says no registered package
+  provides it). Cactup never plans an undeclared provider.
+- **Flesh.** A flesh dependency unmet is first a need like any other: the
+  newest fitting flesh release is planned as a `Replace` of the base's `$ROOT`
+  component. A flesh coming in never displaces a present flesh (added or the
+  base's) that a staying package needs (`FleshHasDependents`).
+- **Pending releases** (§8.10): an approved release is preferred; a pending
+  one is taken only when named exactly or when none approved fits, and the
+  plan lists each in red ("awaits review").
+- **Loading and reads.** Everything that could come into play is loaded before
+  the search: every version of every package reachable through any claim from
+  the named specs (and from every present package under `--upgrade` and
+  `--upgrade-all`), in waves on `par::parallel_map` under one headline, then the
+  snapshots those versions name, then the reads a stand-in needs (batches of
+  200, waiting out 429s, ending at a 5-minute batch deadline or 30 rounds; what
+  is left is read singly). A read during the search is a debug assertion. The
+  resolver collects the snapshots of untrusted packages (`#sha` or a tip) that
+  the plan chose or placed in `Plan::untrusted`; `add` asks about them (§8.10's
+  `confirm_untrusted`) after the plan is confirmed and the yank warnings print,
+  before the lock and the fetch.
+- **Unread stand-ins.** A branch fails for want of a stand-in's claims only
+  when deciding needs them: enabling a thorn of it that is not enabled, a
+  dependency naming no thorns that would enable more, or bringing in a package
+  that shares a thorn name with it, where being a fork would make it stand in.
+  Notes are worked out from the plan and the facts, never from the branches the
+  search explored (naming each release not considered and what it needed and Cactarium did not
+  read), and a plan with such a note is always shown and
+  confirmed. No plan, and a branch failed that way: `Refusal::Unreadable`.
+- **Bounds.** A step budget (1,000,000 divided by the present packages plus the named specs plus one, at
+  least 2,000 steps) binds before a 30 s wall-time net,
+  so the result never depends on the machine. Past either, the refusal is the
+  most specific one found, else "no consistent set" listing the live
+  constraints with their sources. The search reports every 64 steps, so a long
+  one shows progress. Ctrl-C is polled each step.
+- **Ways past are checked, never guessed.** A refusal suggests `--upgrade`,
+  `--replace` or `--no-deps` only when a search with it, on the facts already
+  read, finds a plan (at most three such searches). `--ignore-claim` ways are
+  not searched; naming an older version is never suggested. Every message ends
+  with its way past (or says which claim to ignore, or the `cactup claims
+  override` for good).
+
+#### 8.12.3 Showing and confirming a plan
+
+A plan is one line per step (`add`, `re-add`, `upgrade`, `downgrade`,
+`replace`, `keep`) with why: `named`, `needed by max/z4c@1.2.0 (Z4c), ^2026.5`,
+`--upgrade-all`, or an any-of choice with its rule (`max/z4c@1.2.0: any of et/carpet,
+et/cactuspugh (the first listed)`); then the pending releases,
+the flesh-rebuild line, and notes. It is shown and confirmed only when it goes
+beyond the packages named (or passed over releases that it could not check); on a
+terminal `Proceed? [Y/n]`, without one a refusal naming `--yes` and `--dry-run`.
+`--dry-run` shows the plan and changes nothing; `--yes` skips the question.
+The plan's steps turn into the `Wanted` entries of §8.11's machinery
+(`replaces` for `Replace`), so fetch, compose, links and rollback are as
+there, and a refetch, which never looks at claims, keeps what a plan added.
+
+#### 8.12.4 What `installation.toml` records
+
+Beside `[[added]]` (§8.11), `INSTALLATION` (§2.5) carries two top-level maps,
+so an older binary's rewrite puts them back (put-back never enters arrays):
+
+```toml
+[added-for."et/carpet"]         # one per [[added]] package
+requested = false               # named on a command line, or brought in
+by = ["max/z4c@1.2.0"]          # dependents that brought it in (informational)
+for-commit = "<the [[added]] commit that this entry was written for>"
+[[added-for."et/carpet".choices]]   # one per any-of it was chosen for
+dependent = "max/z4c"
+alternatives = ["et/carpet", "et/cactuspugh"]
+
+[claim-overrides."drop max/foo:incompatible-with:et/bar"]
+kind = "drop"                   # drop | add | needs | satisfies
+note = "why"                    # drop only, optional
+```
+
+- **`added-for`** is additive: it came while the format was at 2, with no
+  version of its own, so a record holding only it is written at schema 1. An entry is believed only
+  beside an `[[added]]` entry at its `for-commit`: one that is missing (every
+  installation written before this work), or whose `for-commit` differs (an
+  older binary re-added or upgraded the package), reads as `requested = true`,
+  so no orphan sweep ever removes a package that the user may have named. An entry
+  without an `[[added]]` entry (an older binary's `remove`) is dropped on the
+  next write, and never inherited by a later add. `by` is informational (dependents
+  and orphans are always computed from current claims). A choice is keyed by
+  the dependent and its alternatives' ids, so it stops matching when the
+  dependent's author edits the alternatives; `remove` then takes the first
+  present alternative as the holder, which is safe. `add` replaces only the
+  entries it writes for a new commit (`format::write_replacing_keys`), and
+  `remove` deletes the entries of the packages it removes; every
+  other write keeps keys a newer binary put inside an entry. Known gap: an
+  older binary that removes a brought-in package and re-adds it by name at the
+  same commit leaves an entry that still reads `requested = false`.
+- **`claim-overrides`** is keyed by the override's canonical text
+  (`Override::key`), which is all there is to it; `kind` repeats the key's first
+  word, for a reader. A record that does not read, or whose kind disagrees with
+  its key, fails every command that reads the overrides, naming the record (running
+  without an override would change what resolution does). It needs a schema of its own: an older binary
+  would resolve without overrides, and `remove` could sweep a package that only
+  an added dependency holds.
+- **Schemas.** 2 `[[added.libraries]]`, 3 `linked-to`, 4 `flesh`, 5
+  `claim-overrides`; the matrix and the down-step rules are §2.5's. The shape
+  pins are `fixtures/formats/installation/` (`v1`, `v1-noschema`, `v2`, `v2-1`,
+  `v3`, `v3-1`, `v4`, `v5`, `current`).
+- **`[[added]]` fields of this work.** `flesh`: the base flesh's items at the
+  root when the package was added (`Makefile`, `lib`, `src`, …; frozen at that
+  time, so a refetch to a base with more items does not pick them up);
+  empty means no flesh package. `replaces` names the base's flesh repos too.
+  `pending = true` (written only when true): the release awaited review when it
+  was added, under `--risky-allow-untrusted-artifacts`. Without the flag
+  Cactarium hides that release, so the package goes unread; its reason then
+  says it was added from a release awaiting review, served only under the flag,
+  and `inst show` marks it "awaited review when added". Additive, no bump: an
+  older writer drops it (put-back never enters arrays), losing only that
+  explanation.
+- **Base extensions.** An `[[added]]` entry that only gives a base clone more
+  thorns (it replaces nothing, and the base has that clone under the same name
+  from the same repository: `add::base_clone_of`) lives in that clone, at the
+  commit at which the base has it: `compose` writes its sections with the
+  base's URL, branch and pin, `add` only links its thorns, and a refetch that
+  moves the base moves them. In the resolver it merges into the base package;
+  in `remove` it is a node of its own, held only by dependencies that need one
+  of its thorns, so removing it takes those thorns away and leaves the base.
+
+#### 8.12.5 `cactup remove`
+
+`cactup remove owner/name… [-f] [--no-deps] [-y] [--dry-run]` plans with
+`deps::plan_remove` over the current claims of every present package (one
+`versions` wave and the base lookup, with progress; never the stored `by`),
+with overrides and any-of choices applied.
+
+- **Dependents.** Removal is refused while an added or base package that stays
+  depends on one named, naming each dependent and its claim. `--no-deps` gets
+  past it: it removes exactly what was named, with no dependents check and no
+  sweep, and needs no Cactarium. Without `--no-deps` and without Cactarium,
+  `remove` refuses and names `--no-deps`.
+- **Orphan sweep.** Packages that were brought in (`requested = false`), never
+  named, with no remaining dependent, join the plan as `remove` steps, each with
+  its reason ("brought in by max/z4c@1.2.0, no longer needed"), to a fixpoint,
+  cycles included. A package that nothing reached before (left by an earlier
+  `--no-deps`) counts as named and is never swept. The plan is shown and
+  confirmed as in §8.12.3.
+- **Returning bases.** A removed package (or orphan) that replaced base repos
+  brings them back, and a returning base package holds a claim only if its
+  release fits the range or sha and has the needed thorns enabled; what it
+  meets is no dependent after the removal, what it does not still refuses
+  ("(the base's, after the removal)"). The returning bases are read where the
+  base has them (the pin, or the tip of the branch that the restore will put the
+  clone on, asked of the remote in one listing; upstream moving between that
+  read and the restore is an accepted race). Only the bases of the targets and
+  of every added package that the user did not name are read (`deps::may_bring_back`):
+  a returning base can take a dependency over, leaving more to sweep, whose
+  bases come back in turn, so the sweep repeats until the set going settles. A
+  base that cannot be read is said on a "Not checked" line, and every orphan's
+  line then says "unless a returning base repo needs it".
+- **What cannot be read.** An added package whose release Cactarium cannot give
+  hides what it depends on: `remove` refuses beside one (`--no-deps` gets
+  past). Base packages with unknown dependencies are normal: one short line.
+- **Restoring clones.** A base clone that cactup detached for a replacement goes
+  back on a branch, never kept as a user's detached checkout
+  (`fetch::branch_to_follow`: the thornlist's `!REPO_BRANCH`, the recorded
+  branch if the last fetch was not pinned, the clone's default branch, the
+  remote's default asked of the remote, and only then the pinned label). When
+  only the remote can tell the branch and it cannot be asked (silent,
+  unreachable), `remove` refuses before its prompt and changes nothing: the
+  fetch would not go to the label after the confirmation (a silent remote) or
+  could not fetch it, and the package would stay added either way. The
+  refusal names the repo and the remote's error, says which packages are
+  still added, and says to run the command again once the remote answers. A
+  refetch still falls back to the label and says so on the clone's line.
+  Flesh packages go as §8.11 says; the last line says every config needs a
+  rebuild.
+
+#### 8.12.6 `cactup add`
+
+`cactup add` gains `--upgrade`, `--upgrade-all`, `--no-deps`,
+`--ignore-claim OWNER/PKG[:KIND:TARGET]` (repeatable), `-y`/`--yes` and
+`--dry-run` beside §8.11's `--replace` and `-f`. In order: `/resolve` per spec
+and the version lists; the base lookup; where HEAD is in each clone cactup
+fetched (once, in parallel); batch reads of base packages at unfrozen commits
+and of added packages at a commit or tip; `deps::resolve`; the plan, shown and
+confirmed; then §8.11's execution. The command records `added-for` for every
+package of the plan (`requested` true for the named, false for a brought-in
+one, `by`, `choices`) in the same write as `[[added]]`, and re-checks the
+installation under its lock before writing (`Start::recheck`, which compares
+the overrides too), so a change made while a prompt waited refuses the add.
+`--no-deps` reads no base package's release. An older server without `/lookup`
+refuses, naming `--no-deps`. A flesh package is added like any other (§8.11);
+a named library is still refused.
+
+#### 8.12.7 `cactup claims`
+
+An override changes a claim for this installation and applies to every `add`,
+`remove`, `list` and `check` in it. Forms, with their canonical keys:
+
+| Command | Key |
+|---|---|
+| `claims override drop OWNER/PKG:KIND:TARGET [--note T]` | `drop OWNER/PKG:KIND:TARGET`; KIND is `dependency`, `incompatible-with` or `fork-of`; dropped from every version |
+| `claims override add OWNER/PKG --dependency TARGET[@RANGE] --needs A,B [--needed-by T,U]` | `add OWNER/PKG dependency TARGET[@RANGE] needs A,B[ needed-by T]` |
+| `claims override needs OWNER/PKG:dependency:TARGET THORN…` | `needs OWNER/PKG:dependency:TARGET A,B` |
+| `claims override satisfies X Y` | `satisfies X Y`; X (`OWNER/PKG` or `local:NAME`) takes every need for Y with no version check |
+
+Thorn lists are sorted case-insensitively and deduplicated, so one override has
+one key whatever order it was typed in. `claims override --remove KEY` takes the
+key as `claims list` prints it. **Validation** is read-only and asks Cactarium
+before anything is written: the package is served; `drop` and `needs` name a
+claim that some served version makes; `needs` and `add` name thorns that some
+version of the target (and, for `--needed-by`, of the package) has; `add`
+refuses a dependency that the package already declares (`needs` is the way);
+`satisfies X Y` needs Y served and X served or a `local:NAME` for a base repo no
+registered package stands for. Setting an override twice says so and keeps one.
+`claims list` prints the overrides and the any-of choices (with the package
+chosen), and fails after printing when an override does not read; `inst show` prints the overrides too. The overrides go into an
+exported `.sim` as `provenance.extra["claims-overrides"]`, informational (§8.9).
+
+`claims check` (`deps::check`, not `resolve`: the resolver looks only at what a
+command changes and stops at the first conflict) reads the installation as
+`add` does, with overrides applied, and prints one line per problem, each with
+its way past, in a fixed order: forks installed beside their upstream;
+incompatibilities (either direction); a thorn name enabled by two packages;
+unmet CCL requirements of enabled thorns (with providers from `GET
+/providers`), the `USES INCLUDE` headers that Cactarium found in their sources
+among them; dependency claims of installed packages not met by what is
+installed (a release outside the range, needed thorns not enabled, an any-of
+with no alternative met; a fork standing in meets one); and `satisfies`
+overrides naming a `local:` repo that is not installed. What was left
+unchecked goes on "Not checked" lines: base packages at commits that Cactarium
+cannot read, added packages that Cactarium cannot give (their dependencies are
+unknown), and a base with no fetch record (no repo is mapped to a package).
+Problems and those lines go to stdout, then the command fails with "1 problem."
+or "N problems." (the one command that reports findings by exit status). With
+no problem it prints "No problems.", or "No problems in what was checked." when
+something was left unchecked.
+
+A header counts as the closure check counts it (§7.5, `ccl::counts`): only
+where a known thorn provides it and no provider is optional to the thorn that
+includes it. The known thorns are every thorn of the installed releases,
+enabled or not, and each registered provider, read from the versions of its
+package (one more wave, only for a header that nothing enabled provides). A
+provider whose thorn cannot be read there leaves the header unreported, since
+it may be optional. The tree is read for its CCL alone, so an installed
+release keeps the header needs that Cactarium found in its sources, those of
+headers still named by the thorn's `USES INCLUDE`; a repo of no registered
+release has none, and the closure check of a build stays the one that covers
+it. A Cactarium from before header providers answers the query with a 400,
+taken as one that cannot list providers. The same count applies when
+`--replace` takes away a header provider from an installed thorn: one optional
+to the thorn is no need.
+
+#### 8.12.8 Checks at stack install and refetch
+
+A stack release is frozen, so installing or refetching to one resolves
+nothing. After the command's own output, `claims::warn_problems` runs
+`claims check`'s check over the result, each problem a yellow warning ending in
+its way past (`cactup add --upgrade <pkg>`, a `cactup claims override …`), and
+never fails the command. It is bounded (15 s a request, 20 s in all, no reads at
+unreleased commits, which go on the "Not checked" line) and a Ctrl-C ends it
+alone (§8.10). The base mapping comes from the lookup, since the server leaves
+`RepoPin.cactarium` empty in a frozen stack.
+
+#### 8.12.9 `cactup package init` and `cactup stack init`
+
+Both render a file from a template and refuse to write unless
+`Manifest::from_repo_file` reads it back (stack init also parses its
+thornlist); they write through `format::write_atomic` (`write_atomic_all` for
+two files), check Ctrl-C right before, and never write a heuristic as a claim:
+everything that cactup cannot decide is a `# TODO:` comment, and every value written
+into a comment has its control characters replaced, so a newline from a server
+can never start a claim.
+
+**`package init [REPO] [--name N] [--owner O] [--exact] [-f] [--publish]`**
+writes `cactarium.toml` at the root of a repo of the active installation. The
+active config must be built: its `ThornList` says what is built and its
+`sources` give the commit at which each repo was built (a repo with no source is
+read at its clone's HEAD). `[package]` has the lowercased repo name, the owners
+(whoami; the token's user), and `root`/`arrangement` where the thorns are not
+at the default layout. A `[[dependency]]` is written for each `ccl::needs_of`
+requirement of a repo thorn that no repo thorn meets, when exactly one
+installed thorn meets it (built thorns first), in a package that the lookup maps at
+a frozen version; edges are grouped by package and version and by the set of
+repo thorns needing them, with `needed-by` always written. Ranges are
+`~X.Y.Z` (`track:~X.Y.Z` on a track), floored at the version built with;
+`--exact` writes `=X.Y.Z`. Every other case is a TODO: nothing meets it, an
+unregistered repo, a commit that no version froze, several thorns of one package,
+several packages (a commented `any-of` listing each released candidate), a
+requirement met only by another clone of the repo's own package.
+- **Forks.** Packages of the lookup that share a thorn name with the repo (flesh
+  packages, for a flesh repo) are candidates; every frozen commit of theirs is
+  asked of the repo's history in one walk (`fetch::git::is_ancestor`). The newest
+  contained version with every thorn present is `[[fork-of]] target =
+  "<pkg>@=<version>"` (exact: decision 8); missing thorns make a TODO. cactup's
+  clones are depth 1, and a shallow clone cannot show a fork: when there is a
+  candidate, `init` fetches the clone's whole history from its `origin`, under
+  the installation's lock, on a line of its own (`fetch::git::unshallow`: HEAD's
+  commit by its id, else the remote's HEAD). Only objects are added; HEAD, its
+  branch and the work tree stay. A later refetch at depth 1 may make the clone
+  shallow again. When the fetch fails, a TODO names the candidates, and the
+  command prints `git -C <clone> fetch --unshallow` and `cactup package init
+  <repo> -f`; Ctrl-C fails the command.
+- **Smells (TODOs only):** repo thorns not in the built list (an
+  `exclude-thorns` comment); an `#include` that leaves its thorn's directory
+  (`..`, resolved lexically in the tree's layout) into another repo's installed
+  thorn; a thorn inheriting or befriending `driver` that includes a header in a
+  driver thorn's `provides_includes`; a flesh fork in use. The installation's
+  claim overrides follow as comments.
+- **`--publish`** writes nothing. Cactarium reads a package at its newest
+  release tag, so it compares the file on disk with the one at the newest
+  release tag that the remote has (`tag-pattern`, else `[track/]vX.Y.Z`; asked of the
+  remote, `fetch::git::ask_remote_tags`), and refuses a repo with no release
+  tag on the remote, a tag without the file, or a file that differs, printing
+  the git commands. A newer tag that is not pushed is said ("Tag … is not on
+  the remote."), and the newest pushed one is used. The URL (the live list's, else origin's) passes
+  the anonymous probe, so an ssh remote registers as its https form and a local
+  path or credential is refused. Then `POST /repos` with `dry-run` previews
+  (`only = [<name>]`, `owner`): `existing` is refreshed (as `cactup refresh`),
+  `new` is registered with the preview's `expect` (a preview without it
+  registers nothing), anything else is refused with the server's note. A server
+  from before refresh-by-name answers 400 and is said to be too old, with
+  `cactup refresh` as the way past.
+
+**`stack init [DIR] [--name N] [--owner O] [-f] [--publish --version V]`**
+writes `cactarium-stack.toml` (and `cactarium-stack.th` when a package needs
+one) for the installation. The release is the installation's current stack
+release; none, a tip or a `#commit` is refused naming `cactup inst refetch
+--release`. Dirty and unpushed repos are refused through export's checks (§8.9),
+and so is a thorn in an ignore section: the installation's own with export's way
+out, one of the release's named as the release's (Cactarium refuses a stack with
+one in its own thornlist or a base's; an empty `!CHECKOUT` is no thorn).
+The stack `extends` that release; `[[stack.pin]]` marks each release pin whose
+repo the installation has at another commit (replaced repos skipped); a package
+that takes the place of every checkout that the release has from the one repo
+that it replaces is a `[[stack.override]]` at its exact version (`<pkg>@=<v>`; at a tip
+or an unfrozen commit, `url`/`ref` plus a pin at the installed commit);
+every other added package is a section of `cactarium-stack.th`, composed onto
+the release's own text, pinned at the installed commit when it is a tip, an
+unfrozen commit, or has commits on its version. `enable`/`disable` are never
+written. The informational `[[dependency]]` entries are the dependency claims
+of installed packages whose target is installed (an any-of: an alternative),
+one per declaration with `# Declared by <pkg>@<v>.`, never resolved at install
+(decision 10; exact pins are always required). `--publish` reads the definition
+in DIR and calls `publish_stack` as `<owner>/<name>@V`.
+
+#### 8.12.10 Limits
+
+- An override redirects every checkout of a base repo; `compose` drops only the
+  checkouts that a package claims, so `stack init` overrides only when the package
+  takes all of them.
 
 ---
 
@@ -5348,9 +6526,11 @@ and start time beside it), so no caller can skip the checks.
   gone (`sim list`, `sim delete` take it so, and `sim show` with them, its
   header and rows from one answer). The MDB sets the
   key where the real tool's message is known: Slurm's `squeue -j`
-  (`slurm_load_jobs error: Invalid job id specified`, on stderr with
-  nothing on stdout and exit 1, once the job has aged out of the
-  controller), Torque's `qstat` (`Unknown Job Id`; qb, smic, thornyflat)
+  (`slurm_load_jobs error: Invalid job id specified|^ *JOBID `: the
+  error, on stderr with nothing on stdout and exit 1, once the job has
+  aged out of the controller; before that, within MinJobAge of its end,
+  the header line alone and exit 0, since squeue leaves out a job in a
+  finished state), Torque's `qstat` (`Unknown Job Id`; qb, smic, thornyflat)
   and PBS Pro's (crux: `Unknown Job Id`, or `Job has finished` with job
   history on). Not set: golub (Slurm's `qstat` compatibility wrapper, whose
   message is not established), sciama (an `squeue -u | awk` filter, which
@@ -5525,7 +6705,7 @@ layout (§7.2), the make flow, the optionlist render (§7.8), and the metadata
 
 If you want the testsuite to run against a DEBUG binary (assertions / bounds
 checking, to surface errors the tests exist to catch), build the config with a
-DEBUG optionlist flavor: `cactup build <name> --flavor <debug>` (§4.4).
+DEBUG flavor: `cactup build <name> --flavor <debug>` (§4.4).
 mel5, for example, ships `default` (OPTIMISE, the implicit pick) and `debug`
 (DEBUG + OPTIMISE); the latter is just a normal flavor reached with
 `--flavor debug`.
@@ -5959,8 +7139,8 @@ Each is marked **ASSUMPTION** inline above; collected here:
    explicit flag (§8.7).
 6. Short job-name obfuscation word lists dropped; truncation rules kept (§9.1).
 7. SMT not exposed as a topology flag in v1 (§8.5).
-8. `user`/`email` auto-derived (like simfactory `setup`) and overridable as
-   knobs (§5).
+8. `mail` auto-derived from the git identity (like simfactory `setup`) and
+   overridable as a knob; `user` is the login name, not a knob (§5).
 9. `.py` script calling convention is JSON-on-stdin with a fixed preamble
    binding globals (§6.1) — flag if you'd prefer env vars or a generated
    assignment preamble instead.
@@ -6201,7 +7381,7 @@ later)"). Compute-node paths (D11) never open the MDB, so never sync.
 
 `mdb/GENERATION` (an integer, compiled into the binary as `MDB_GENERATION`)
 and `mdb/GENERATIONS.md` (one `## Generation N` entry per generation: what
-changed and how to migrate an overlay) version the published MDB. Unlike all
+changed, what the automatic overlay migration does, and the hand recipe) version the published MDB. Unlike all
 other on-disk state, the published MDB has deployed readers, so it carries a
 compatibility promise, and the generation is its only mechanism.
 
@@ -6247,16 +7427,87 @@ inputs (§8.9). *Generation 5* adds the drop-line tokens
 say whether they need it: required ones refuse a submit with none
 (`@KNOB(allocation)@`, or a `.py` `CactupError`), optional ones leave the
 account line out (`@KNOB-OR-DROP-LINE(allocation)@`, or a `.py` `if`).
+*Generation 6* adds a variable's drop-line form `@VAR-OR-DROP-LINE(NAME)@` (§6);
+the 41 in-repo `.py` scripts whose only logic was a line written when an
+address or `CHAINED_JOB_ID` is set, a refusal without an account (now
+`@KNOB(allocation)@`), or none at all, are `.sh` scripts again, and every
+in-repo script reads `mail-type` where it hard-coded `ALL` or `abe`. It
+removes the variables that only copied a knob (`ALLOCATION`, `EMAIL`, `MAIL`,
+`MAIL_TYPE`): scripts read `@KNOB(allocation)@`, `@KNOB(mail)@` and
+`@KNOB(mail-type)@`. It retires the `user` and `email` knobs (§5): `@USER@` is
+the login name, and `mail` is the one address, defaulting to the git
+identity, while `mail-type` loses its built-in `all` (each script names its
+scheduler's default). The 5→6 step spells the removed variables in an
+overlay's `meta.toml`, optionlists and `.sh` scripts as knob reads (a
+universe wrapper renders on the compute node, after the submit that would
+have caught them):
+`@ALLOCATION@` and `@MAIL_TYPE@` as the reads that render the same, `@EMAIL@`
+and `@MAIL@` as `@KNOB-OPTIONAL(mail)@`, as the in-repo machines did, with a
+note that `@MAIL@` now falls back to the git identity. In `.py` scripts
+it notes a removed variable (it fails loudly where it is rendered, before
+anything is queued), and refuses a `.py` read by name
+(`globals().get("EMAIL")`, which would come back empty). It refuses a read
+of the `email`, `user`, `mail` or `mail-type` knob anywhere (it could
+quietly expand to something else).
+*Generation 7* adds the topology products `CPUS`, `CPUS_PER_NODE`, `GPUS`
+and `GPUS_PER_NODE` (§6.3): db1's, rostam's and wheeler's submit scripts are
+`.sh` again, as are expanse's and golub's (each serves one queue, so their
+queue tests had one answer), and five run scripts work out their float
+ratios in the job's shell. The 6→7 step only raises the number.
 `mdb/GENERATIONS.md` carries the step-by-step overlay recipe for each.
 
 **Overlays** (`~/.cactup/machines/<name>/meta.toml`) carry
 `[cactup] mdb-generation = N` (written by `machine create`). On load of a
-user-layer machine: missing → one warning per process ("assuming generation
-N"); older → `OverlayGenerationError` naming `GENERATIONS.md`; newer →
-"requires a newer cactup; run `cactup update`". `machine list` shows a
-refused overlay annotated instead of failing. A `--mdb-path` directory whose
-`GENERATION` differs from the binary's is a hard error (a missing file is
-accepted, for fixtures).
+user-layer machine (`Mdb::check_overlay`, before the typed parse): missing →
+one warning per process ("assuming generation N", naming the older
+generation when its keys give it away), never rewritten; newer → "run
+`cactup update`", never downgraded, with the kept copy named when a newer
+cactup made one; older → brought forward on disk (below). Hidden directories
+are not machines (`Mdb::machines`, `machine_dir`; `machine create` rejects a
+name starting with '.'). `machine list` shows an overlay that is refused or
+could not be updated annotated instead of failing. A `--mdb-path` directory
+whose `GENERATION` differs from the binary's is a hard error (a missing file
+is accepted, for fixtures).
+
+**Overlay migration** (`src/mdb/migrate.rs`; plan in
+`design/mdb-overlay-migration-plan.md`). The first login command that loads
+an older overlay takes a `LinkLock` beside it (`.<name>.migrate.lock`, never
+inside the directory; a holder is waited for, up to 60 s, with one line on
+stderr), re-reads the stamp, runs `STEPS[N-1..]` in memory over `meta.toml`
+and the optionlists (`toml_edit`: comments survive), checks that the result
+loads under today's schema, and only then copies the whole overlay into
+`<CACTUP_HOME>/machine-backups/<name>/generation-<N>/` (`.2`, `.3`, … when
+one is kept already; backups are never pruned) and writes the changed files
+atomically, `meta.toml` last, its stamp the commit point. A refusal from the
+first step, or from the check, writes nothing, not even the copy. The copy
+carries `.committing` before the first write and `.complete` plus a
+`NOTES.txt` after the last, so a crashed run is finished by the next load
+from the same copy. One line says what was updated and where the old files
+are; steps may add `note:` lines, and a step whose generation has optional
+changes points at them. A step preserves behavior or refuses (`Stop`): it
+does mechanical edits, notes what can only fail loudly later, and stops where
+the machine could quietly behave differently; earlier finished steps are kept
+and the refusal names the generation reached. Optional recommendations are
+never applied, a script is edited only to swap one template token for
+another in a `.sh` file (never a `.py` one), and a step never writes a key the target
+generation's first binary lacks. Generation 1 is never migrated (the 1→2
+step always refuses), 2→3 renames the three phase setups and refuses on an
+ambiguous rename or a build-submit script whose `ENV_SETUP` would change, and
+3→4 and 4→5 only raise the number. A refusal is short: machine and file,
+generation found and wanted, what stopped, then a line of its own pointing at
+that generation's section of `GENERATIONS.md` and the stamp to set, and, when
+the base still exists, a start-over command that moves the overlay to a hidden
+`.<name>.old` (`.<name>.old.2`, … when that is taken) and runs
+`machine create`. Transient failures (the lock, I/O)
+say nothing needs editing and finish on the next run. Nothing here runs on the
+compute path (D11). Enforcement: `every_generation_has_a_migration`,
+`every_older_generation_has_snapshots` and `every_snapshot_migrates` (over
+`fixtures/mdb-overlays/gen-N/`, taken by `ci/overlay-fixtures.sh`, plus the
+`edge/` cases: generation-1 snapshots and the refusal cases must be refused
+untouched, the rest must migrate, load, and stay put on the next load), so
+every bump ships its step. A step's checks read the files at the step's own
+generation, never through today's schema, which later generations may
+change.
 
 ---
 

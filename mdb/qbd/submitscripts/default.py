@@ -14,7 +14,7 @@
 #   @NUM_PROCS@/@NUM_THREADS@ -> TASKS/CPUS_PER_TASK
 #   -o/-e use STDOUT_FILE/STDERR_FILE (same @RUNDIR@/@SIMULATION_NAME@.{out,err}
 #     defaults, but they honor cactup's -o/-e flags)
-#   mail directives guarded by `if EMAIL:` (the old script emitted them always)
+#   mail directives guarded by `if mail:` (the old script emitted them always)
 #   `-p @QUEUE@` kept guarded by `if QUEUE:` (belt-and-braces; meta.toml now
 #     defines the real gpu2/gpu4 partitions, so QUEUE is always set)
 #   --gres=gpu:{4,2} restored from the old qbd.sub (the upstream regeneration
@@ -98,9 +98,10 @@ lines.append("#SBATCH --cpus-per-task {0}".format(CPUS_PER_TASK))
 if CHAINED_JOB_ID:
     lines.append("#SBATCH -d afterany:{0}".format(CHAINED_JOB_ID))
 lines.append("#SBATCH -J {0}".format(SHORT_SIMULATION_NAME))
-if EMAIL:
-    lines.append("#SBATCH --mail-type=ALL")
-    lines.append("#SBATCH --mail-user={0}".format(EMAIL))
+mail = knob("mail", "")
+if mail:
+    lines.append("#SBATCH --mail-type={0}".format(knob("mail-type", "ALL")))
+    lines.append("#SBATCH --mail-user={0}".format(mail))
 lines.append("#SBATCH -o {0}".format(STDOUT_FILE))
 lines.append("#SBATCH -e {0}".format(STDERR_FILE))
 

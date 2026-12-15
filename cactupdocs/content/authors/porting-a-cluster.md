@@ -22,11 +22,79 @@ Start with an existing machine as a template. If your cluster is similar to `mik
 cactup machine create myclu --from-existing mike2 --silent
 ```
 
-If you're starting from scratch, use the generic machine:
+If you're starting from scratch, let `machine create` work out what kind
+of machine this is:
 
 ```sh
+cactup machine create myclu --silent
+```
+
+It starts from `generic` and fills in the parts for the *kinds* of machine
+that it finds here: `slurm` where `sinfo` answers, and `cuda` where
+partitions (or, without Slurm, this host) have NVIDIA GPUs. It says what
+it inferred. Name the kinds with `--kind` to choose them yourself:
+
+```sh
+cactup machine create myclu --kind slurm --silent
+cactup machine create myclu --kind slurm,cpu --silent
 cactup machine create myclu --from-existing generic --silent
 ```
+
+The first one still infers whether to add `cuda`; the second one never
+does. The last one copies `generic` as it is, whatever the host.
+
+| Kind      | What it sets up |
+|-----------|-----------------|
+| `generic` | No batch system: jobs run on this host. |
+| `slurm`   | Slurm's `sbatch`/`squeue`/`scancel`, and a queue for each partition that `sinfo` lists, with its node size, memory, GPUs and time limit. Its submit and run scripts serve every queue; `cactup build submit` compiles on a node of the default CPU partition; a bare `cactup build` still compiles where you run it, unless you set `[build] default-action = "submit"`. |
+| `cpu`     | `generic`'s optionlist alone, as flavor `default`: a CPU build that runs on every queue. |
+| `cuda`    | Two flavors: `cpu`, which is `generic`'s optionlist, and `cuda`, built with `nvcc` for the GPUs named in the partitions' GRES types or node features, or else found by `nvidia-smi`. |
+
+Each kind sets either how jobs run (`generic` or `slurm`) or what the build
+targets (`cpu` or `cuda`). Kinds that set different things combine: write
+them with commas (`--kind slurm,cuda`), with spaces (`--kind "slurm cuda"`), or repeat
+the flag. `generic` and `slurm` do not combine, nor do `cpu` and `cuda`. A
+bare `--kind` lists the kinds.
+
+The `cpu` flavor runs on every queue, the GPU partitions too; the `cuda`
+flavor runs only on the partitions with NVIDIA GPUs. A partition whose GPUs
+are AMD's or Intel's gets only `cpu`; one whose GPUs are not named is taken
+for NVIDIA's, and `machine create` says so. Without `-q`, a sim of the
+`cpu` flavor goes to the default partition, or to the first CPU partition
+when the default one has GPUs; a sim of the `cuda` flavor goes to the default
+partition when it has NVIDIA GPUs, and else to the first one that does (the
+`default-queue` in each flavor's `[cactup.runs-on]`). Neither flavor is the
+default, so every build names one: `--flavor cpu` or `--flavor cuda`. The
+one exception is a machine whose every queue has NVIDIA GPUs (a GPU
+workstation, or a cluster of NVIDIA partitions only): there `cuda` is the
+default.
+
+On a Slurm machine, a build compiles on one node and its binary runs on
+others, so `-march=native` would name the wrong CPU. `machine create` puts
+the oldest CPU of the nodes in its place, as named by their node features
+in `sinfo` (`haswell`, `cascadelake`, `epyc`, `milan`, …) and by this host,
+which runs a foreground build:
+
+| Oldest CPU | Flags |
+|---|---|
+| AVX-512 (Skylake-SP, Cascade Lake, Ice Lake, Sapphire Rapids, Zen 4) | `-march=skylake-avx512 -mtune=generic` |
+| AVX2 (Haswell to client Skylake, Zen 1 to 3) | `-march=haswell -mtune=generic` |
+| SSE4.2 (Nehalem to Ivy Bridge) | `-march=nehalem -mtune=generic` |
+
+These are the x86-64 levels v4, v3 and v2, spelled as CPU names because
+gcc before 11 does not know `-march=x86-64-v3`. Where a partition's
+features name no CPU, the flag goes, and `machine create` names the
+partition: the build then runs on any x86-64 CPU. An Arm partition does
+not lower the level of the others. On a workstation `-march=native` stays,
+since the build and its runs share one CPU.
+
+Where `sinfo` is not there (creating a machine for a cluster from your
+laptop, with `--kind slurm`), the machine gets one queue that leaves the
+partition to Slurm, and `machine create` says to list the partitions in
+`meta.toml`. Where no GPU says what it is, the `cuda` flavor assumes
+`sm_80` (an A100), and `machine create` says so. Check both against the
+site's documentation either way: a kind fills in what can be found out, not
+the modules, the MPI or the account rules of the site.
 
 Or let cactup auto-detect your current machine and use it as a base:
 
@@ -56,7 +124,7 @@ This creates `~/.cactup/machines/myclu/` with:
 `buildsubmitscripts/` directory above is `generic`'s.)
 
 `generic`'s `buildsubmitscripts/default.sh` backgrounds a build on the
-workstation it was submitted from (`cactup build submit`); `generic` itself
+workstation that it was submitted from (`cactup build submit`); `generic` itself
 sets `[build].default-action = "run"`, so a bare `cactup build` still compiles
 in the foreground. On a cluster you either rewrite that script with your
 scheduler's directives or delete it along with its `[buildsubmitscripts]`
@@ -109,9 +177,9 @@ sinfo -o "%n %c %m" | head -1  # CPUs and memory per node
 
 To get node counts derived (`sim submit -T 256` asking for as many nodes as
 256 tasks need), declare `max-cpus-per-node` per queue, under
-`[queues.<name>]`. A machine you create is an overlay, and its top-level
+`[queues.<name>]`. A machine that you create is an overlay, and its top-level
 `[hardware]` value counts as detected: `machine create` may have copied it
-from the host it ran on, which on a cluster is a login node. A detected
+from the host that it ran on, which on a cluster is a login node. A detected
 value still sizes the default layout, but cactup derives no node count from
 it: `sim submit -T 256` stays on one node unless you give `-n` or `-t`.
 
@@ -150,10 +218,10 @@ max-walltime = "24:00:00"
 > **Note:** `allocation` is **not** a `[scheduler]` key — the account to charge
 > is a per-user *knob* (`cactup knob allocation my_project`), not part of the
 > machine definition. Writing it here is an error, not a no-op: every
-> `meta.toml` table rejects keys cactup does not know, naming the offender and
+> `meta.toml` table rejects keys that cactup does not know, naming the offender and
 > listing the accepted spellings. That is deliberate — a typo like
 > `max-cpu-per-node` should fail loudly rather than silently do nothing. Keep a
-> value cactup has no key for in a `#` comment.
+> value that cactup has no key for in a `#` comment.
 
 Test each pattern against real scheduler output:
 
@@ -246,13 +314,13 @@ script file (`submitscripts/default.sh`, `runscripts/test.sh`, ...):
 "test" = { queues = ["default"], test = true }
 ```
 
-Optionlists need no table here: every `*.toml` file you put in `optionlists/`
+Optionlists need no table here: every `*.toml` file that you put in `optionlists/`
 (next step) is one of the machine's flavors.
 
 ## Step 3: Create optionlists
 
 An optionlist is a `[cactup]` header (cactup-only metadata) plus an `[options]`
-table of raw Cactus `NAME = value` pairs — the same names you'd put in a
+table of raw Cactus `NAME = value` pairs — the same names that you'd put in a
 hand-written Einstein Toolkit `.cfg` optionlist. Values are strings, booleans, or
 integers (floats are rejected); `VERSION` is required and is always emitted
 first. See [Optionlists](optionlists.html) for the full reference.
@@ -331,6 +399,8 @@ Edit `submitscripts/default.sh`. Here's a complete SLURM example:
 #SBATCH --output=@STDOUT_FILE@
 #SBATCH --error=@STDERR_FILE@
 #SBATCH --partition=@QUEUE@
+#SBATCH -d afterany:@VAR-OR-DROP-LINE(CHAINED_JOB_ID)@
+#SBATCH --mail-type=@KNOB-OPTIONAL(mail-type, ALL)@ --mail-user=@KNOB-OR-DROP-LINE(mail)@
 
 # Set up checkpoint walltime
 export CHECKPOINT_WALLTIME=@CHECKPOINT_WALLTIME@
@@ -339,6 +409,14 @@ cd @RUNDIR@-active
 
 srun @EXECUTABLE@ @PARFILE@
 ```
+
+The last two directives are there only when they have a value: the
+dependency on the previous job of a chain (a variable of this submit), and
+the mail options when the user has an address (the `mail` knob). A
+`-OR-DROP-LINE` token removes its whole line when its value is empty (see
+[drop-line tokens](scripts-and-variables.html#substitution-rules)), so a
+conditional directive needs no Python. The mail type is the user's choice
+too, with Slurm's `ALL` when they have made none.
 
 The script does not write the environment setup: cactup puts the machine's
 setup (and any provisioning steps) into every `.sh` submit and run script
@@ -351,7 +429,7 @@ If your cluster uses modules or special configurations, adjust accordingly.
 For GPU jobs, you may need:
 
 ```bash
-#SBATCH --gres=gpu:1                     # no per-task GPU-count token; hard-code it
+#SBATCH --gres=gpu:@VAR-OR-DROP-LINE(GPUS_PER_NODE)@  # GPUs used on each node; no line on a CPU run
 #SBATCH --cpus-per-task=@CPUS_PER_TASK@
 ```
 
@@ -377,7 +455,7 @@ srun @EXECUTABLE@ @PARFILE@
 
 Most clusters let you compile on the login node, and don't need anything
 here: delete the `buildsubmitscripts/` directory and the `[buildsubmitscripts]`
-table a clone of `generic` came with, and skip the rest of this subsection.
+table that a clone of `generic` came with, and skip the rest of this subsection.
 Some clusters (often GPU clusters with
 a strict login-node policy) forbid it, the same way they'd forbid running a
 simulation there. If yours is one of them, keep (or add) a fourth script
@@ -397,7 +475,7 @@ its own table:
 "default" = { queues = ["default", "gpu"] }
 ```
 
-The queue a build job lands on only decides where `make` runs, so any queue
+The queue that a build job lands on only decides where `make` runs, so any queue
 may build any flavor: the CUDA flavor can compile on `default`, and the CPU
 flavor on `gpu`. Neither the flavor's `[cactup.runs-on]` nor a queue's
 `build-universes` is checked for a build job.
@@ -446,7 +524,7 @@ locate exactly which build attempt to run without touching cactup's global
 state on this machine at all. Don't hand-write these two — they come from
 cactup itself when it generates the script, not from anything you configure.
 
-If your cluster needs the same GPU-reservation logic your run submitscript
+If your cluster needs the same GPU-reservation logic that your run submitscript
 has (see the qbd example in [Scripts & Variables](scripts-and-variables.html)),
 write `buildsubmitscripts/default.py` instead of `.sh` — the calling
 convention is identical to a `.py` submit script.
@@ -673,13 +751,13 @@ This shows the full script before submission. Run it manually to debug.
 Once your machine is working:
 
 1. **Share with your team**: Copy `~/.cactup/machines/myclu/` to colleagues
-2. **Merge to system MDB**: Submit your machine definition to the cactup project (GitHub), as a directory under `mdb/`. The `mdb-generation` key under `[cactup]` in its `meta.toml` only matters in your overlay (the system MDB's generation is `mdb/GENERATION`), so you can remove it from the copy you submit
+2. **Merge to system MDB**: Submit your machine definition to the cactup project (GitHub), as a directory under `mdb/`. The `mdb-generation` key under `[cactup]` in its `meta.toml` only matters in your overlay (the system MDB's generation is `mdb/GENERATION`), so you can remove it from the copy that you submit
 3. **Document**: Add a README or notes about your cluster setup
 
 A new machine that uses only what existing machines already use merges as it
 is. If it needs something new from cactup — a `meta.toml` key, a template
 variable, a changed default — the published MDB would stop loading in cactup
-builds users already have, and the change must come with a **generation
+builds that users already have, and the change must come with a **generation
 bump**. See [MDB Generations](mdb-generations.html) for the rule and the
 procedure.
 

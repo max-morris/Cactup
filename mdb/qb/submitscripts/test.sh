@@ -1,6 +1,6 @@
 #! /bin/bash
 # qb TEST submitscript (script "test") — marked test = true in meta.toml
-# (design §11.2). Same #PBS header as submitscripts/default.py but WITHOUT
+# (design §11.2). Same #PBS header as submitscripts/default.sh but WITHOUT
 # restart chaining (a testsuite is one-shot — no recovery, no chain, design
 # §11.6); the payload re-invokes `cactup test run` on the compute node with
 # the §11.6 locator flags (--test-dir + --results-id) instead of `sim run`.
@@ -19,7 +19,7 @@
 #PBS -l nodes=@NODES@:ppn=@MAX_CPUS_PER_NODE@
 #PBS -V
 #PBS -N @TEST_NAME@
-#PBS -m abe
+#PBS -m @KNOB-OPTIONAL(mail-type, abe)@
 #PBS -o @STDOUT_FILE@
 #PBS -e @STDERR_FILE@
 cd @SOURCEDIR@ || exit 1

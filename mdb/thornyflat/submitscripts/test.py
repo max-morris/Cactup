@@ -5,7 +5,7 @@
 # with the §11.6 locator flags (--test-dir + --results-id) instead of
 # `sim run`.
 #
-# .py script (design §6.1): the mail directives are guarded by `if EMAIL:`
+# .py script (design §6.1): the mail directives are guarded by `if mail:`
 # (cactup's @NAME@ engine is literal-only, D7, so the conditional moves into
 # Python).
 
@@ -15,9 +15,10 @@ lines.append("#PBS -l walltime={0}".format(WALLTIME))
 lines.append("#PBS -q {0}".format(QUEUE))
 lines.append("#PBS -l nodes={0}:ppn={1}".format(NODES, MAX_CPUS_PER_NODE))
 lines.append("#PBS -N {0}".format(TEST_NAME))
-if EMAIL:
-    lines.append("#PBS -M {0}".format(EMAIL))
-    lines.append("#PBS -m abe")
+mail = knob("mail", "")
+if mail:
+    lines.append("#PBS -M {0}".format(mail))
+    lines.append("#PBS -m {0}".format(knob("mail-type", "abe")))
 lines.append("#PBS -o {0}".format(STDOUT_FILE))
 lines.append("#PBS -e {0}".format(STDERR_FILE))
 

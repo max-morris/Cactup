@@ -5,7 +5,7 @@
 #   - sshopts dropped (remote subsystem is gone, D1/D2).
 #   - basedir (/lustre/orion/@ALLOCATION@/scratch/@USER@/simulations) cannot be
 #     expressed: meta.toml [paths] values substitute only @USER@ (design §4.2),
-#     not @ALLOCATION@. simulation-home/test-home are therefore omitted (see
+#     not the allocation knob. simulation-home/test-home are therefore omitted (see
 #     [paths]) and must be set per user.
 
 # last-tested-on: 06/12/2024
@@ -24,7 +24,7 @@ hostname    = "frontier.olcf.ornl.gov"
 install-home = "/autofs/nccs-svm1_home1/@USER@"
 # The old basedir was
 #   /lustre/orion/@ALLOCATION@/scratch/@USER@/simulations
-# which embeds @ALLOCATION@ — not expressible in meta.toml paths (only @USER@
+# which embeds the allocation — not expressible in meta.toml paths (only @USER@
 # is substituted here). Set simulation-home explicitly in a per-user override;
 # until then the ~/.cactup/simulations fallback applies.
 #simulation-home = "/lustre/orion/<allocation>/scratch/@USER@/simulations"
@@ -93,8 +93,9 @@ blocking-submit  = "sbatch --wait @SCRIPTFILE@"
 # set inside a SLURM allocation; gates `test run` (design §11.6)
 allocation-env  = "SLURM_JOB_ID"
 get-status       = "squeue -j @JOB_ID@"
-# What squeue says (on stderr) of a job Slurm no longer knows.
-unknown-job-pattern = 'slurm_load_jobs error: Invalid job id specified'
+# What squeue says of a job it no longer lists: the error (on stderr) once
+# Slurm has forgotten it, or only its header line just after it ended.
+unknown-job-pattern = 'slurm_load_jobs error: Invalid job id specified|^ *JOBID '
 # One-call form `sim list` uses so it needn't ask job by job; `%i %t (%r)`
 # is what keeps the patterns below matching.
 get-status-many = "squeue -h -u @USER@ -o '%i %t (%r)'"

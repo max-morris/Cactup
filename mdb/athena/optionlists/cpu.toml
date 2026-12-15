@@ -2,7 +2,7 @@
 # Einstein Toolkit stack (McLachlan, IllinoisGRMHD, AHFinderDirect, Fuka/Kadath
 # initial data, ...), run on the `cpu` queue (its default-queue below). Written 2026-09-29,
 # mirroring mdb/qbd/optionlists/cpu.toml the way that file mirrors qbd's
-# default: this flavor's "default" twin minus everything that exists only
+# default: this flavor's "cuda" twin minus everything that exists only
 # for nvcc/AMReX (CUCC*, the nvcc LD, cudart libs, AMREX_*).
 #
 # Measured facts it depends on: gcc-toolset-13 (gcc/g++/gfortran 13.3.1);

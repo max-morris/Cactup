@@ -1,11 +1,8 @@
 [ALIAS]
 description = "Installation alias"
 
-[ALLOCATION]
-description = "Account/allocation to charge: the allocation knob, which -a sets for one command (prefer @KNOB(allocation)@ or @KNOB-OR-DROP-LINE(allocation)@)"
-
 [CHAINED_JOB_ID]
-description = "Job id of the previous segment in a chained multi-segment walltime run"
+description = "Job id of the previous segment in a chained multi-segment walltime run; empty for the first (use @VAR-OR-DROP-LINE(CHAINED_JOB_ID)@)"
 
 [CHECKPOINT_WALLTIME]
 description = "Checkpoint-hint deadline (hard walltime minus buffer)"
@@ -25,14 +22,17 @@ description = "Cactus configuration name"
 [CACTUP]
 description = "Absolute path of the exact cactup build rendering the script (~/.cactup/bin/cactup-<build>), so a job re-invokes the build it was submitted with"
 
+[CPUS]
+description = "CPUs (cores) for the whole job: TASKS × CPUS_PER_TASK"
+
+[CPUS_PER_NODE]
+description = "CPUs (cores) used by the job on each node, the busiest one if TASKS does not divide evenly: TASKS_PER_NODE × CPUS_PER_TASK"
+
 [CPUS_PER_TASK]
 description = "Threads (CPUs) per MPI task"
 
 [DEBUGGER]
 description = "Debugger launch command"
-
-[EMAIL]
-description = "Notification email address"
 
 [ENV_SETUP]
 description = "Resolved environment-setup shell block for the phase, followed by its provisioning steps"
@@ -45,6 +45,12 @@ description = "Path to built cactus executable"
 
 [GPU]
 description = "Whether the run uses GPUs (1/0)"
+
+[GPUS]
+description = "GPUs for the whole job: TASKS × GPUS_PER_TASK; 0 on a non-GPU run"
+
+[GPUS_PER_NODE]
+description = "GPUs used by the job on each node, the busiest one if TASKS does not divide evenly: TASKS_PER_NODE × GPUS_PER_TASK; 0 on a non-GPU run"
 
 [GPUS_PER_TASK]
 description = "GPUs per MPI task; 0 on a non-GPU run"
@@ -60,12 +66,6 @@ description = "Scheduler job name"
 
 [MACHINE]
 description = "Machine name"
-
-[MAIL]
-description = "Notification email address"
-
-[MAIL_TYPE]
-description = "Notification type"
 
 [MAKEJOBS]
 description = "Parallel make jobs"
@@ -152,7 +152,7 @@ description = "Selected tests/thorns/arrangements"
 description = "SMT threads per core"
 
 [USER]
-description = "Username"
+description = "Login name of whoever runs cactup"
 
 [WALLTIME]
 description = "Per-job segment walltime"

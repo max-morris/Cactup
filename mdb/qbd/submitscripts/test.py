@@ -8,7 +8,7 @@
 # than following the upstream 2026-07-07 SLURM->PBS flip.
 #
 # .py script (design §6.1): the `-p @QUEUE@` and mail directives are guarded
-# by `if QUEUE:` and `if EMAIL:` — cactup's @NAME@ engine is literal-only
+# by `if QUEUE:` and `if mail:` — cactup's @NAME@ engine is literal-only
 # (D7), so both conditionals move into Python.
 
 lines = ["#! /bin/bash"]
@@ -43,9 +43,10 @@ lines.append("#SBATCH -t {0}".format(WALLTIME))
 lines.append("#SBATCH -N {0} -n {1}".format(NODES, TASKS))
 lines.append("#SBATCH --cpus-per-task {0}".format(CPUS_PER_TASK))
 lines.append("#SBATCH -J {0}".format(TEST_NAME))
-if EMAIL:
-    lines.append("#SBATCH --mail-type=ALL")
-    lines.append("#SBATCH --mail-user={0}".format(EMAIL))
+mail = knob("mail", "")
+if mail:
+    lines.append("#SBATCH --mail-type={0}".format(knob("mail-type", "ALL")))
+    lines.append("#SBATCH --mail-user={0}".format(mail))
 lines.append("#SBATCH -o {0}".format(STDOUT_FILE))
 lines.append("#SBATCH -e {0}".format(STDERR_FILE))
 

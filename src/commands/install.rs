@@ -163,7 +163,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         && sim.sim.root != root
     {
         bail!(
-            "'{}' says its source tree is {}, but its thornlist's !DEFINE ROOT is {root}",
+            "'{}' names source tree {}, but its thornlist defines ROOT = {root}",
             path.display(),
             sim.sim.root
         );
@@ -183,7 +183,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
 
     let alias = match alias {
         Some(alias) if database.installations.contains_key(&alias) => {
-            println!("{}", format!("An installation with the alias {} already exists.", alias.bold()).bright_red());
+            println!("{}", format!("Installation {} already exists.", alias.bold()).bright_red());
             return Ok(());
         },
         Some(alias) if !valid_alias(&alias) => {
@@ -192,18 +192,18 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         }
         Some(alias) => alias,
         None if silent && !valid_alias(&alias_default) => {
-            println!("{}", format!("The default alias {} is not valid: use only letters, digits, '-', '_', and '.'. Pass {} to choose one.", alias_default.bold(), "--alias".bold()).bright_red());
+            println!("{}", format!("The default alias {} is not valid.\nPass {} with only letters, digits, '-', '_' and '.'.", alias_default.bold(), "--alias".bold()).bright_red());
             return Ok(());
         }
         None if silent && database.installations.contains_key(&alias_default) => {
-            println!("{}", format!("An installation with the default alias {} already exists. Pass {} to choose another.", alias_default.bold(), "--alias".bold()).bright_red());
+            println!("{}", format!("Installation {} already exists.\nPass {} to choose another alias.", alias_default.bold(), "--alias".bold()).bright_red());
             return Ok(());
         }
         None if silent => alias_default.clone(),
         None => loop {
             let alias_sel = prompt_with_default("What should the installation's alias be?", &alias_default)?;
             if database.installations.contains_key(&alias_sel) {
-                println!("{}", format!("An installation with the alias {} already exists. Please choose another.", alias_sel.bold()).bright_red());
+                println!("{}", format!("Installation {} already exists; choose another alias.", alias_sel.bold()).bright_red());
             } else if !valid_alias(&alias_sel) {
                 println!("{}", format!("{} is not a valid alias: use only letters, digits, '-', '_', and '.'.", alias_sel.bold()).bright_red());
             } else {
@@ -222,13 +222,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     // machine's [paths].install-home (§4.2) — @USER@/@ENV()@ resolved for
     // this host — falling back to ~/.cactup/cacti when neither says.
     // Installs land under <install-home>/<alias>.
-    let install_home_base = machine
-        .meta
-        .path_for(&database, "install-home")
-        .ok()
-        .flatten()
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| crate::mdb::meta::fallback_home("install-home").expect("install-home has a fallback"));
+    let install_home_base = install_home(&machine, &database);
     let install_prefix_default = |alias: &str| p2s(install_home_base.join(alias));
 
     let install_prefix = match install_prefix {
@@ -271,38 +265,20 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         false => "".to_owned()
     };
 
-    // We can seed the user knob from the machine's user in basically any case.
-    {
-        let snapshot = ctx.db.read()?;
-
-        if snapshot.knob("user").is_none() && let Some(user) = snapshot.knob_or_default("user") {
-            ctx.db.update(|db| {
-                // Re-checked under the lock: a derived default must never
-                // overwrite a value set since the snapshot was taken.
-                if db.knob("user").is_none() {
-                    db.set_knob("user", user);
-                }
-                Ok(())
-            })?;
-        }
-    }
-
-    // Prompt for knobs if they haven't been set yet.
+    // Prompt for knobs if they haven't been set yet. A blank answer is
+    // stored blank (empty reads as unset everywhere), so it is not asked
+    // again on the next install.
     if !silent {
         let snapshot = ctx.db.read()?;
 
         let mut answers = Vec::new();
         for (knob, question) in [
-            ("user", "Your username on this machine?"),
-            ("email", "Your email (for job notifications)?"),
+            ("mail", "Your email (for job notifications)?"),
             ("allocation", "Your default allocation/account (empty for none)?"),
         ] {
-            if snapshot.knob(knob).is_none() {
+            if !snapshot.knob_answered(knob) {
                 let default = snapshot.knob_or_default(knob).unwrap_or_default();
-                let answer = prompt_with_default(question, &default)?;
-                if !answer.is_empty() {
-                    answers.push((knob, answer));
-                }
+                answers.push((knob, prompt_with_default(question, &default)?));
             }
         }
         ctx.db.update(|db| {
@@ -358,17 +334,24 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         bail!(message);
     }
 
-    let report = crate::fetch::execute(&plan, &install_dir)?;
-    // Ctrl-C: stop here, before anything registers the tree as an
-    // installation (the per-component failures are all just "interrupted").
-    if gix::interrupt::is_triggered() {
-        // Running the same install again picks up where this one stopped; a
-        // repo cut short mid-checkout is then named, for deleting first.
-        bail!(
-            "Interrupted; the installation at '{}' is incomplete and was not registered \
-             (run the same install again to finish it)",
+    // Ctrl-C: stop before anything registers the tree as an installation,
+    // here and again just before the first write that does (below). Running
+    // the same install again picks up where this one stopped; a repo cut
+    // short mid-checkout is then named, for deleting first.
+    let interrupted = || {
+        anyhow!(
+            "Interrupted; '{}' is incomplete and not registered\nRerun the same install to finish it.",
             install_dir.display()
-        );
+        )
+    };
+    let report = match crate::fetch::execute(&plan, &install_dir) {
+        Ok(report) => report,
+        // Its per-component failures are all just "interrupted".
+        Err(e) if crate::fetch::Interrupted::report_of(&e).is_some() => return Err(interrupted()),
+        Err(e) => return Err(e),
+    };
+    if gix::interrupt::is_triggered() {
+        return Err(interrupted());
     }
     if !report.failures.is_empty() {
         for f in &report.failures {
@@ -424,6 +407,9 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     // Fix sim-home/test-home into installation.toml now, from the machine's
     // [paths] (§8.1, §11.5) — every later sim/test command resolves against
     // these, and they are set exactly once, at install time.
+    if gix::interrupt::is_triggered() {
+        return Err(interrupted());
+    }
     crate::installation::Installation::new(&alias, &install_dir).ensure_meta(&machine, &database, Some(&root))?;
 
     let release_name = match &source {
@@ -448,8 +434,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     let became_active = ctx.db.update(|database| {
         if database.installations.contains_key(&alias) {
             bail!(
-                "An installation named {alias} appeared while this install ran; \
-                 the new installation at '{}' was NOT registered",
+                "Installation {alias} was created meanwhile; '{}' was not registered",
                 install_dir.display()
             );
         }
@@ -464,6 +449,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
             current_release: None,
             current_thornlist: None,
             unfetched_repos: Default::default(),
+            copied_from: None,
         });
         if database.active_installation.is_none() {
             database.active_installation = Some(alias.clone());
@@ -499,7 +485,14 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     }
 
     if !became_active {
-        println!("Another installation is active; run `{}` to switch to this one.", format!("cactup use {}", alias).bold());
+        println!("Switch to it with `{}`.", format!("cactup use {}", alias).bold());
+    }
+
+    // A stack release is frozen: what its packages claim of each other is
+    // checked, and said, but never resolved; last, once the install has
+    // said everything of its own. Plan §4.3.
+    if matches!(source, InstallSource::Stack { .. }) {
+        super::claims::warn_problems(ctx, &crate::installation::Installation::new(&alias, &install_dir));
     }
 
     Ok(())
@@ -525,25 +518,38 @@ fn default_symlink_name(root: &str, alias: &str) -> String {
     Path::new(root).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| alias.to_owned())
 }
 
+/// Where installations land by default, each in a directory named for its
+/// alias: the install-home knob, else the machine's `[paths].install-home`
+/// (§4.2), else `~/.cactup/cacti`.
+pub(crate) fn install_home(machine: &crate::mdb::Machine, database: &crate::database::Database) -> PathBuf {
+    machine
+        .meta
+        .path_for(database, "install-home")
+        .ok()
+        .flatten()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::mdb::meta::fallback_home("install-home").expect("install-home has a fallback"))
+}
+
 /// An alias must be usable verbatim as a path component.
-fn valid_alias(alias: &str) -> bool {
+pub(crate) fn valid_alias(alias: &str) -> bool {
     !alias.is_empty()
         && alias != "."
         && alias != ".."
         && alias.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// Resolve `req` (`owner/stack[@range|version|head|master]`) on the
+/// Resolve `req` (`owner/stack[@range|version|head|master]`) on
 /// Cactarium (§8.10) to one release, fetched with its pins and pinned into
 /// its thornlist. A range is resolved once, here: the installation records
 /// the exact release, and moving to another is an explicit refetch.
 fn stack_install_source(ctx: &Ctx, req: &str) -> Res<InstallSource<'static>> {
     let crate::cactarium::StackRelease { slug, text: content, unpinned, contact } =
-        crate::cactarium::stack_release_text(&ctx.db.read()?, req, ctx.globals.risky_allow_untrusted_artifacts)?;
+        crate::cactarium::stack_release_text(ctx, req)?;
     if unpinned {
         println!(
             "{}",
-            format!("{slug} is not a release: its repos follow their branches, so the installation is not reproducible")
+            format!("{slug} is not a release; its repos follow their branches")
                 .yellow()
         );
     }
@@ -560,36 +566,41 @@ fn sim_install_source(path: &Path) -> Res<InstallSource<'static>> {
     let expanded = PathBuf::from(shell::expand_path(&p2s(path.to_owned())?));
     let text = fs::read_to_string(&expanded).with_context(|| format!("Failed to read '{}'", expanded.display()))?;
     let sim = SimFile::from_toml(&text).map_err(|e| anyhow!("'{}': {e}", expanded.display()))?;
-    let pin_failed = || format!("Failed to pin the thornlist in '{}'", expanded.display());
-    let (pins, unchecked) = crate::thornlist::recorded_pins(&sim.thornlist.text, &sim.repos).with_context(pin_failed)?;
-    let content = crate::thornlist::pin_text(&sim.thornlist.text, &pins).with_context(pin_failed)?;
+    let (content, unchecked) = pinned_thornlist(&sim, &expanded)?;
     let names = |pred: &dyn Fn(&cactup_ecosystem_common::sim::RepoPin) -> bool| -> Vec<&str> {
         sim.repos.iter().filter(|r| pred(r)).map(|r| r.name.as_str()).collect()
     };
     let unpinned = names(&|r| r.commit.is_none() && r.sha256.is_none());
     if !unpinned.is_empty() {
-        println!("{}", format!("Not pinned, so they follow their branch: {}", unpinned.join(", ")).yellow());
+        println!("{}", format!("Unpinned (following their branch): {}", unpinned.join(", ")).yellow());
     }
     let dirty = names(&|r| r.dirty);
     if !dirty.is_empty() {
         println!(
             "{}",
-            format!("Had uncommitted changes when exported, which the file does not carry: {}", dirty.join(", "))
+            format!("Uncommitted changes at export, not in the file: {}", dirty.join(", "))
                 .yellow()
         );
     }
     if !unchecked.is_empty() {
         println!(
             "{}",
-            format!(
-                "Downloaded without checking their recorded hash, which names no single file: {}",
-                unchecked.join(", ")
-            )
-            .yellow()
+            format!("Downloaded without a hash check: {}", unchecked.join(", ")).yellow()
         );
     }
     let resolved = fs::canonicalize(&expanded).unwrap_or(expanded);
     Ok(InstallSource::SimFile { path: resolved, sim: Box::new(sim), content })
+}
+
+/// The thornlist of `.sim` `sim`, read from `file`, pinned by `!REPO_COMMIT`
+/// to every commit that it records and by `!CHECKSUM_SHA256` to every
+/// download hash; and the repos whose hash names no single file, left
+/// unchecked.
+pub(crate) fn pinned_thornlist(sim: &cactup_ecosystem_common::sim::SimFile, file: &Path) -> Res<(String, Vec<String>)> {
+    let pin_failed = || format!("Failed to pin the thornlist in '{}'", file.display());
+    let (pins, unchecked) = crate::thornlist::recorded_pins(&sim.thornlist.text, &sim.repos).with_context(pin_failed)?;
+    let content = crate::thornlist::pin_text(&sim.thornlist.text, &pins).with_context(pin_failed)?;
+    Ok((content, unchecked))
 }
 
 #[cfg(test)]

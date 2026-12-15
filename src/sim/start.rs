@@ -5,6 +5,7 @@
 use crate::args::{SimRunArgs, SimStartArgs, UniverseFlags};
 use crate::build::ConfigMeta;
 use crate::commands::build as build_cmd;
+use crate::commands::import;
 use crate::commands::Ctx;
 use crate::database::Database;
 use crate::installation::Installation;
@@ -23,59 +24,168 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// What [`obtain_sim`] found or made.
+#[derive(Debug)]
+struct Obtained {
+    sim: Simulation,
+    /// Created by this command.
+    created: bool,
+    /// The command's arguments, with the run hints of a `.sim` given in
+    /// place of the parfile filling in the topology that they leave out.
+    args: SimStartArgs,
+}
+
 /// Locate `<sim>`, or create it when a parfile makes that meaningful — the
 /// `create-submit` fusion (§8.3). An existing sim + a parfile is an error
-/// unless `--overwrite`/`-f` (never silently ignore a contradicting parfile).
+/// unless `--overwrite`/`-f` (never silently ignore a contradicting parfile),
+/// or the same command again: a simulation that never started, made from the
+/// same parfile for the same build of the same config, is used as it is.
+/// A simulation created here is kept whatever happens next: a submit that
+/// fails leaves it, to be submitted again. A `.sim` may stand in for the
+/// parfile: see [`import::sim_file_for_config`]; it is checked, its inputs
+/// settled and its run hints applied before anything is made or reused.
+/// `precheck` runs on the arguments and the config before an existing
+/// simulation is replaced, so a start that is refused anyway leaves it.
 fn obtain_sim(
     ctx: &Ctx,
     machine: &Machine,
     inst: &Installation,
     args: &SimStartArgs,
-) -> Res<Simulation> {
-    let exists = inst.simulations()?.simulations.contains_key(&args.sim);
-    match (&args.parfile, exists) {
-        (None, true) => Simulation::locate(inst, &args.sim),
-        // §8.3
-        (None, false) => bail!(
-            "No simulation named \"{}\"; pass a parfile to create it",
-            args.sim
-        ),
-        (Some(par), false) => crate::sim::create(
-            ctx,
-            machine,
-            inst,
-            &crate::sim::CreateRequest {
-                force: false,
-                ignore_machine: args.start_flags.ignore_machine || args.force,
-                name: &args.sim,
-                parfile: par,
-                config: args.config.as_deref(),
-                sim_dir: None,
-            },
-        ),
-        (Some(par), true) => {
-            if !(args.overwrite || args.force) {
-                bail!(
-                    "Simulation \"{}\" already exists but a parfile was given; \
-                     use --overwrite (or -f) to replace it",
-                    args.sim
-                );
-            }
-            crate::sim::create(
-                ctx,
-                machine,
-                inst,
-                &crate::sim::CreateRequest {
-                    force: true,
-                    ignore_machine: args.start_flags.ignore_machine || args.force,
-                    name: &args.sim,
-                    parfile: par,
-                    config: args.config.as_deref(),
-                    sim_dir: None,
-                },
-            )
+    precheck: &dyn Fn(&SimStartArgs, &str) -> Res<()>,
+) -> Res<Obtained> {
+    let name = match &args.sim {
+        Some(name) => name.clone(),
+        None => only_simulation(inst)?,
+    };
+    let exists = inst.simulations()?.simulations.contains_key(&name);
+    let par = match (&args.parfile, exists) {
+        (None, true) => {
+            return Ok(Obtained { sim: Simulation::locate(inst, &name)?, created: false, args: args.clone() });
         }
+        // A parfile typed where the name goes.
+        (None, false) if [".par", ".py", ".sim"].iter().any(|x| name.ends_with(x)) && Path::new(&name).is_file() => bail!(
+            "No simulation named \"{name}\"\nName the simulation before the parfile: `<sim> {name}`."
+        ),
+        // §8.3
+        (None, false) => bail!("No simulation named \"{name}\"; pass a parfile to create it"),
+        (Some(par), _) => par,
+    };
+    let config = match &args.config {
+        Some(c) => c.clone(),
+        None => inst.meta()?.active_config()?.to_owned(),
+    };
+    let (sim_file, filename, text, args) = if import::is_sim_file(par) {
+        let file = import::read_sim_file(par)?;
+        let args = with_run_hints(args, file.run.as_ref())?;
+        let (filename, text) = (file.parfile.filename.clone(), file.parfile.text.clone().into_bytes());
+        (Some(file), filename, text, args)
+    } else {
+        let filename = par.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = fs::read(par).with_context(|| format!("Failed to read '{}'", par.display()))?;
+        (None, filename, text, args.clone())
+    };
+    let knobs = match &sim_file {
+        Some(file) => import::sim_file_for_config(ctx, inst, par, file, Some(&config), args.no_sim_check || args.force)?,
+        None => Default::default(),
+    };
+    if exists && !(args.overwrite || args.force) {
+        // The same command again, after a start that failed: the simulation
+        // that it created is used as it is.
+        let mut existing = Simulation::locate(inst, &name)?;
+        if let Some(why) = why_not_reusable(inst, &existing, &filename, &text, &config)? {
+            bail!("Simulation {name} already exists\n{why}.\nPass --overwrite to replace it.");
+        }
+        println!("Using simulation {}.", existing.name.bold());
+        println!("It has the same parfile and build, and it never started.");
+        if !knobs.is_empty() {
+            existing.set_knobs(knobs)?;
+        }
+        return Ok(Obtained { sim: existing, created: false, args });
     }
+    if exists {
+        precheck(&args, &config)?;
+    }
+    let req = crate::sim::CreateRequest {
+        overwrite: args.overwrite || args.force,
+        force: args.force,
+        ignore_machine: args.start_flags.ignore_machine || args.force,
+        name: &name,
+        parfile: par,
+        config: Some(&config),
+        sim_dir: None,
+    };
+    let sim = match &sim_file {
+        Some(file) => import::create_from_sim(ctx, machine, inst, file, knobs, &req)?,
+        None => crate::sim::create(ctx, machine, inst, &req)?,
+    };
+    Ok(Obtained { sim, created: true, args })
+}
+
+/// The lines that end a start that failed after it created simulation
+/// `sim`: that it stays, and, while it has never started, that the same
+/// command takes it up again.
+fn created_note(e: anyhow::Error, sim: &Simulation) -> anyhow::Error {
+    let started = restart::list_ids(&sim.dir).map_or(true, |ids| !ids.is_empty());
+    match started {
+        true => anyhow!("{e:#}\nSimulation {} was created.", sim.name),
+        false => anyhow!("{e:#}\nSimulation {} was created.\nRun the same command again once that is fixed.", sim.name),
+    }
+}
+
+/// `args` with the run hints of a `.sim` filling in the topology flags that
+/// it leaves out.
+fn with_run_hints(args: &SimStartArgs, run: Option<&cactup_ecosystem_common::sim::RunHints>) -> Res<SimStartArgs> {
+    let mut args = args.clone();
+    import::fill_run_hints(&mut args.topology, run)?;
+    Ok(args)
+}
+
+/// The name of the one simulation of the installation's active config, for
+/// a `sim submit`/`sim run` that names none.
+fn only_simulation(inst: &Installation) -> Res<String> {
+    let meta = inst.meta()?;
+    let config = meta.active_config()?;
+    let registry = inst.simulations()?;
+    let names: Vec<&String> =
+        registry.simulations.iter().filter(|(_, e)| e.config == config).map(|(name, _)| name).collect();
+    match names.as_slice() {
+        [name] => Ok((*name).clone()),
+        [] => bail!("Config {config} has no simulation\nName one, with a parfile to create it."),
+        names => bail!(
+            "Config {config} has {} simulations: {}\nName the one to start.",
+            names.len(),
+            names.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")
+        ),
+    }
+}
+
+/// Why `sim` cannot be taken up by a start from parfile `filename`
+/// holding `text`, for config `config`: `None` when it never started and
+/// was created from exactly that parfile, for the build of that config that
+/// is current now.
+pub(crate) fn why_not_reusable(
+    inst: &Installation,
+    sim: &Simulation,
+    filename: &str,
+    text: &[u8],
+    config: &str,
+) -> Res<Option<String>> {
+    if config != sim.meta.configuration {
+        return Ok(Some(format!("It is for config {}", sim.meta.configuration)));
+    }
+    if !restart::list_ids(&sim.dir)?.is_empty() {
+        return Ok(Some("It has started".to_owned()));
+    }
+    let same = filename == sim.meta.parfile
+        && fs::read(sim.cactup_dir().join("par").join(&sim.meta.parfile)).is_ok_and(|kept| kept == text);
+    if !same {
+        return Ok(Some("It was created from another parfile".to_owned()));
+    }
+    let current = ConfigMeta::load(&inst.cactus_root()?, config)?.map(|c| c.build_id);
+    if current.as_deref() != Some(sim.meta.build_id.as_str()) {
+        return Ok(Some(format!("Config {config} was rebuilt after it was created")));
+    }
+    Ok(None)
 }
 
 /// Resolve the RUN universe per the §4.8 precedence:
@@ -183,11 +293,8 @@ fn prepend_env(script: &str, env: &str, kind: ScriptKind) -> String {
     }
 }
 
-/// Generate one script artifact for a restart or test run (§6.1/§6.2): `.sh`
-/// scripts are `@NAME@`-substituted with the phase env — under the phase's
-/// resolved `universe`, whose env keys override the machine's (§6.1) —
-/// auto-prepended; `.py` scripts run per the calling convention and own
-/// their env placement.
+/// [`generate_script_reading`] without what the script read.
+#[cfg(test)]
 pub(crate) fn generate_script(
     machine: &Machine,
     kind: ScriptKind,
@@ -196,16 +303,38 @@ pub(crate) fn generate_script(
     phase: Phase,
     universe: Option<&str>,
 ) -> Res<String> {
+    generate_script_reading(machine, kind, script_name, vars, phase, universe).map(|(text, _)| text)
+}
+
+/// Generate one script artifact for a restart, test run or build job
+/// (§6.1/§6.2): `.sh` scripts are `@NAME@`-substituted with the phase env —
+/// under the phase's resolved `universe`, whose env keys override the
+/// machine's (§6.1) — auto-prepended; `.py` scripts run per the calling
+/// convention and own their env placement. Also returns the variables that
+/// the script read: the tokens of a `.sh` template, the names spelled in a
+/// `.py` script's source (`VarSet::py_reads`).
+pub(crate) fn generate_script_reading(
+    machine: &Machine,
+    kind: ScriptKind,
+    script_name: &str,
+    vars: &VarSet,
+    phase: Phase,
+    universe: Option<&str>,
+) -> Res<(String, vars::FileReads)> {
     let script = machine.script_path(kind, script_name)?;
+    let file_name = script.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let file = format!("{}/{file_name}", kind.dir_name());
+    let source = fs::read_to_string(&script.path)
+        .with_context(|| format!("Failed to read '{}'", script.path.display()))?;
     if script.python {
-        vars.run_py_script(&script.path)
+        let text = vars.run_py_script(&script.path)?;
+        Ok((text, vars::FileReads { file, names: vars.py_reads(&source) }))
     } else {
-        let template = fs::read_to_string(&script.path)
-            .with_context(|| format!("Failed to read '{}'", script.path.display()))?;
-        let substituted = vars
-            .substitute(&template, Syntax::Shell)
+        let (substituted, names) = vars
+            .substitute_reading(&source, Syntax::Shell)
             .with_context(|| format!("Substituting '{}'", script.path.display()))?;
-        Ok(prepend_env(&substituted, &machine.meta.phase_env(universe, phase), kind))
+        let text = prepend_env(&substituted, &machine.meta.phase_env(universe, phase), kind);
+        Ok((text, vars::FileReads { file, names }))
     }
 }
 
@@ -223,16 +352,20 @@ pub(crate) fn write_executable(path: &Path, content: &str) -> Res<()> {
 /// is reported now, before the job is queued. `@ENV(…)@` is exempt — only
 /// the compute node's environment can judge it — and a `.py` parfile is not
 /// checked (its logic runs at run time). The real substitution happens in
-/// `resolve_parfile`, on the compute node.
-fn check_parfile(sim: &Simulation, vars: &VarSet) -> Res<()> {
-    if sim.is_python_parfile() {
-        return Ok(());
-    }
+/// `resolve_parfile`, on the compute node. Returns the variables that the
+/// parfile reads (for a `.py` one, the names spelled in its source).
+fn check_parfile(sim: &Simulation, vars: &VarSet) -> Res<vars::FileReads> {
     let master = sim.master_parfile();
+    let file = master.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let template = fs::read_to_string(&master)
         .with_context(|| format!("Failed to read parfile master copy '{}'", master.display()))?;
-    vars.check(&template, Syntax::Parfile)
-        .with_context(|| format!("Parfile '{}' cannot be substituted", master.display()))
+    let names = if sim.is_python_parfile() {
+        vars.py_reads(&template)
+    } else {
+        vars.check(&template, Syntax::Parfile)
+            .with_context(|| format!("Parfile '{}' cannot be substituted", master.display()))?
+    };
+    Ok(vars::FileReads { file, names })
 }
 
 /// Resolve the parfile into the restart (§6.2/§8.4): `.par` is
@@ -257,17 +390,13 @@ fn resolve_parfile(sim: &Simulation, restart_dir: &Path, vars: &VarSet) -> Res<P
 /// (also used by the test stream).
 pub(crate) struct Identity {
     pub(crate) hostname: String,
+    /// Whoever runs cactup: `@USER@`, as `[paths]` sees it too (§6.1).
     pub(crate) user: String,
-    pub(crate) email: String,
 }
 
 impl Identity {
-    pub(crate) fn resolve(db: &Database, hostname_override: Option<&str>) -> Identity {
-        Identity {
-            hostname: discover::resolve_hostname(hostname_override),
-            user: db.knob_or_default("user").unwrap_or_else(|| "unknown".to_owned()),
-            email: db.knob_or_default("email").unwrap_or_default(),
-        }
+    pub(crate) fn resolve(hostname_override: Option<&str>) -> Identity {
+        Identity { hostname: discover::resolve_hostname(hostname_override), user: crate::mdb::whoami() }
     }
 }
 
@@ -276,18 +405,46 @@ pub fn submit(ctx: &Ctx, args: SimStartArgs) -> Res<()> {
     let machine = crate::commands::machine::resolve(ctx)?;
     let inst = Installation::resolve(ctx)?;
     let db = ctx.db.read()?;
-    let sim = obtain_sim(ctx, &machine, &inst, &args)?;
-    submit_impl(
-        &inst,
-        &machine,
-        &db,
-        &sim,
-        &args,
-        ctx.globals.verbose,
-        ctx.globals.hostname.as_deref(),
-    )
+    submit_obtained(ctx, &machine, &inst, &db, &args)
 }
 
+/// `sim submit` once the machine, installation and database are resolved.
+fn submit_obtained(ctx: &Ctx, machine: &Machine, inst: &Installation, db: &Database, args: &SimStartArgs) -> Res<()> {
+    let placement = vars::Placement::submit(machine);
+    let precheck = |args: &SimStartArgs, config: &str| precheck_start(inst, machine, db, args, config, placement, true);
+    let Obtained { sim, created, args } = obtain_sim(ctx, machine, inst, args, &precheck)?;
+    let done = submit_impl(inst, machine, db, &sim, &args, ctx.globals.verbose, ctx.globals.hostname.as_deref());
+    // The simulation stays (§8.3): say so, and how to try again.
+    done.map_err(|e| if created { created_note(e, &sim) } else { e })
+}
+
+/// What a start for config `config` checks before anything is made, run
+/// before `--overwrite` replaces a simulation: the config, the queue and
+/// the topology, placed as `placement` says, and for a submit the scripts
+/// that serve the queue.
+fn precheck_start(
+    inst: &Installation,
+    machine: &Machine,
+    db: &Database,
+    args: &SimStartArgs,
+    config: &str,
+    placement: vars::Placement,
+    submit: bool,
+) -> Res<()> {
+    let cactus_root = inst.cactus_root()?;
+    let cfg = ConfigMeta::load(&cactus_root, config)?.ok_or_else(|| config_missing_error(&cactus_root, machine, config))?;
+    let force_queue = args.start_flags.force_queue || args.force;
+    let fit = vars::BinaryFit::for_config(machine, &cfg)?;
+    let topo = vars::resolve_topology(&args.topology, machine, db, Some(&fit), force_queue, placement)?;
+    if submit {
+        let cfg_universe = cfg.universe.as_deref().unwrap_or(HOST_UNIVERSE);
+        machine.meta.scripts(ScriptKind::Submit).route(&topo.queue, cfg_universe, false)?;
+        machine.meta.scripts(ScriptKind::Run).route(&topo.queue, cfg_universe, false)?;
+    }
+    Ok(())
+}
+
+/// The submission itself, to simulation `sim`, which exists.
 fn submit_impl(
     inst: &Installation,
     machine: &Machine,
@@ -310,7 +467,6 @@ fn submit_impl(
     // The effective knobs — global, then the simulation's own, then the
     // command line's (`-K`, and `-a` as `-K allocation=`) — frozen with the
     // vars so the compute node resolves @KNOB(…)@ without the DB (§5, D11).
-    // @ALLOCATION@ is an alias of the allocation knob in it.
     let knobs = sim.knob_snapshot(db);
     topo.allocation = knobs.get("allocation").filter(|a| !a.is_empty()).cloned();
     let sim_home = inst.meta()?.sim_home()?.to_owned();
@@ -330,15 +486,15 @@ fn submit_impl(
         if r.meta.foreground && r.meta.scheduler_job(&sched).is_none() {
             match LinkLock::is_held_live(&r.running_lock_path())? {
                 true => bail!(
-                    "Restart {} of simulation \"{}\" runs in the foreground (pid {}) and cannot be \
-                     chained behind; wait for it to end or interrupt it (Ctrl-C), then submit",
+                    "Restart {} of simulation \"{}\" runs in the foreground (pid {}).\n\
+                     Wait for it to end or interrupt it with Ctrl-C, then submit.",
                     restart::dir_name(active),
                     sim.name,
                     r.meta.job_id
                 ),
                 false => bail!(
-                    "Restart {} of simulation \"{}\" ran in the foreground and is still active, but \
-                     no run holds its lock; run `cactup sim clean {}`, then submit",
+                    "Restart {} of simulation \"{}\" is still active, but its foreground run is gone.\n\
+                     Run `cactup sim clean {}`, then submit.",
                     restart::dir_name(active),
                     sim.name,
                     sim.name
@@ -347,8 +503,7 @@ fn submit_impl(
         }
         if r.meta.job_id == NO_JOB_ID {
             bail!(
-                "Restart {} is active but has no job and is not reapable yet; \
-                 try again shortly or `cactup sim stop {}`",
+                "Restart {} is active but has no job; try again shortly or run `cactup sim stop {}`",
                 restart::dir_name(active),
                 sim.name
             );
@@ -356,7 +511,7 @@ fn submit_impl(
         let chain = match r.meta.terminated {
             false => {
                 println!(
-                    "Restart {} is still live (job {}); chaining the new submission behind it",
+                    "Restart {} is still live (job {}); chaining behind it",
                     restart::dir_name(active),
                     r.meta.job_id
                 );
@@ -384,7 +539,7 @@ fn submit_impl(
                     Some(AfterEnd::Listed(status)) => {
                         println!(
                             "Restart {dir} has ended but the scheduler still lists its job {job_id} ({}); \
-                             chaining the new submission behind it",
+                             chaining behind it",
                             crate::scheduler::listed_state_words(status)
                         );
                         true
@@ -397,8 +552,7 @@ fn submit_impl(
                     ),
                     _ if LinkLock::is_held_live(&r.running_lock_path())? => {
                         println!(
-                            "Restart {dir} is still shutting down; chaining the new submission behind its \
-                             job {job_id}"
+                            "Restart {dir} is still shutting down; chaining behind its job {job_id}"
                         );
                         true
                     }
@@ -437,7 +591,7 @@ fn submit_impl(
             Some(AfterEnd::Listed(status)) => {
                 println!(
                     "Restart {dir} has ended but the scheduler still lists its job {job_id} ({}); \
-                     chaining the new submission behind it",
+                     chaining behind it",
                     crate::scheduler::listed_state_words(status)
                 );
                 prev_job = Some(ended.meta.job_id.clone());
@@ -494,7 +648,7 @@ fn submit_impl(
         );
     }
 
-    let identity = Identity::resolve(db, hostname_override);
+    let identity = Identity::resolve(hostname_override);
     let scratch_home = machine.meta.path_for(db, "scratch-home")?.unwrap_or_default();
     let (sub_script_name, run_script_name) = (sub_script_name.to_owned(), run_script_name.to_owned());
 
@@ -516,7 +670,6 @@ fn submit_impl(
             chained_job_id: chained.as_deref().unwrap_or(""),
             hostname: &identity.hostname,
             user: &identity.user,
-            email: &identity.email,
             run_universe: run_uni_name,
             debug: false,
             scratch_home: &scratch_home,
@@ -527,21 +680,28 @@ fn submit_impl(
         // (a required allocation unset) fails the submit here, leaving
         // nothing behind, not the queued job hours from now — nor an empty
         // restart dir that would take this id.
-        check_parfile(sim, &vset)?;
+        let parfile_reads = check_parfile(sim, &vset)?;
 
         // Submit-phase artifact: same vars, submit-phase ENV_SETUP under the
         // submit universe (§6.1).
         let mut submit_vars = vset.clone();
         submit_vars.set("ENV_SETUP", machine.meta.phase_env(submit_uni_name, Phase::Submit));
-        let submit_script = generate_script(machine, ScriptKind::Submit, &sub_script_name, &submit_vars, Phase::Submit, submit_uni_name)?;
+        let (submit_script, submit_reads) = generate_script_reading(
+            machine,
+            ScriptKind::Submit,
+            &sub_script_name,
+            &submit_vars,
+            Phase::Submit,
+            submit_uni_name,
+        )?;
         // Run-phase artifact, frozen now so the compute node never touches
         // the MDB (§8.3.1).
-        let run_script = generate_script(machine, ScriptKind::Run, &run_script_name, &vset, Phase::Run, run_uni_name)?;
-
-        fs::create_dir_all(rdir.join(".cactup"))
-            .with_context(|| format!("Failed to create '{}'", rdir.display()))?;
-        write_executable(&rdir.join(".cactup").join("submit-script"), &submit_script)?;
-        write_executable(&rdir.join(".cactup").join("run-script"), &run_script)?;
+        let (run_script, run_reads) =
+            generate_script_reading(machine, ScriptKind::Run, &run_script_name, &vset, Phase::Run, run_uni_name)?;
+        // Every segment has the same layout: one set of warnings for the chain.
+        if seg == 0 {
+            vars::warn_about_layout(&topo, &[submit_reads, run_reads, parfile_reads]);
+        }
 
         let mut r = Restart {
             id,
@@ -572,17 +732,38 @@ fn submit_impl(
                 knobs: restart::freeze_knobs(&vset),
             },
         };
-        r.store()?;
-
         // makeActive only for the restart that runs first (§8.3/§8.3.2);
         // chained pre-submissions stay un-activated until their handoff.
-        if seg == 0 && activate_first {
-            restart::make_active(&sim.dir, id)?;
-        }
-
-        let submitted = sched
-            .submit(&submit_vars, submit_uni.as_ref().map(|(n, u)| (n.as_str(), *u)))
-            .with_context(|| format!("Submitting restart {}", restart::dir_name(id)))?;
+        let activate = seg == 0 && activate_first;
+        let queued = (|| -> Res<crate::scheduler::JobRecord> {
+            fs::create_dir_all(rdir.join(".cactup"))
+                .with_context(|| format!("Failed to create '{}'", rdir.display()))?;
+            write_executable(&rdir.join(".cactup").join("submit-script"), &submit_script)?;
+            write_executable(&rdir.join(".cactup").join("run-script"), &run_script)?;
+            r.store()?;
+            if activate {
+                restart::make_active(&sim.dir, id)?;
+            }
+            sched
+                .submit(&submit_vars, submit_uni.as_ref().map(|(n, u)| (n.as_str(), *u)))
+                .with_context(|| format!("Submitting restart {}", restart::dir_name(id)))
+        })();
+        let submitted = match queued {
+            Ok(submitted) => submitted,
+            Err(e) => {
+                // A restart with no job behind it is not left: active, it
+                // would refuse every later submit, and its id would be
+                // taken. The restarts queued before it stay, with their jobs.
+                if let Err(undo) = withdraw_restart(sim, id, activate) {
+                    eprintln!(
+                        "{} cannot remove restart {} again: {undo:#}",
+                        "warning:".yellow(),
+                        restart::dir_name(id)
+                    );
+                }
+                return Err(e);
+            }
+        };
         r.meta.set_job(&submitted);
         let job_id = submitted.id;
         r.meta.status = None;
@@ -615,6 +796,20 @@ fn submit_impl(
         );
 
         prev_job = Some(job_id);
+    }
+    Ok(())
+}
+
+/// Take back restart `id` of `sim`, made by a submit that failed before its
+/// job was queued: its active link, if this submit made one, and its
+/// directory.
+fn withdraw_restart(sim: &Simulation, id: u32, activated: bool) -> Res<()> {
+    if activated && restart::active_id(&sim.dir)? == Some(id) {
+        restart::deactivate(&sim.dir)?;
+    }
+    let rdir = restart::restart_dir(&sim.dir, id);
+    if rdir.exists() {
+        fs::remove_dir_all(&rdir).with_context(|| format!("Failed to remove '{}'", rdir.display()))?;
     }
     Ok(())
 }
@@ -662,16 +857,19 @@ pub fn run(ctx: &Ctx, args: SimRunArgs) -> Res<()> {
     let machine = crate::commands::machine::resolve(ctx)?;
     let inst = Installation::resolve(ctx)?;
     let db = ctx.db.read()?;
-    let sim = obtain_sim(ctx, &machine, &inst, &args.start)?;
-    run_interactive(
-        &inst,
-        &machine,
-        &db,
-        &sim,
-        &args,
-        ctx.globals.verbose,
-        ctx.globals.hostname.as_deref(),
-    )
+    run_obtained(ctx, &machine, &inst, &db, args)
+}
+
+/// `sim run` in the foreground once the machine, installation and database
+/// are resolved.
+fn run_obtained(ctx: &Ctx, machine: &Machine, inst: &Installation, db: &Database, args: SimRunArgs) -> Res<()> {
+    let placement = vars::Placement::foreground(machine);
+    let precheck = |start: &SimStartArgs, config: &str| precheck_start(inst, machine, db, start, config, placement, false);
+    let Obtained { sim, created, args: start } = obtain_sim(ctx, machine, inst, &args.start, &precheck)?;
+    let args = SimRunArgs { start, ..args };
+    let done = run_interactive(inst, machine, db, &sim, &args, ctx.globals.verbose, ctx.globals.hostname.as_deref());
+    // The simulation stays (§8.3): say so, and how to try again.
+    done.map_err(|e| if created { created_note(e, &sim) } else { e })
 }
 
 /// The interactive foreground path (§8.4): fresh restart, run universe
@@ -702,7 +900,7 @@ fn run_interactive(
     let placement = vars::Placement::foreground(machine);
     let mut topo =
         vars::resolve_topology(&args.start.topology, machine, db, Some(&fit), force_queue, placement)?;
-    // As in submit: the effective knobs, @ALLOCATION@ their allocation.
+    // As in submit: the effective knobs, and the allocation for the record.
     let knobs = sim.knob_snapshot(db);
     topo.allocation = knobs.get("allocation").filter(|a| !a.is_empty()).cloned();
     let sim_home = inst.meta()?.sim_home()?.to_owned();
@@ -724,7 +922,7 @@ fn run_interactive(
     if let Some(active) = active {
         bail!(
             "Simulation \"{}\" already has an active restart ({}); wait for it, or \
-             `cactup sim stop {}` first",
+             run `cactup sim stop {}` first",
             sim.name,
             restart::dir_name(active),
             sim.name
@@ -757,7 +955,7 @@ fn run_interactive(
         .checkpt_buffer
         .unwrap_or_else(|| vars::default_checkpt_buffer(job_wall));
 
-    let identity = Identity::resolve(db, hostname_override);
+    let identity = Identity::resolve(hostname_override);
     let scratch_home = machine.meta.path_for(db, "scratch-home")?.unwrap_or_default();
     // A fresh interactive run always gets a new id; reaping (above) cleared any
     // stale active restart.
@@ -775,7 +973,6 @@ fn run_interactive(
         chained_job_id: "",
         hostname: &identity.hostname,
         user: &identity.user,
-        email: &identity.email,
         run_universe: run_uni_name,
         debug: args.debug,
         scratch_home: &scratch_home,
@@ -783,8 +980,10 @@ fn run_interactive(
     vset.set_knobs(knobs);
     // As in submit: a parfile that cannot substitute, or a run script that
     // refuses, fails before any restart directory exists.
-    check_parfile(sim, &vset)?;
-    let run_script = generate_script(machine, ScriptKind::Run, run_script_name, &vset, Phase::Run, run_uni_name)?;
+    let parfile_reads = check_parfile(sim, &vset)?;
+    let (run_script, run_reads) =
+        generate_script_reading(machine, ScriptKind::Run, run_script_name, &vset, Phase::Run, run_uni_name)?;
+    vars::warn_about_layout(&topo, &[run_reads, parfile_reads]);
     fs::create_dir_all(rdir.join(".cactup"))
         .with_context(|| format!("Failed to create '{}'", rdir.display()))?;
     write_executable(&rdir.join(".cactup").join("run-script"), &run_script)?;
@@ -842,7 +1041,8 @@ fn run_interactive(
 /// `--sim-dir`/`--restart-id` and its on-disk metadata; never touch the
 /// global DB, the registry, the MDB, or knobs (D11).
 fn run_compute(args: &SimRunArgs, sim_dir: &Path, id: u32) -> Res<()> {
-    let sim = Simulation::open(&args.start.sim, sim_dir)?;
+    let name = args.start.sim.as_deref().ok_or_else(|| anyhow!("--sim-dir needs the simulation name"))?;
+    let sim = Simulation::open(name, sim_dir)?;
 
     // Chain handoff (§8.3.2), under the per-simulation lock — waiting for the
     // submitter to let go of it if the job started that quickly. The restart
@@ -1118,8 +1318,7 @@ pub(crate) fn spawn_and_wait(
     crate::par::join_with_deadline(
         copiers,
         std::time::Duration::from_secs(2),
-        "note: a background process of the run-script still holds the output pipe; \
-         its further output is not captured",
+        "note: no longer capturing output of a background process of the run-script",
     );
     Ok(status)
 }
@@ -1233,6 +1432,7 @@ mod tests {
 
     fn create_req(parfile: &Path) -> crate::sim::CreateRequest<'_> {
         crate::sim::CreateRequest {
+            overwrite: false,
             force: false,
             ignore_machine: false,
             name: "bbh",
@@ -1262,11 +1462,12 @@ mod tests {
     fn start_args(sim: &str, wall: &str) -> SimStartArgs {
         SimStartArgs {
             silent: false,
-            sim: sim.to_owned(),
+            sim: Some(sim.to_owned()),
             parfile: None,
             config: None,
             force: false,
             overwrite: false,
+            no_sim_check: false,
             start_flags: crate::args::StartFlags::default(),
             universe: UniverseFlags { universe: None, no_universe: false },
             topology: TopologyFlags {
@@ -1351,7 +1552,7 @@ mod tests {
             "ActiveThorns = \"IOUtil\"\n\
              IO::out_dir = \"sim @SIMULATION_NAME@ t=@TASKS@ lit=@@\" # @SIMULATION_NAME@ me@host\n\
              kadathimporter::filename = \"@KNOB(kadath-initial-data)@\"\n\
-             IO::checkpoint_dir = \"@KNOB-OPTIONAL(mail, none)@\"\n",
+             IO::checkpoint_dir = \"@KNOB-OPTIONAL(build-queue, none)@\"\n",
         )
         .unwrap();
         let sim = crate::sim::create(&ctx, &machine, &inst, &create_req(&parfile)).unwrap();
@@ -1394,7 +1595,7 @@ mod tests {
         // take id 0, which the good submit below must still get.
         let scripts = machine.dir.join("submitscripts");
         fs::rename(scripts.join("default.sh"), scripts.join("default.sh.off")).unwrap();
-        fs::write(scripts.join("default.py"), "print(ALLOCATION or knob(\"allocation\"))\n").unwrap();
+        fs::write(scripts.join("default.py"), "print(knob(\"allocation\"))\n").unwrap();
         let db = ctx.db.read().unwrap();
         let err = submit_impl(&inst, &machine, &db, &sim, &start_args("bbh", "50:00:00"), false, Some("testhost"))
             .unwrap_err();
@@ -1448,8 +1649,8 @@ mod tests {
         assert_eq!(vars.get("QUEUE").unwrap().canonical(), "batch");
         assert_eq!(vars.get("TASKS").unwrap().canonical(), "8", "fill-the-node default");
         assert_eq!(r2.meta.knobs["kadath-initial-data"], "/scratch/id/bhns.info");
-        assert_eq!(r2.meta.knobs["mail-type"], "all", "derived defaults are part of the snapshot");
-        assert!(!r2.meta.knobs.contains_key("mail"));
+        assert_eq!(r2.meta.knobs["wisdom-kind"], "all", "derived defaults are part of the snapshot");
+        assert_eq!(r2.meta.knobs.get("mail"), Database::new().knob_or_default("mail").as_ref(), "the git identity, if any");
 
         // Fake a checkpoint in restart 0, then run restart 1 on the "compute
         // node": handoff + run-script execution. cactup must leave the
@@ -1565,8 +1766,12 @@ mod tests {
             "refused before anything was registered"
         );
 
-        // -f proceeds despite the live build.
+        // --overwrite does not…
         let mut req = create_req(&parfile);
+        req.overwrite = true;
+        let err = format!("{:#}", crate::sim::create(&ctx, &machine, &inst, &req).unwrap_err());
+        assert!(err.contains("pass -f to proceed anyway"), "{err}");
+        // …but -f proceeds despite the live build.
         req.force = true;
         let sim = crate::sim::create(&ctx, &machine, &inst, &req).unwrap();
         assert!(sim.exe().is_file());
@@ -1634,7 +1839,7 @@ mod tests {
         );
         assert!(err.contains("config \"sim\" was built for machine \"elsewhere\""), "{err}");
         let mut req = create_req(&parfile);
-        req.force = true;
+        req.overwrite = true;
         let err = format!("{:#}", crate::sim::create(&ctx, &machine, &inst, &req).unwrap_err());
         assert!(err.contains("built for machine \"elsewhere\""), "{err}");
         req.ignore_machine = true;
@@ -1673,18 +1878,480 @@ mod tests {
         fs::write(&parfile, "x\n").unwrap();
         crate::sim::create(&ctx, &machine, &inst, &create_req(&parfile)).unwrap();
 
-        // Existing sim + parfile → error without --overwrite (§8.3)…
+        // Existing sim + another parfile → error without --overwrite (§8.3)…
+        fs::write(&parfile, "changed\n").unwrap();
         let mut args = start_args("bbh", "1:00:00");
         args.parfile = Some(parfile.clone());
-        let err = obtain_sim(&ctx, &machine, &inst, &args).unwrap_err().to_string();
+        let err = obtain_sim(&ctx, &machine, &inst, &args, &|_, _| Ok(())).unwrap_err().to_string();
         assert!(err.contains("--overwrite"), "{err}");
         // …and recreates with it.
         args.overwrite = true;
-        obtain_sim(&ctx, &machine, &inst, &args).unwrap();
+        assert!(obtain_sim(&ctx, &machine, &inst, &args, &|_, _| Ok(())).unwrap().created, "a simulation made anew");
         // No sim and no parfile → guidance.
         let args2 = start_args("ghost", "1:00:00");
-        let err = obtain_sim(&ctx, &machine, &inst, &args2).unwrap_err().to_string();
+        let err = obtain_sim(&ctx, &machine, &inst, &args2, &|_, _| Ok(())).unwrap_err().to_string();
         assert!(err.contains("parfile"), "{err}");
+    }
+
+    /// With no name, `sim submit`/`sim run` start the one simulation of
+    /// the active config; with none, or several, they say so.
+    #[test]
+    fn a_start_without_a_name_takes_the_only_simulation_of_the_active_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let machine = fake_machine(&tmp.path().join("mdb-fake"));
+        let inst = fake_installation(&tmp.path().join("inst"));
+        let ctx = fake_ctx(&tmp.path().join("db"));
+        let parfile = tmp.path().join("bbh.par");
+        fs::write(&parfile, "x\n").unwrap();
+        let mut unnamed = start_args("bbh", "1:00:00");
+        unnamed.sim = None;
+
+        let err = obtain_sim(&ctx, &machine, &inst, &unnamed, &|_, _| Ok(())).unwrap_err().to_string();
+        assert!(err.contains("Config sim has no simulation"), "{err}");
+
+        crate::sim::create(&ctx, &machine, &inst, &create_req(&parfile)).unwrap();
+        let obtained = obtain_sim(&ctx, &machine, &inst, &unnamed, &|_, _| Ok(())).unwrap();
+        assert_eq!((obtained.sim.name.as_str(), obtained.created), ("bbh", false));
+
+        // A simulation of another config does not count…
+        let mut req = create_req(&parfile);
+        req.name = "elsewhere";
+        crate::sim::create(&ctx, &machine, &inst, &req).unwrap();
+        {
+            let locked = inst.locked().unwrap();
+            let mut registry = locked.simulations().unwrap();
+            registry.simulations.get_mut("elsewhere").unwrap().config = "other".to_owned();
+            locked.set_simulations(&registry).unwrap();
+        }
+        assert_eq!(obtain_sim(&ctx, &machine, &inst, &unnamed, &|_, _| Ok(())).unwrap().sim.name, "bbh");
+
+        // …a second one of the active config does.
+        req.name = "second";
+        crate::sim::create(&ctx, &machine, &inst, &req).unwrap();
+        let err = obtain_sim(&ctx, &machine, &inst, &unnamed, &|_, _| Ok(())).unwrap_err().to_string();
+        assert!(err.contains("Config sim has 2 simulations: bbh, second"), "{err}");
+
+        // A parfile typed where the name goes is pointed out.
+        let mut misplaced = start_args(&parfile.display().to_string(), "1:00:00");
+        misplaced.parfile = None;
+        let err = obtain_sim(&ctx, &machine, &inst, &misplaced, &|_, _| Ok(())).unwrap_err().to_string();
+        assert!(err.contains("Name the simulation before the parfile"), "{err}");
+    }
+
+    /// The same import run again uses the simulation that it created while
+    /// that has never started, with the inputs given now. One that started,
+    /// or came from another parfile, stops it.
+    #[test]
+    fn an_import_run_again_uses_its_never_started_simulation() {
+        use cactup_ecosystem_common::sim::{Parfile, ParfileKind, SimFile, SimMeta, ThornlistText};
+        let tmp = tempfile::tempdir().unwrap();
+        let machine = fake_machine(&tmp.path().join("mdb-fake"));
+        let inst = fake_installation(&tmp.path().join("inst"));
+        let ctx = fake_ctx(&tmp.path().join("db"));
+        let sim_file = |par: &str| SimFile {
+            format: 1,
+            sim: SimMeta {
+                name: "bhns".into(),
+                summary: None,
+                description: None,
+                authors: vec![],
+                license: None,
+                contact: None,
+                cactarium: None,
+                root: "Cactus".into(),
+            },
+            thornlist: ThornlistText { filename: "bhns.th".into(), text: String::new(), untracked: vec![] },
+            parfile: Parfile { filename: "bhns.par".into(), kind: ParfileKind::Par, vars: vec![], text: par.into() },
+            inputs: vec![],
+            repos: vec![],
+            run: None,
+            provenance: None,
+        };
+        let again = |par: &str, knobs: &[(&str, &str)]| {
+            let knobs = knobs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            import::simulation_for(&ctx, &machine, &inst, &sim_file(par), knobs, "bhns", "sim")
+        };
+
+        use import::ImportedSim;
+        let why = |got: ImportedSim| match got {
+            ImportedSim::Taken(why) => why,
+            _ => panic!("taken up or created"),
+        };
+        let ImportedSim::Created(first) = again("x\n", &[]).unwrap() else { panic!("not created") };
+        let ImportedSim::TakenUp(second) = again("x\n", &[("eos-table", "/t")]).unwrap() else { panic!("not taken up") };
+        assert_eq!(second.dir, first.dir);
+        assert_eq!(Simulation::locate(&inst, "bhns").unwrap().meta.knobs.get("eos-table").map(String::as_str), Some("/t"));
+
+        assert_eq!(why(again("y\n", &[]).unwrap()), "It was created from another parfile");
+        // A rebuild of the config since: its executable is the old build's.
+        let record = tmp.path().join("inst/Cactus/configs/sim/cactup-config.toml");
+        let text = fs::read_to_string(&record).unwrap();
+        fs::write(&record, text.replace("\"build-sim-1\"", "\"build-sim-2\"")).unwrap();
+        assert_eq!(why(again("x\n", &[]).unwrap()), "Config sim was rebuilt after it was created");
+        fs::write(&record, &text).unwrap();
+        fs::create_dir_all(restart::restart_dir(&first.dir, 0)).unwrap();
+        assert_eq!(why(again("x\n", &[]).unwrap()), "It has started");
+    }
+
+    /// A `.sim` in place of the parfile: used when the config was built
+    /// from its thorns at its pins, refused (or, with -f, noted) when not,
+    /// before anything is made. Its run hints fill in the topology, and the
+    /// same command again uses the simulation that it created.
+    #[test]
+    fn a_sim_file_stands_in_for_the_parfile_when_the_config_matches_it() {
+        use cactup_ecosystem_common::sim::{Input, SimFile};
+        let tmp = tempfile::tempdir().unwrap();
+        let machine = fake_machine(&tmp.path().join("mdb-fake"));
+        let inst = fake_installation(&tmp.path().join("inst"));
+        let ctx = fake_ctx(&tmp.path().join("db"));
+        let db = ctx.db.read().unwrap();
+        let built = "a".repeat(40);
+        build_from_carpetx_at(&inst, &built);
+        let sim_file = carpetx_sim_file;
+        let file = tmp.path().join("bhns.sim");
+        let submit_with = |file_sim: &SimFile, set: &dyn Fn(&mut SimStartArgs), queue: Option<&str>| {
+            fs::write(&file, file_sim.to_toml().unwrap()).unwrap();
+            let mut args = start_args("bhns", "1:00:00");
+            args.topology.wall_time = None;
+            args.topology.queue = queue.map(str::to_owned);
+            args.parfile = Some(file.clone());
+            set(&mut args);
+            submit_obtained(&ctx, &machine, &inst, &db, &args)
+        };
+        let submit = |file_sim: &SimFile, queue: Option<&str>| submit_with(file_sim, &|_| {}, queue);
+
+        // Built at another commit: refused, nothing made.
+        let err = format!("{:#}", submit(&sim_file(&"b".repeat(40), vec![]), None).unwrap_err());
+        assert!(err.contains("Config sim does not match"), "{err}");
+        assert!(err.contains("carpetx was built at aaaaaaaaaaaa in config sim; the file pins bbbbbbbbbbbb"), "{err}");
+        assert!(err.contains("cactup import"), "{err}");
+        assert!(err.contains("Pass --no-sim-check to use config sim anyway."), "{err}");
+        assert!(!inst.simulations().unwrap().simulations.contains_key("bhns"));
+
+        // An input with no value fails before anything is made too.
+        let mut input = Input {
+            knob: "eos-table".into(),
+            description: None,
+            url: None,
+            sha256: None,
+            unpack: false,
+            path: None,
+            fixups: vec![],
+            repo_file: None,
+        };
+        input.description = Some("the EOS".into());
+        let err = format!("{:#}", submit(&sim_file(&built, vec![input]), None).unwrap_err());
+        assert!(err.contains("eos-table") && err.contains("`cactup knob -c KNOB VALUE`"), "{err}");
+        assert!(!err.contains("--input"), "sim submit has no --input: {err}");
+        assert!(!inst.simulations().unwrap().simulations.contains_key("bhns"));
+
+        // So does a run hint that does not parse.
+        let mut bad_hint = sim_file(&built, vec![]);
+        bad_hint.run.as_mut().unwrap().walltime = Some("soon".into());
+        let err = format!("{:#}", submit(&bad_hint, None).unwrap_err());
+        assert!(err.contains("The .sim suggests wall time \"soon\""), "{err}");
+        assert!(!inst.simulations().unwrap().simulations.contains_key("bhns"));
+
+        // At the pins: created from its parfile, the hints in its restart,
+        // even though its submit was refused…
+        let matching = sim_file(&built, vec![]);
+        submit(&matching, Some("nosuch")).unwrap_err();
+        let sim = Simulation::locate(&inst, "bhns").unwrap();
+        assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bhns.par")).unwrap(), "x\n");
+        // A file with the same parfile but other pins is still checked
+        // against the config before the simulation is taken up…
+        let err = format!("{:#}", submit(&sim_file(&"b".repeat(40), vec![]), None).unwrap_err());
+        assert!(err.contains("Config sim does not match"), "{err}");
+        // …and the same command again uses it.
+        submit(&matching, None).unwrap();
+        let r = Restart::load(&sim.dir, 0).unwrap();
+        assert_eq!(r.meta.tasks, 3);
+        assert_eq!(r.meta.walltime.canonical(), "02:00:00");
+
+        // A mismatched file with another parfile: --overwrite alone does not
+        // accept the mismatch, and --no-sim-check alone does not replace
+        // the simulation.
+        let mut other = sim_file(&"b".repeat(40), vec![]);
+        other.parfile.text = "y\n".into();
+        let err = format!("{:#}", submit_with(&other, &|a| a.overwrite = true, None).unwrap_err());
+        assert!(err.contains("Pass --no-sim-check"), "{err}");
+        let err = format!("{:#}", submit_with(&other, &|a| a.no_sim_check = true, None).unwrap_err());
+        assert!(err.contains("Simulation bhns already exists") && err.contains("Pass --overwrite"), "{err}");
+        assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bhns.par")).unwrap(), "x\n");
+        // Both together: the mismatch is noted, and the simulation replaced.
+        submit_with(&other, &|a| (a.overwrite, a.no_sim_check) = (true, true), None).unwrap();
+        assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bhns.par")).unwrap(), "y\n");
+
+        // -f implies both.
+        other.parfile.text = "z\n".into();
+        submit_with(&other, &|a| a.force = true, None).unwrap();
+        assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bhns.par")).unwrap(), "z\n");
+    }
+
+    /// Config `sim` of `inst`, built from a thornlist of one CarpetX thorn
+    /// with carpetx at commit `built`.
+    fn build_from_carpetx_at(inst: &Installation, built: &str) {
+        let cfg_dir = inst.cactus_root().unwrap().join("configs/sim");
+        fs::write(cfg_dir.join("cactup-thornlist.src.th"), CARPETX_LIST).unwrap();
+        let record = cfg_dir.join("cactup-config.toml");
+        let text = fs::read_to_string(&record).unwrap();
+        fs::write(&record, format!("{text}\n[sources]\ncarpetx = \"{built}\"\n")).unwrap();
+    }
+
+    const CARPETX_LIST: &str = "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n\
+        !TARGET = $ROOT\n!TYPE = git\n!URL = https://example.org/carpetx.git\n!NAME = carpetx\n\
+        !CHECKOUT =\nCarpetX/Driver\n";
+
+    /// A .sim of the thornlist of [`build_from_carpetx_at`], pinning carpetx
+    /// at `commit`, with parfile `bhns.par` ("x"), inputs `inputs`, and run
+    /// hints of 3 tasks for two hours.
+    fn carpetx_sim_file(
+        commit: &str,
+        inputs: Vec<cactup_ecosystem_common::sim::Input>,
+    ) -> cactup_ecosystem_common::sim::SimFile {
+        use cactup_ecosystem_common::sim::{Parfile, ParfileKind, RepoPin, RunHints, SimFile, SimMeta, ThornlistText};
+        SimFile {
+            format: 1,
+            sim: SimMeta {
+                name: "bhns".into(),
+                summary: None,
+                description: None,
+                authors: vec![],
+                license: None,
+                contact: None,
+                cactarium: None,
+                root: "Cactus".into(),
+            },
+            thornlist: ThornlistText { filename: "bhns.th".into(), text: CARPETX_LIST.into(), untracked: vec![] },
+            parfile: Parfile { filename: "bhns.par".into(), kind: ParfileKind::Par, vars: vec![], text: "x\n".into() },
+            inputs,
+            repos: vec![RepoPin {
+                name: "carpetx".into(),
+                url: "https://example.org/carpetx.git".into(),
+                git_ref: None,
+                commit: Some(commit.into()),
+                sha256: None,
+                cactarium: None,
+                dirty: false,
+            }],
+            run: Some(RunHints { tasks: Some(3), cpus_per_task: None, gpus_per_task: None, walltime: Some("2:00:00".into()) }),
+            provenance: None,
+        }
+    }
+
+    /// `sim run` with a .sim, end to end: the simulation is made from the
+    /// file, and the machine's run script runs it in the foreground with
+    /// the file's run hints. A second run of the same file finds it started,
+    /// and a file that does not match the config is refused until both
+    /// --overwrite and --no-sim-check (or -f) are given.
+    #[test]
+    fn sim_run_runs_a_sim_file_in_the_foreground() {
+        let tmp = tempfile::tempdir().unwrap();
+        let machine = fake_machine(&tmp.path().join("mdb-fake"));
+        let inst = fake_installation(&tmp.path().join("inst"));
+        let ctx = fake_ctx(&tmp.path().join("db"));
+        let db = ctx.db.read().unwrap();
+        let built = "a".repeat(40);
+        build_from_carpetx_at(&inst, &built);
+        let file = tmp.path().join("bhns.sim");
+        let run = |file_sim: &cactup_ecosystem_common::sim::SimFile, set: &dyn Fn(&mut SimStartArgs)| {
+            fs::write(&file, file_sim.to_toml().unwrap()).unwrap();
+            let mut start = start_args("bhns", "1:00:00");
+            start.topology.wall_time = None;
+            start.parfile = Some(file.clone());
+            set(&mut start);
+            let args = SimRunArgs { start, debug: false, restart_id: None, sim_dir: None };
+            run_obtained(&ctx, &machine, &inst, &db, args)
+        };
+
+        run(&carpetx_sim_file(&built, vec![]), &|_| {}).unwrap();
+        let sim = Simulation::locate(&inst, "bhns").unwrap();
+        let r = Restart::load(&sim.dir, 0).unwrap();
+        assert!(r.meta.foreground && r.meta.terminated && r.meta.finished.is_some());
+        assert_eq!(r.meta.tasks, 3);
+        assert_eq!(r.meta.walltime.canonical(), "02:00:00");
+        assert_eq!(fs::read_to_string(r.dir.join("ran.txt")).unwrap().trim(), "ran bhns tasks=3");
+        assert_eq!(fs::read_to_string(r.dir.join("bhns.par")).unwrap(), "x\n");
+
+        // It has started: the same command again does not take it up.
+        let err = format!("{:#}", run(&carpetx_sim_file(&built, vec![]), &|_| {}).unwrap_err());
+        assert!(err.contains("Simulation bhns already exists") && err.contains("Pass --overwrite"), "{err}");
+        assert_eq!(restart::list_ids(&sim.dir).unwrap(), vec![0]);
+
+        // Built at another commit, with another parfile.
+        let mut other = carpetx_sim_file(&"b".repeat(40), vec![]);
+        other.parfile.text = "y\n".into();
+        let err = format!("{:#}", run(&other, &|a| a.overwrite = true).unwrap_err());
+        assert!(err.contains("Config sim does not match") && err.contains("Pass --no-sim-check"), "{err}");
+        let err = format!("{:#}", run(&other, &|a| a.no_sim_check = true).unwrap_err());
+        assert!(err.contains("Pass --overwrite"), "{err}");
+        assert_eq!(restart::list_ids(&sim.dir).unwrap(), vec![0], "nothing replaced");
+
+        run(&other, &|a| (a.overwrite, a.no_sim_check) = (true, true)).unwrap();
+        let r = Restart::load(&sim.dir, 0).unwrap();
+        assert_eq!(fs::read_to_string(r.dir.join("bhns.par")).unwrap(), "y\n", "a new simulation, from restart 0");
+        assert!(r.meta.terminated);
+
+        other.parfile.text = "z\n".into();
+        run(&other, &|a| a.force = true).unwrap();
+        let r = Restart::load(&sim.dir, 0).unwrap();
+        assert_eq!(fs::read_to_string(r.dir.join("bhns.par")).unwrap(), "z\n");
+    }
+
+    /// What a sim-home holds beside its simulations: hidden entries left by
+    /// a create that set something aside.
+    fn set_aside_in(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.contains(".replaced-"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A submit refused by cactup itself, before any job (here, a queue
+    /// the machine lacks), keeps the simulation that it created (§8.3) and
+    /// says how to submit it again. The same command again uses it.
+    #[test]
+    fn a_refused_submit_keeps_the_simulation_it_created() {
+        let tmp = tempfile::tempdir().unwrap();
+        let machine = fake_machine(&tmp.path().join("mdb-fake"));
+        let inst = fake_installation(&tmp.path().join("inst"));
+        let ctx = fake_ctx(&tmp.path().join("db"));
+        let parfile = tmp.path().join("bbh.par");
+        fs::write(&parfile, "x\n").unwrap();
+        let db = ctx.db.read().unwrap();
+
+        let mut args = start_args("bbh", "1:00:00");
+        args.parfile = Some(parfile.clone());
+        args.topology.queue = Some("nosuch".to_owned());
+        let err = format!("{:#}", submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err());
+        assert!(err.ends_with("Simulation bbh was created.\nRun the same command again once that is fixed."), "{err}");
+        assert!(inst.simulations().unwrap().simulations.contains_key("bbh"), "registered");
+        let sim = Simulation::locate(&inst, "bbh").unwrap();
+        assert!(restart::list_ids(&sim.dir).unwrap().is_empty(), "no restart");
+
+        // A rebuild of its config since: it is not taken up, since its
+        // executable is the old build's.
+        let record = tmp.path().join("inst/Cactus/configs/sim/cactup-config.toml");
+        let text = fs::read_to_string(&record).unwrap();
+        let built = Simulation::locate(&inst, "bbh").unwrap().meta.build_id;
+        fs::write(&record, text.replace(&format!("\"{built}\""), "\"build-9999\"")).unwrap();
+        args.topology.queue = None;
+        let err = format!("{:#}", submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err());
+        assert!(err.contains("Config sim was rebuilt after it was created"), "{err}");
+        fs::write(&record, &text).unwrap();
+
+        // The same command with the queue put right submits it, with no
+        // --overwrite: it was made from this parfile and never started.
+        submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap();
+        assert_eq!(restart::list_ids(&sim.dir).unwrap(), vec![0]);
+
+        // Started, it is no longer taken as it is.
+        let err = submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err().to_string();
+        assert!(err.contains("--overwrite"), "{err}");
+        // Nor is another parfile of the same name.
+        let mut other = start_args("fresh", "1:00:00");
+        other.parfile = Some(parfile.clone());
+        other.topology.queue = Some("nosuch".to_owned());
+        submit_obtained(&ctx, &machine, &inst, &db, &other).unwrap_err();
+        fs::write(&parfile, "y\n").unwrap();
+        other.topology.queue = None;
+        let err = submit_obtained(&ctx, &machine, &inst, &db, &other).unwrap_err().to_string();
+        assert!(err.contains("--overwrite"), "{err}");
+    }
+
+    /// A job refused by the scheduler keeps the simulation made for it, but
+    /// not the restart made for it: active with no job, that restart would
+    /// refuse every later submit.
+    #[test]
+    fn a_job_refused_by_the_scheduler_keeps_the_simulation_but_no_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut machine = fake_machine(&tmp.path().join("mdb-fake"));
+        let accepts = machine.meta.scheduler.submit.clone();
+        machine.meta.scheduler.submit = Some("echo 'sbatch: error: refused' >&2; exit 1".to_owned());
+        let inst = fake_installation(&tmp.path().join("inst"));
+        let ctx = fake_ctx(&tmp.path().join("db"));
+        let parfile = tmp.path().join("bbh.par");
+        fs::write(&parfile, "x\n").unwrap();
+        let db = ctx.db.read().unwrap();
+
+        let mut args = start_args("bbh", "1:00:00");
+        args.parfile = Some(parfile.clone());
+        let err = format!("{:#}", submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err());
+        assert!(err.contains("Submitting restart output-0000"), "{err}");
+        assert!(err.contains("sbatch: error: refused"), "{err}");
+        assert!(err.contains("Simulation bbh was created."), "{err}");
+        let sim = Simulation::locate(&inst, "bbh").unwrap();
+        assert!(restart::list_ids(&sim.dir).unwrap().is_empty(), "no restart left");
+        assert_eq!(restart::active_id(&sim.dir).unwrap(), None, "nothing active");
+
+        // Refused again, by name: still no restart, and no word of a create.
+        let args = start_args("bbh", "1:00:00");
+        let err = format!("{:#}", submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err());
+        assert!(!err.contains("was created"), "{err}");
+        assert!(restart::list_ids(&sim.dir).unwrap().is_empty(), "no restart left");
+
+        // Once the scheduler accepts, the next submit goes through, as
+        // restart output-0000.
+        machine.meta.scheduler.submit = accepts;
+        submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap();
+        assert_eq!(restart::list_ids(&sim.dir).unwrap(), vec![0]);
+        assert_eq!(restart::active_id(&sim.dir).unwrap(), Some(0));
+    }
+
+    /// `--overwrite` checks the queue and topology before it replaces the
+    /// old simulation, which a refusal there leaves as it was. Past those
+    /// checks the new one replaces it, whatever its submit does next, and
+    /// nothing set aside stays.
+    #[test]
+    fn an_overwrite_replaces_the_old_simulation_only_past_the_cheap_checks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let machine = fake_machine(&tmp.path().join("mdb-fake"));
+        let inst = fake_installation(&tmp.path().join("inst"));
+        let ctx = fake_ctx(&tmp.path().join("db"));
+        let db = ctx.db.read().unwrap();
+        let old_par = tmp.path().join("bbh.par");
+        fs::write(&old_par, "old\n").unwrap();
+        let mut args = start_args("bbh", "1:00:00");
+        args.parfile = Some(old_par.clone());
+        submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap();
+        let sim = Simulation::locate(&inst, "bbh").unwrap();
+        fs::write(sim.dir.join("notes.txt"), "mine\n").unwrap();
+        let sims = tmp.path().join("inst/simhome/sim");
+
+        let new_par = tmp.path().join("new").join("bbh.par");
+        fs::create_dir_all(new_par.parent().unwrap()).unwrap();
+        fs::write(&new_par, "new\n").unwrap();
+        let mut args = start_args("bbh", "1:00:00");
+        args.parfile = Some(new_par.clone());
+        args.overwrite = true;
+        args.topology.queue = Some("nosuch".to_owned());
+        let err = format!("{:#}", submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err());
+        assert!(err.contains("nosuch") && !err.contains("was created"), "{err}");
+        assert!(sim.dir.join("notes.txt").exists(), "the old simulation stays");
+        assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bbh.par")).unwrap(), "old\n");
+
+        // A parfile that cannot be substituted is found only once the
+        // simulation is made: the old one is replaced by then.
+        fs::write(&new_par, "@NO_SUCH_VARIABLE@\n").unwrap();
+        args.topology.queue = None;
+        let err = format!("{:#}", submit_obtained(&ctx, &machine, &inst, &db, &args).unwrap_err());
+        assert!(err.contains("Simulation bbh was created."), "{err}");
+        assert!(!sim.dir.join("notes.txt").exists());
+        assert_eq!(fs::read_to_string(sim.dir.join(".cactup/par/bbh.par")).unwrap(), "@NO_SUCH_VARIABLE@\n");
+        assert!(restart::list_ids(&sim.dir).unwrap().is_empty());
+        assert!(set_aside_in(&sims).is_empty(), "{:?}", set_aside_in(&sims));
+
+        // `sim create --overwrite` replaces at once too.
+        fs::write(sim.dir.join("notes.txt"), "again\n").unwrap();
+        let mut req = create_req(&old_par);
+        req.overwrite = true;
+        crate::sim::create(&ctx, &machine, &inst, &req).unwrap();
+        assert!(!sim.dir.join("notes.txt").exists());
+        assert!(set_aside_in(&sims).is_empty(), "{:?}", set_aside_in(&sims));
     }
 
     #[test]
@@ -1870,10 +2537,10 @@ mod tests {
                 yes: true,
                 authors: vec!["A. Author".to_owned()],
                 license: Some("CC-BY-4.0".to_owned()),
+                // The upstreams here are local paths.
+                local: true,
                 ..Default::default()
             },
-            allow_dirty: false,
-            allow_unpushed: false,
             trim: false,
         }
     }
@@ -1932,9 +2599,15 @@ mod tests {
             crate::sim::create(&ctx, &machine, &inst, &req).unwrap();
         };
 
-        // Clean, published: exported, fully specified.
+        // Clean, published: exported, fully specified; but from a local
+        // path, which nobody else could fetch, only with --local.
         fs::write(&cfg_path, record(&built.to_string())).unwrap();
         create("bhns");
+        let mut shared = export_args("bhns", &out);
+        shared.describe.local = false;
+        let err = format!("{:#}", export("bhns", shared).unwrap_err());
+        assert!(err.contains("carpetx: ") && err.contains("is a local path") && err.contains("--local"), "{err}");
+        assert!(!out.exists(), "nothing written");
         export("bhns", export_args("bhns", &out)).unwrap();
         let file = SimFile::from_toml(&fs::read_to_string(&out).unwrap()).unwrap();
         assert!(file.is_fully_specified(), "{:?}", file.unspecified());
@@ -1954,23 +2627,42 @@ mod tests {
         assert_eq!(provenance.flavor.as_deref(), Some("default"));
         assert_eq!(provenance.machine_disabled, ["Machine/Off"]);
 
-        // Built from edited sources: refused, or marked dirty when allowed.
+        // Built from edited sources: refused, in the same error as the
+        // local path, or marked dirty with --local.
+        let shared = |sim: &str| {
+            let mut args = export_args(sim, &out);
+            args.describe.local = false;
+            format!("{:#}", export(sim, args).unwrap_err())
+        };
         fs::write(&cfg_path, record(&format!("{built}+1mod@1700"))).unwrap();
         create("dirty");
-        let err = format!("{:#}", export("dirty", export_args("dirty", &out)).unwrap_err());
-        assert!(err.contains("--allow-dirty") && err.contains("carpetx"), "{err}");
-        export("dirty", crate::args::SimExportArgs { allow_dirty: true, ..export_args("dirty", &out) }).unwrap();
+        let err = shared("dirty");
+        assert!(err.starts_with("These cannot go into a shared .sim:\n  carpetx: "), "{err}");
+        assert!(err.contains("\n  carpetx: uncommitted changes when the binary was built; commit them and rebuild\n"), "{err}");
+        assert!(err.ends_with("\nPass --local to export for use here only."), "{err}");
+        export("dirty", export_args("dirty", &out)).unwrap();
         let file = SimFile::from_toml(&fs::read_to_string(&out).unwrap()).unwrap();
         assert!(file.repos[0].dirty && !file.is_fully_specified());
 
-        // Built from a commit no remote has: refused unless allowed.
+        // Built from a commit no remote has: refused, but with --local.
         let local = crate::fetch::git::testrepo::commit(&repo_dir, "local only");
         fs::write(&cfg_path, record(&local.to_string())).unwrap();
         create("unpushed");
-        let err = format!("{:#}", export("unpushed", export_args("unpushed", &out)).unwrap_err());
-        assert!(err.contains("--allow-unpushed"), "{err}");
-        export("unpushed", crate::args::SimExportArgs { allow_unpushed: true, ..export_args("unpushed", &out) })
-            .unwrap();
+        let err = shared("unpushed");
+        let short = &local.to_string()[..12];
+        let line = format!(
+            "\n  carpetx ({short}): commit on no known remote branch or tag; push it, then run `cactup inst refetch`\n"
+        );
+        assert!(err.contains(&line) && !err.contains("uncommitted"), "{err}");
+        export("unpushed", export_args("unpushed", &out)).unwrap();
+
+        // A build that recorded no commit for the repo: refused once, for
+        // the URL already refused (a local path); and taken with --local.
+        fs::write(&cfg_path, record(&built.to_string()).replace("[sources]\ncarpetx", "[sources]\nother")).unwrap();
+        create("unpinned");
+        let err = shared("unpinned");
+        assert!(err.contains("is a local path") && !err.contains("recorded no commit"), "{err}");
+        export("unpinned", export_args("unpinned", &out)).unwrap();
 
         // Unpack: the thornlist comes back with its pin, the parfile verbatim.
         export("bhns", export_args("bhns", &out)).unwrap();
@@ -1980,6 +2672,24 @@ mod tests {
         assert_eq!(list.components()[0].commit.as_deref(), Some(built.to_string().as_str()));
         assert_eq!(fs::read_to_string(unpacked.join("bhns.par")).unwrap(), fs::read_to_string(&parfile).unwrap());
         assert!(crate::sim::export::unpack(&out, &unpacked, false).is_err(), "no silent overwrite");
+        assert!(file.provenance.unwrap().extra.is_empty(), "no overrides, no key");
+
+        // The installation's claim overrides go into the provenance, for
+        // information.
+        {
+            let locked = inst.locked().unwrap();
+            let mut meta = locked.meta().unwrap();
+            for (key, kind) in [("drop max/app:incompatible-with:max/solo", "drop"), ("satisfies local:carpetx et/carpetx", "satisfies")] {
+                meta.claim_overrides.insert(key.into(), crate::installation::ClaimOverride { kind: kind.into(), note: None });
+            }
+            locked.set_meta(&meta).unwrap();
+        }
+        export("bhns", export_args("bhns", &out)).unwrap();
+        let file = SimFile::from_toml(&fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(
+            file.provenance.unwrap().extra.get("claims-overrides").map(String::as_str),
+            Some("drop max/app:incompatible-with:max/solo; satisfies local:carpetx et/carpetx")
+        );
     }
 
 
@@ -2024,9 +2734,7 @@ mod tests {
             thornlist: th.to_owned(),
             parfile: par.clone(),
             file: Some(out.clone()),
-            describe: crate::args::SimDescribeArgs { force: true, yes: true, ..Default::default() },
-            allow_dirty: false,
-            allow_unpushed: false,
+            describe: crate::args::SimDescribeArgs { force: true, yes: true, local: true, ..Default::default() },
             trim: false,
         };
         crate::sim::export::pack(&ctx, args(&th)).unwrap();
@@ -2062,6 +2770,729 @@ mod tests {
     }
 
 
+    /// A loose thornlist of git repos, one section per `(url, checkout)`,
+    /// and a parfile with one input, packed with `describe` over the
+    /// defaults. When `pinned`, no remote is asked for a tip.
+    fn pack_urls(
+        tmp: &Path,
+        sections: &[(&str, &str)],
+        pinned: bool,
+        describe: crate::args::SimDescribeArgs,
+    ) -> (crate::Res<()>, PathBuf, String) {
+        let mut list = "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n".to_owned();
+        for (url, checkout) in sections {
+            list.push_str(&section(url, checkout, pinned));
+        }
+        pack_list(tmp, &list, describe)
+    }
+
+    /// A pinned (when `pinned`) git section of `url` checking out `checkout`.
+    fn section(url: &str, checkout: &str, pinned: bool) -> String {
+        format!(
+            "!TARGET = $ROOT/arrangements\n!TYPE = git\n!URL = {url}\n!REPO_BRANCH = main\n{}!CHECKOUT = {checkout}\n",
+            if pinned { format!("!REPO_COMMIT = {}\n", "a".repeat(40)) } else { String::new() }
+        )
+    }
+
+    /// The thornlist `list` and a parfile with one input, packed with no
+    /// installation and `describe` over the defaults; and the list back.
+    /// Cactarium answers that every repo is a registered package's.
+    fn pack_list(tmp: &Path, list: &str, describe: crate::args::SimDescribeArgs) -> (crate::Res<()>, PathBuf, String) {
+        let (cactarium, _) = crate::sim::registered::fake::Registry { all_registered: true, ..Default::default() }.serve();
+        pack_list_at(tmp, list, describe, &cactarium)
+    }
+
+    /// [`pack_list`], asking the Cactarium at `cactarium`.
+    fn pack_list_at(
+        tmp: &Path,
+        list: &str,
+        describe: crate::args::SimDescribeArgs,
+        cactarium: &str,
+    ) -> (crate::Res<()>, PathBuf, String) {
+        let mut ctx = fake_ctx(&tmp.join("db"));
+        ctx.globals.installation = None;
+        // No machine: an input's download goes under the inputs-home knob.
+        ctx.globals.machine = None;
+        let cactarium = cactarium.to_owned();
+        let inputs = tmp.join("inputs").display().to_string();
+        ctx.db.update(move |d| {
+            d.set_knob(crate::cactarium::URL_KNOB, cactarium);
+            d.set_knob("inputs-home", inputs);
+            Ok(())
+        })
+        .unwrap();
+        let list = list.to_owned();
+        let th = tmp.join("list.th");
+        fs::write(&th, &list).unwrap();
+        let par = tmp.join("run.par");
+        fs::write(&par, "# A test run\nK::f = \"@KNOB(data)@\"\n").unwrap();
+        let out = tmp.join("out.sim");
+        let args = crate::args::SimPackArgs {
+            thornlist: th,
+            parfile: par,
+            file: Some(out.clone()),
+            describe: crate::args::SimDescribeArgs { force: true, yes: true, ..describe },
+            trim: false,
+        };
+        (crate::sim::export::pack(&ctx, args), out, list)
+    }
+
+    /// §8.9: a .sim for others names no URL nobody else could fetch and no
+    /// credentials. A token URL, a local path, an ssh URL with no https
+    /// equivalent, one whose https asks for credentials (401), one whose
+    /// https moved (301), and an input URL with a password are all refused,
+    /// every one named in one error, no credential shown; an ssh URL whose
+    /// https answers anonymously is written as https, in the pins and the
+    /// thornlist alike, and said so.
+    #[test]
+    fn a_sim_for_others_names_only_urls_anyone_can_fetch() {
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        use cactup_ecosystem_common::sim::SimFile;
+        let tmp = tempfile::tempdir().unwrap();
+        serve("private.share.test", Mode::Private);
+        let moved_to = "https://moved.share.test/new/e.git";
+        serve("moved.share.test", Mode::Moved(format!("{moved_to}/info/refs?service=git-upload-pack")));
+        let public = serve("public.share.test", Mode::Public);
+        let sections = [
+            ("https://TOKEN123@github.com/o/a.git", "A/One"),
+            ("file:///srv/b.git", "B/One"),
+            ("ssh://git@home.share.test/~max/c.git", "C/One"),
+            ("git@private.share.test:o/d.git", "D/One"),
+            ("git@moved.share.test:o/e.git", "E/One"),
+            ("git@public.share.test:o/f.git", "F/One"),
+        ];
+        let describe = crate::args::SimDescribeArgs {
+            input_urls: vec!["data=https://max:hunter2@example.org/f.h5?download=1".to_owned()],
+            ..Default::default()
+        };
+        let (packed, out, _) = pack_urls(tmp.path(), &sections, true, describe);
+        let err = format!("{:#}", packed.unwrap_err());
+        for said in [
+            "a: https://***@github.com/o/a.git carries a user name or token, which must never be published",
+            "b: file:///srv/b.git is a local path",
+            "c: ssh://git@home.share.test/~max/c.git is an ssh URL, which needs an account on the host, and has no https equivalent",
+            "d: git@private.share.test:o/d.git is an ssh URL, which needs an account on the host, and https://private.share.test/o/d.git doesn't answer",
+            "fetch (answered 401 Unauthorized)",
+            "e: git@moved.share.test:o/e.git is an ssh URL, and its https equivalent https://moved.share.test/o/e.git redirects to https://moved.share.test/new/e.git: the repo has moved",
+            "input data: https://***@example.org/f.h5?*** carries a user name and password, which must never be published",
+            "\nPass --local to export for use here only.",
+        ] {
+            assert!(err.contains(said), "{said:?} not in: {err}");
+        }
+        assert!(!err.contains("\n  f: ") && !err.contains("TOKEN123") && !err.contains("hunter2"), "{err}");
+        assert!(!out.exists(), "nothing written");
+        assert!(public.try_recv().is_ok(), "every https equivalent asked, for one error naming them all");
+
+        // The one that answers, beside an https URL: written as https.
+        let (packed, out, list) = pack_urls(
+            tmp.path(),
+            &[("git@public.share.test:o/f.git", "F/One"), ("https://public.share.test/o/g.git", "G/One")],
+            true,
+            Default::default(),
+        );
+        packed.unwrap();
+        let file = SimFile::from_toml(&fs::read_to_string(&out).unwrap()).unwrap();
+        let url = |repo: &str| file.repos.iter().find(|r| r.name == repo).unwrap().url.clone();
+        assert_eq!(url("f"), "https://public.share.test/o/f.git");
+        assert_eq!(url("g"), "https://public.share.test/o/g.git", "an https remote that answers is kept as written");
+        assert_eq!(file.thornlist.text, list.replace("git@public.share.test:o/f.git", "https://public.share.test/o/f.git"));
+    }
+
+    /// Every component's URL is judged, not one per repo name: a token in
+    /// the second component of a repo is refused, and two ssh URLs that
+    /// share a repo name are each written as https.
+    #[test]
+    fn every_url_of_a_repo_is_judged_and_rewritten() {
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        use cactup_ecosystem_common::sim::SimFile;
+        let tmp = tempfile::tempdir().unwrap();
+        serve("twice.share.test", Mode::Public);
+        let sections = [("https://twice.share.test/a/x.git", "A/One"), ("https://TOKEN111@github.com/b/x.git", "B/One")];
+        let (packed, out, _) = pack_urls(tmp.path(), &sections, true, Default::default());
+        let err = format!("{:#}", packed.unwrap_err());
+        // Two sections name repo x: the one refused is told by its line.
+        assert_eq!(
+            err,
+            "These cannot go into a shared .sim:\n  x (thornlist line 11): https://***@github.com/b/x.git carries \
+             a user name or token, which must never be published; remove it from the URL\nPass --local to export for \
+             use here only."
+        );
+        assert!(!out.exists());
+
+        let sections = [("git@twice.share.test:a/x.git", "A/One"), ("git@twice.share.test:b/x.git", "B/One")];
+        let (packed, out, list) = pack_urls(tmp.path(), &sections, true, Default::default());
+        packed.unwrap();
+        let file = SimFile::from_toml(&fs::read_to_string(&out).unwrap()).unwrap();
+        let want = list
+            .replace("git@twice.share.test:a/x.git", "https://twice.share.test/a/x.git")
+            .replace("git@twice.share.test:b/x.git", "https://twice.share.test/b/x.git");
+        assert_eq!(file.thornlist.text, want);
+        assert_eq!(file.repos[0].url, "https://twice.share.test/a/x.git");
+    }
+
+    /// An ssh URL that answers as https but that no `!URL` line spells out
+    /// (built from a `!DEFINE`) cannot be rewritten: the parse-back check
+    /// refuses it, naming the checkout, rather than write a list that still
+    /// fetches over ssh.
+    #[test]
+    fn an_ssh_url_built_from_a_define_is_refused_not_left_as_ssh() {
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        let tmp = tempfile::tempdir().unwrap();
+        serve("defined.share.test", Mode::Public);
+        let list = format!(
+            "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n!DEFINE GH = git@defined.share.test:o\n{}",
+            section("$GH/y.git", "Y/One", true)
+        );
+        let (packed, out, _) = pack_list(tmp.path(), &list, Default::default());
+        let err = format!("{:#}", packed.unwrap_err());
+        assert!(err.starts_with("No !URL line to rewrite as https for these ssh URLs:\n"), "{err}");
+        assert!(err.contains("\n  Y/One: git@defined.share.test:o/y.git (as https://defined.share.test/o/y.git)\n"), "{err}");
+        assert!(!out.exists());
+
+        // A template whose host is a variable: the same refusal, not a
+        // rewrite that lowercases the variable out of existence.
+        let list = format!(
+            "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n!DEFINE GH = defined.share.test\n{}",
+            section("git@$GH:o/$1.git", "Y/One", true)
+        );
+        let (packed, out, _) = pack_list(tmp.path(), &list, Default::default());
+        let err = format!("{:#}", packed.unwrap_err());
+        assert!(err.contains("\n  Y/One: git@defined.share.test:o/Y.git (as https://defined.share.test/o/Y.git)\n"), "{err}");
+        assert!(!out.exists());
+    }
+
+    /// Credentials in what the thornlist fetches are refused, each named:
+    /// a `!AUTH_URL`, a quoted URL (refused for its quotes, as cactup would
+    /// fetch them as part of it), its token not shown. Those nothing fetches
+    /// (a comment, an unused `!DEFINE`, an overridden `!URL`) are hidden in
+    /// the .sim, which is written. The anonymous logins of
+    /// `!ANON_USER`/`!ANON_PASS` are neither.
+    #[test]
+    fn credentials_in_the_thornlist_are_refused_where_fetched_and_hidden_elsewhere() {
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        use cactup_ecosystem_common::sim::SimFile;
+        let tmp = tempfile::tempdir().unwrap();
+        serve("clean.share.test", Mode::Public);
+        let unused = "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n!DEFINE OLD = https://me:TOKEN2@example.org/x\n\
+                      # old: !URL = https://TOKEN3@github.com/o/a.git\n# or git:TOKEN7@github.com:o/a.git\n";
+        let svn = "!TARGET = $ROOT\n!TYPE = svn\n!URL = https://svn.example.org/d/trunk\n!ANON_USER = anonymous\n\
+                   !ANON_PASS = anonymous\n!CHECKOUT = D/One\n";
+        let fetched = format!(
+            "{unused}!TARGET = $ROOT/arrangements\n!TYPE = git\n!URL = https://clean.share.test/o/b.git\n\
+             !AUTH_URL = https://me:TOKEN5@github.com/o/b.git\n!REPO_COMMIT = {c}\n!CHECKOUT = B/One\n\
+             !TARGET = $ROOT/arrangements\n!TYPE = git\n!URL = \"https://TOKEN6@github.com/o/c.git\"\n\
+             !REPO_COMMIT = {c}\n!CHECKOUT = C/One\n{svn}",
+            c = "a".repeat(40)
+        );
+        let (packed, out, _) = pack_list(tmp.path(), &fetched, Default::default());
+        let err = format!("{:#}", packed.unwrap_err());
+        for said in [
+            "\n  b (its !AUTH_URL): https://***@github.com/o/b.git carries a user name and password",
+            // Named without the quote the parser leaves on the name.
+            "\n  c: https://***@github.com/o/c.git is written in quotes; remove them\n",
+        ] {
+            assert!(err.contains(said), "{said:?} not in: {err}");
+        }
+        assert!(!err.contains("TOKEN") && !err.contains("anonymous") && !err.contains("\n  d:"), "{err}");
+        assert!(!err.contains("example.org/x") && !err.contains("o/a.git"), "nothing fetches those: {err}");
+        assert!(!out.exists());
+
+        let overridden = format!(
+            "{unused}!TARGET = $ROOT/arrangements\n!TYPE = git\n!URL = https://TOKEN4@github.com/o/b.git\n\
+             !URL = https://clean.share.test/o/b.git\n!REPO_COMMIT = {c}\n!ANON_USER = anonymous\n\
+             !ANON_PASS = anonymous\n!CHECKOUT = B/One\n",
+            c = "a".repeat(40)
+        );
+        let (packed, out, list) = pack_list(tmp.path(), &overridden, Default::default());
+        packed.unwrap();
+        let file = SimFile::from_toml(&fs::read_to_string(&out).unwrap()).unwrap();
+        let want = list
+            .replace("me:TOKEN2", "***")
+            .replace("TOKEN3", "***")
+            .replace("git:TOKEN7", "git:***")
+            .replace("TOKEN4", "***");
+        assert_eq!(file.thornlist.text, want);
+        assert!(!fs::read_to_string(&out).unwrap().contains("TOKEN"));
+    }
+
+    /// `sim pack` without an installation asks the tips of the rewritten
+    /// https URL, never of the ssh one (which would use the user's keys),
+    /// and pins the tip it gets.
+    #[test]
+    fn pack_asks_tips_of_the_https_url_an_ssh_remote_is_written_as() {
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        use cactup_ecosystem_common::sim::SimFile;
+        let tmp = tempfile::tempdir().unwrap();
+        serve("tipped.share.test", Mode::Public);
+        // The tips are asked of a local repo standing in for the https URL.
+        let upstream = tmp.path().join("upstream/r");
+        crate::fetch::git::testrepo::init(&upstream);
+        let tip = crate::fetch::git::testrepo::commit_tree(&upstream, &[("v", "1\n", false)]);
+        let (branch, _) = crate::fetch::git::head_of(&upstream).unwrap();
+        crate::fetch::git::ASK_ROUTES
+            .lock()
+            .unwrap()
+            .insert("https://tipped.share.test/o/r.git".to_owned(), upstream.to_string_lossy().into_owned());
+        let list = format!(
+            "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n!TARGET = $ROOT/arrangements\n!TYPE = git\n\
+             !URL = git@tipped.share.test:o/r.git\n!REPO_BRANCH = {branch}\n!CHECKOUT = R/One\n"
+        );
+        let (packed, out, _) = pack_list(tmp.path(), &list, Default::default());
+        packed.unwrap();
+        let file = SimFile::from_toml(&fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(file.repos[0].url, "https://tipped.share.test/o/r.git");
+        assert_eq!(file.repos[0].commit.as_deref(), Some(tip.to_string().as_str()));
+        let asked = crate::fetch::git::ASKED.lock().unwrap().clone();
+        assert!(asked.iter().any(|u| u == "https://tipped.share.test/o/r.git"), "{asked:?}");
+        assert!(!asked.iter().any(|u| u.contains("git@tipped.share.test")), "{asked:?}");
+    }
+
+    /// A URL refused offline fails before any remote is asked for its tip:
+    /// a pack of unpinned repos, one with a token in its URL, asks nothing
+    /// but the https URL of its ssh remote (named in the same error when it
+    /// does not answer).
+    #[test]
+    fn a_url_refused_offline_fails_before_any_tip_is_asked() {
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        let tmp = tempfile::tempdir().unwrap();
+        serve("private.offline.test", Mode::Private);
+        serve("tips.offline.test", Mode::Public);
+        let sections = [
+            ("https://TOKEN123@tips.offline.test/o/a.git", "A/One"),
+            ("https://tips.offline.test/o/b.git", "B/One"),
+            ("git@private.offline.test:o/c.git", "C/One"),
+        ];
+        let (packed, out, _) = pack_urls(tmp.path(), &sections, false, Default::default());
+        let err = format!("{:#}", packed.unwrap_err());
+        assert!(err.contains("a: https://***@tips.offline.test/o/a.git carries a user name or token"), "{err}");
+        assert!(err.contains("c: git@private.offline.test:o/c.git is an ssh URL") && err.contains("401"), "{err}");
+        assert!(!err.contains("TOKEN123") && !out.exists(), "{err}");
+        let asked = crate::fetch::git::ASKED.lock().unwrap().clone();
+        assert!(!asked.iter().any(|u| u.contains(".offline.test")), "tips asked: {asked:?}");
+        let probed = crate::fetch::anonymous::PROBED.lock().unwrap().clone();
+        assert!(probed.iter().any(|u| u == "https://private.offline.test/o/c.git"), "{probed:?}");
+    }
+
+    /// With --local, the .sim is for use here: every URL goes in as it is,
+    /// and nothing is asked over the network.
+    #[test]
+    fn a_local_sim_keeps_every_url_and_asks_nothing() {
+        use cactup_ecosystem_common::sim::SimFile;
+        let tmp = tempfile::tempdir().unwrap();
+        let sections = [
+            ("https://TOKEN123@github.com/o/a.git", "A/One"),
+            ("file:///srv/b.git", "B/One"),
+            ("git@unasked.share.test:o/c.git", "C/One"),
+        ];
+        let describe = crate::args::SimDescribeArgs { local: true, ..Default::default() };
+        let (packed, out, list) = pack_urls(tmp.path(), &sections, true, describe);
+        packed.unwrap();
+        let file = SimFile::from_toml(&fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(file.thornlist.text, list);
+        let urls: Vec<&str> = file.repos.iter().map(|r| r.url.as_str()).collect();
+        assert_eq!(urls, sections.map(|(url, _)| url));
+        let probed = crate::fetch::anonymous::PROBED.lock().unwrap().clone();
+        assert!(!probed.iter().any(|u| u.contains("unasked.share.test")), "{probed:?}");
+    }
+
+    /// A download section of `url` fetching `file`, pinned by `sha256` if given.
+    fn download(url: &str, file: &str, sha256: Option<&str>) -> String {
+        let pin = sha256.map(|h| format!("!CHECKSUM_SHA256 = {h}\n")).unwrap_or_default();
+        format!("!TARGET = $ROOT/dl\n!TYPE = https\n!URL = {url}\n{pin}!CHECKOUT = {file}\n")
+    }
+
+    /// The thornlist the registry tests pack: git repos on a host that
+    /// answers anonymously, each pinned, with `more` after them.
+    fn registry_list(repos: &[&str], more: &str) -> String {
+        let mut list = "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n".to_owned();
+        for repo in repos {
+            list.push_str(&section(&format!("https://reg.share.test/o/{repo}.git"), &format!("{}/One", repo.to_uppercase()), true));
+        }
+        list + more
+    }
+
+    /// §8.9: a .sim for others pins only what Cactarium vouches for. Its
+    /// URLs pass, but a repo no registered package has, downloads not
+    /// approved (never submitted, awaiting review, rejected), a download
+    /// with no hash and an ignore component are each refused, in one error
+    /// with the URL refused beside them, a line each. Cactarium is asked once,
+    /// never about a refused URL.
+    #[test]
+    fn a_shared_sim_pins_only_registered_packages_and_reviewed_downloads() {
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        use crate::sim::registered::fake::{paths, Registry};
+        let tmp = tempfile::tempdir().unwrap();
+        serve("reg.share.test", Mode::Public);
+        let sha = "c".repeat(64);
+        let registry = Registry {
+            packages: vec![
+                ("https://reg.share.test/o/a.git".into(), "et/a".into(), Some("1.2.0".into())),
+                ("https://reg.share.test/o/b.git".into(), "et/b".into(), None),
+            ],
+            downloads: vec![
+                ("https://dl.share.test/d.tgz".into(), "approved".into()),
+                ("https://dl.share.test/e.tgz".into(), "pending".into()),
+                ("https://dl.share.test/r.tgz".into(), "rejected".into()),
+                ("https://dl.share.test/v.tgz".into(), "pending".into()),
+                ("https://dl.share.test/w.tgz".into(), "pending".into()),
+            ],
+            checks: vec![
+                ("/v.tgz".into(), "failed".into(), Some("the server answered 404 Not Found".into())),
+                ("/w.tgz".into(), "fetching".into(), None),
+            ],
+            ..Default::default()
+        };
+        let (cactarium, log) = registry.serve();
+        let bad = [
+            download("https://dl.share.test/e.tgz", "e.tgz", Some(&sha)),
+            download("https://dl.share.test/f.tgz", "f.tgz", Some(&sha)),
+            download("https://dl.share.test/r.tgz", "r.tgz", Some(&sha)),
+            download("https://dl.share.test/v.tgz", "v.tgz", Some(&sha)),
+            download("https://dl.share.test/w.tgz", "w.tgz", Some(&sha)),
+            download("https://dl.share.test/g.tgz", "g.tgz", None),
+            "!TARGET = $ROOT/arrangements\n!TYPE = ignore\n!CHECKOUT = Private/Thorn\n".to_owned(),
+            section("https://TOKEN9@reg.share.test/o/t.git", "T/One", true),
+            download("https://dl.share.test/s.tgz?token=TOKEN8", "s.tgz", Some(&sha)),
+        ]
+        .concat();
+        let good = download("https://dl.share.test/d.tgz", "d.tgz", Some(&sha));
+        let list = registry_list(&["a", "b", "c"], &format!("{good}{bad}"));
+        let (packed, out, _) = pack_list_at(tmp.path(), &list, Default::default(), &cactarium);
+        let err = format!("{:#}", packed.unwrap_err());
+        assert_eq!(
+            err,
+            "These cannot go into a shared .sim:\n  \
+             t: https://***@reg.share.test/o/t.git carries a user name or token, which must never be published; remove it from the URL\n  \
+             s.tgz: https://dl.share.test/s.tgz?*** carries `token` in its query, which must never be published; remove it from the URL\n  \
+             Private/Thorn: an ignore component, which nobody else can fetch; put it in a repo and register that with Cactarium\n  \
+             g.tgz: download with no hash; add !CHECKSUM_SHA256 to the thornlist\n  \
+             c: no registered package has this repo; register it with `cactup package init c --publish`\n  \
+             e.tgz: download awaiting verification and review by Cactarium\n  \
+             f.tgz: download not reviewed by Cactarium; submit it with `cactup download submit https://dl.share.test/f.tgz`\n  \
+             r.tgz: download rejected by Cactarium\n  \
+             v.tgz: Cactarium could not verify https://dl.share.test/v.tgz: the server answered 404 Not Found; resubmit it with \
+             `cactup download submit https://dl.share.test/v.tgz`\n  \
+             w.tgz: download being verified by Cactarium\n\
+             Pass --local to export for use here only."
+        );
+        assert!(!out.exists(), "nothing written");
+        assert_eq!(paths(&log), ["/api/v1/lookup"], "one lookup");
+        let asked = log.lock().unwrap()[0].1.clone();
+        assert!(!asked.contains("TOKEN") && !asked.contains("t.git") && !asked.contains("s.tgz"), "a refused URL never leaves: {asked}");
+        assert!(asked.contains("o/c.git") && asked.contains("e.tgz"), "{asked}");
+
+        // A repo whose URL its probe refuses is named for that alone.
+        serve("private.reg.test", Mode::Private);
+        let list = format!("{}{}", registry_list(&["a"], ""), section("git@private.reg.test:o/p.git", "P/One", true));
+        let (packed, _, _) = pack_list_at(tmp.path(), &list, Default::default(), &cactarium);
+        let err = format!("{:#}", packed.unwrap_err());
+        assert!(err.contains("\n  p: git@private.reg.test:o/p.git is an ssh URL"), "{err}");
+        assert_eq!(err.matches("\n  p: ").count(), 1, "{err}");
+    }
+
+    /// Artifacts are fully specified (Max's decision 5): an svn, cvs or hg
+    /// repo, which no commit pins, and several downloads from one URL,
+    /// which no hash pins, are refused in a shared .sim, each a line of the
+    /// one error; with --local they go in unpinned.
+    #[test]
+    fn a_shared_sim_refuses_repos_nothing_pins() {
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        use crate::sim::registered::fake::Registry;
+        let tmp = tempfile::tempdir().unwrap();
+        serve("reg.share.test", Mode::Public);
+        let (cactarium, _) = Registry { all_registered: true, ..Default::default() }.serve();
+        let more = "!TARGET = $ROOT/arrangements\n!TYPE = svn\n!URL = https://svn.share.test/s/$2/trunk\n!CHECKOUT = S/One\n\
+                    !TARGET = $ROOT/arrangements\n!TYPE = cvs\n!URL = :pserver:anonymous@cvs.share.test:/cvsroot\n!CHECKOUT = V/One\n\
+                    !TARGET = $ROOT/arrangements\n!TYPE = hg\n!URL = https://hg.share.test/h\n!CHECKOUT = H/One\n\
+                    !TARGET = $ROOT/dl\n!TYPE = https\n!URL = https://dl.share.test/many\n!CHECKOUT = a.tgz b.tgz\n";
+        let list = registry_list(&["a"], more);
+        let (packed, out, _) = pack_list_at(tmp.path(), &list, Default::default(), &cactarium);
+        let err = format!("{:#}", packed.unwrap_err());
+        for said in [
+            "\n  trunk: svn repos cannot be pinned; move it to git, or to a download pinned by !CHECKSUM_SHA256\n",
+            "\n  cvsroot: cvs repos cannot be pinned; move it to git, or to a download pinned by !CHECKSUM_SHA256\n",
+            "\n  h: hg repos cannot be pinned; move it to git, or to a download pinned by !CHECKSUM_SHA256\n",
+            "\n  many: several downloads from one URL, which no hash can pin; give each its own section with !CHECKSUM_SHA256\n",
+        ] {
+            assert!(err.contains(said), "{said:?} not in: {err}");
+        }
+        assert!(err.ends_with("\nPass --local to export for use here only."), "{err}");
+        assert!(!out.exists());
+        let describe = crate::args::SimDescribeArgs { local: true, ..Default::default() };
+        let (packed, _, _) = pack_list_at(tmp.path(), &list, describe, &cactarium);
+        packed.unwrap_or_else(|e| panic!("{e:#}"));
+    }
+
+    /// A lookup that fails is one line of the error, beside everything else
+    /// refused: a Cactarium that cannot be reached, and one that answers 500.
+    #[test]
+    fn a_failed_lookup_keeps_the_other_refusals() {
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        use crate::sim::registered::fake::Registry;
+        let tmp = tempfile::tempdir().unwrap();
+        serve("reg.share.test", Mode::Public);
+        let list = registry_list(&["a"], &section("https://TOKEN9@reg.share.test/o/t.git", "T/One", true));
+        let (failing, _) = Registry { fail_lookup: true, ..Default::default() }.serve();
+        for (cactarium, why) in [
+            ("http://127.0.0.1:9".to_owned(), "Cannot ask Cactarium what each pin is: "),
+            (failing, "Cannot ask Cactarium what each pin is: database is locked\n"),
+        ] {
+            let (packed, out, _) = pack_list_at(tmp.path(), &list, Default::default(), &cactarium);
+            let err = format!("{:#}", packed.unwrap_err());
+            assert!(err.contains("\n  t: https://***@reg.share.test/o/t.git carries a user name or token"), "{err}");
+            assert!(err.contains(&format!("\n  {why}")), "{why:?} not in: {err}");
+            assert!(err.ends_with("\nPass --local to export for use here only."), "{err}");
+            assert!(!out.exists());
+        }
+    }
+
+    /// A pack's `!REPO_COMMIT` that the package's repo lacks (no remote has
+    /// it, as Cactarium says) is refused, with the way past.
+    #[test]
+    fn a_pinned_commit_the_registered_repo_lacks_is_refused() {
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        use crate::sim::registered::fake::Registry;
+        let tmp = tempfile::tempdir().unwrap();
+        serve("reg.share.test", Mode::Public);
+        let registry = Registry {
+            all_registered: true,
+            commit_unknown: vec!["https://reg.share.test/o/b.git".into()],
+            ..Default::default()
+        };
+        let (cactarium, _) = registry.serve();
+        let (packed, _, _) = pack_list_at(tmp.path(), &registry_list(&["a", "b"], ""), Default::default(), &cactarium);
+        let err = format!("{:#}", packed.unwrap_err());
+        assert_eq!(
+            err,
+            format!(
+                "These cannot go into a shared .sim:\n  b ({}): commit not in the repo of et/b; push it, or pin a pushed commit\n\
+                 Pass --local to export for use here only.",
+                "a".repeat(12)
+            )
+        );
+    }
+
+    /// A download, or an input's, on a private address is refused: nobody
+    /// outside could fetch it.
+    #[test]
+    fn a_download_on_a_private_address_is_refused() {
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        use crate::sim::registered::fake::Registry;
+        let tmp = tempfile::tempdir().unwrap();
+        serve("reg.share.test", Mode::Public);
+        let (cactarium, log) = Registry { all_registered: true, ..Default::default() }.serve();
+        let list = registry_list(&["a"], &download("http://127.0.0.1:18777/data.bin", "data.bin", Some(&"c".repeat(64))));
+        let describe = crate::args::SimDescribeArgs {
+            input_urls: vec!["data=http://10.1.2.3/id.h5".to_owned()],
+            ..Default::default()
+        };
+        let (packed, _, _) = pack_list_at(tmp.path(), &list, describe, &cactarium);
+        let err = format!("{:#}", packed.unwrap_err());
+        for line in [
+            "\n  data.bin: http://127.0.0.1:18777/data.bin is on 127.0.0.1, which is not a public address, so nobody outside your network can fetch it; publish it on a public host\n",
+            "\n  input data: http://10.1.2.3/id.h5 is on 10.1.2.3, which is not a public address",
+        ] {
+            assert!(err.contains(line), "{line:?} not in: {err}");
+        }
+        // Refused, so never sent to Cactarium, and said once.
+        assert_eq!(err.matches("data.bin").count(), 2, "{err}");
+        let asked: Vec<String> = log.lock().unwrap().iter().map(|(_, body)| body.clone()).collect();
+        assert!(asked.iter().any(|b| b.contains("o/a.git")), "the rest is asked: {asked:?}");
+        assert!(!asked.iter().any(|b| b.contains("18777") || b.contains("10.1.2.3")), "{asked:?}");
+    }
+
+    /// RepoPin.cactarium: a git pin of a registered package is labeled
+    /// `owner/pkg@<version>` when a version froze its commit, else bare; a
+    /// download and a repo with no package are not. The labels need no newer
+    /// format: the .sim stays at format 1.
+    #[test]
+    fn a_shared_sim_labels_each_pin_with_its_package() {
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        use crate::sim::registered::fake::Registry;
+        use cactup_ecosystem_common::sim::SimFile;
+        let tmp = tempfile::tempdir().unwrap();
+        serve("reg.share.test", Mode::Public);
+        let sha = "c".repeat(64);
+        let registry = Registry {
+            packages: vec![
+                ("https://reg.share.test/o/a.git".into(), "et/a".into(), Some("1.2.0".into())),
+                ("https://reg.share.test/o/b.git".into(), "et/b".into(), None),
+                ("https://reg.share.test/o/m.git".into(), "et/m".into(), Some("mp:2.0.0".into())),
+            ],
+            downloads: vec![("https://dl.share.test/d.tgz".into(), "approved".into())],
+            ..Default::default()
+        };
+        let (cactarium, _) = registry.serve();
+        let list = registry_list(&["a", "b", "m"], &download("https://dl.share.test/d.tgz", "d.tgz", Some(&sha)));
+        let (packed, out, _) = pack_list_at(tmp.path(), &list, Default::default(), &cactarium);
+        packed.unwrap_or_else(|e| panic!("{e:#}"));
+        let text = fs::read_to_string(&out).unwrap();
+        assert!(text.starts_with("format = 1\n"), "{text}");
+        let file = SimFile::from_toml(&text).unwrap();
+        let label = |repo: &str| file.repos.iter().find(|r| r.name == repo).unwrap().cactarium.as_ref().map(ToString::to_string);
+        assert_eq!(label("a").as_deref(), Some("et/a@1.2.0"));
+        assert_eq!(label("b").as_deref(), Some("et/b"));
+        assert_eq!(label("m").as_deref(), Some("et/m@mp:2.0.0"));
+        assert_eq!(label("d.tgz"), None);
+        assert!(file.is_fully_specified(), "{:?}", file.unspecified());
+    }
+
+    /// With --local, nothing of that is refused or asked: the .sim is for
+    /// use here, every pin unlabeled.
+    #[test]
+    fn a_local_sim_passes_every_check_and_asks_cactarium_nothing() {
+        use crate::sim::registered::fake::{paths, Registry};
+        use cactup_ecosystem_common::sim::SimFile;
+        let tmp = tempfile::tempdir().unwrap();
+        let (cactarium, log) = Registry::default().serve();
+        let more = [
+            download("https://dl.share.test/f.tgz", "f.tgz", Some(&"c".repeat(64))),
+            download("https://dl.share.test/g.tgz", "g.tgz", None),
+            "!TARGET = $ROOT/arrangements\n!TYPE = ignore\n!CHECKOUT = Private/Thorn\n".to_owned(),
+            section("https://TOKEN9@unasked.share.test/o/t.git", "T/One", true),
+        ]
+        .concat();
+        let list = registry_list(&["c"], &more);
+        let describe = crate::args::SimDescribeArgs { local: true, ..Default::default() };
+        let (packed, out, _) = pack_list_at(tmp.path(), &list, describe, &cactarium);
+        packed.unwrap_or_else(|e| panic!("{e:#}"));
+        let file = SimFile::from_toml(&fs::read_to_string(&out).unwrap()).unwrap();
+        assert!(file.repos.iter().all(|r| r.cactarium.is_none()));
+        assert!(paths(&log).is_empty(), "{:?}", paths(&log));
+    }
+
+    /// An input's download (given with --input-url) goes through the same
+    /// review once its sha256 is known: refused when Cactarium has not
+    /// approved it, written when it has.
+    #[test]
+    fn an_inputs_download_must_be_reviewed_too() {
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        use crate::sim::registered::fake::Registry;
+        use cactup_ecosystem_common::sim::SimFile;
+        let tmp = tempfile::tempdir().unwrap();
+        serve("reg.share.test", Mode::Public);
+        let list = registry_list(&["a"], "");
+        let input = |review: Option<&str>| {
+            let registry = Registry {
+                all_registered: true,
+                files: vec![("/id.h5".into(), b"initial data\n".to_vec())],
+                ..Default::default()
+            };
+            let (cactarium, log) = registry.serve();
+            let url = format!("{cactarium}/id.h5");
+            // Approved downloads are matched by URL, so the review needs the port.
+            let (cactarium, log) = match review {
+                None => (cactarium, log),
+                Some(review) => {
+                    let registry = Registry {
+                        all_registered: true,
+                        downloads: vec![(url.clone(), review.to_owned())],
+                        ..Default::default()
+                    };
+                    let (lookup, log) = registry.serve();
+                    (lookup, log)
+                }
+            };
+            let describe = crate::args::SimDescribeArgs { input_urls: vec![format!("data={url}")], ..Default::default() };
+            let (packed, out, _) = pack_list_at(tmp.path(), &list, describe, &cactarium);
+            (packed, out, url, log)
+        };
+        let (packed, out, url, _) = input(None);
+        let err = format!("{:#}", packed.unwrap_err());
+        assert_eq!(
+            err,
+            format!(
+                "These cannot go into a shared .sim:\n  input data: download not reviewed by Cactarium; submit it with \
+                 `cactup download submit {url}`\nPass --local to export for use here only."
+            )
+        );
+        assert!(!out.exists());
+        let (packed, out, url, log) = input(Some("approved"));
+        packed.unwrap_or_else(|e| panic!("{e:#}"));
+        let file = SimFile::from_toml(&fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(file.inputs[0].url.as_deref(), Some(url.as_str()));
+        let asked = log.lock().unwrap().last().unwrap().1.clone();
+        let copy = tmp.path().join("id.h5");
+        fs::write(&copy, "initial data\n").unwrap();
+        let sha = crate::update::sha256_hex(&copy).unwrap();
+        assert!(asked.contains(&format!("\"sha256\":\"{sha}\"")), "{asked}");
+    }
+
+    /// Ctrl-C while Cactarium is being asked (and never answers) fails the
+    /// export at once. The interrupt flag is the process's: run in a child
+    /// of its own.
+    #[test]
+    fn an_interrupt_while_asking_cactarium_fails_the_export_at_once() {
+        if std::env::var_os("CACTUP_TEST_LOOKUP_INTERRUPT").is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["sim::start::tests::an_interrupt_while_asking_cactarium_fails_the_export_at_once", "--exact", "--test-threads=1"])
+                .env("CACTUP_TEST_LOOKUP_INTERRUPT", "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        use crate::sim::registered::fake::{paths, Registry};
+        let tmp = tempfile::tempdir().unwrap();
+        serve("reg.share.test", Mode::Public);
+        let (cactarium, log) =
+            Registry { all_registered: true, delay: std::time::Duration::from_secs(60), ..Default::default() }.serve();
+        let root = tmp.path().to_owned();
+        let packing = std::thread::spawn(move || {
+            let (packed, out, _) = pack_list_at(&root, &registry_list(&["a"], ""), Default::default(), &cactarium);
+            (packed, out, std::time::Instant::now())
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !paths(&log).iter().any(|p| p == "/api/v1/lookup") {
+            assert!(std::time::Instant::now() < deadline, "Cactarium was never asked");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        gix::interrupt::IS_INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+        let interrupted = std::time::Instant::now();
+        let (packed, out, returned) = packing.join().unwrap();
+        let err = format!("{:#}", packed.unwrap_err());
+        assert!(err.contains("Interrupted"), "{err}");
+        assert!(!out.exists());
+        let took = returned.duration_since(interrupted);
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    }
+
+    /// Ctrl-C while an ssh remote's https equivalent is being asked (and
+    /// never answers) fails the export at once. The interrupt flag is the
+    /// process's: run in a child of its own.
+    #[test]
+    fn an_interrupt_while_asking_https_fails_the_export_at_once() {
+        if std::env::var_os("CACTUP_TEST_SHARE_INTERRUPT").is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["sim::start::tests::an_interrupt_while_asking_https_fails_the_export_at_once", "--exact", "--test-threads=1"])
+                .env("CACTUP_TEST_SHARE_INTERRUPT", "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        use crate::fetch::anonymous::testserver::{serve, Mode};
+        let tmp = tempfile::tempdir().unwrap();
+        let asked = serve("silent.share.test", Mode::Silent);
+        let root = tmp.path().to_owned();
+        let packing = std::thread::spawn(move || {
+            let (packed, out, _) = pack_urls(&root, &[("git@silent.share.test:o/s.git", "S/One")], true, Default::default());
+            (packed, out, std::time::Instant::now())
+        });
+        asked.recv_timeout(std::time::Duration::from_secs(10)).expect("the https URL was asked");
+        gix::interrupt::IS_INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+        let interrupted = std::time::Instant::now();
+        let (packed, out, returned) = packing.join().unwrap();
+        let err = format!("{:#}", packed.unwrap_err());
+        assert!(err.contains("Interrupted"), "{err}");
+        assert!(!out.exists());
+        let took = returned.duration_since(interrupted);
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    }
+
     /// §5.1: a simulation's own knob values outrank the global ones in what
     /// its restarts freeze — the parfile's input is the simulation's, set by
     /// `cactup import` — while the global knob itself is left alone.
@@ -2092,9 +3523,10 @@ mod tests {
         assert_eq!(ctx.db.read().unwrap().knob("kadath-initial-data"), Some("/global/id.info"), "the global knob is untouched");
     }
 
-    /// The allocation a restart freezes, as `@KNOB(allocation)@` and as
-    /// `@ALLOCATION@` alike (§5.1): the command line (`-a`, shorthand for
-    /// `-K allocation=`) over the simulation's own knob over the global one.
+    /// The allocation a restart freezes, as `@KNOB(allocation)@` reads it
+    /// and as the record keeps it (§5.1): the command line (`-a`, shorthand
+    /// for `-K allocation=`) over the simulation's own knob over the global
+    /// one. No `@ALLOCATION@` variable is frozen.
     #[test]
     fn the_allocation_is_the_command_line_then_the_sim_then_the_global_knob() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2116,13 +3548,13 @@ mod tests {
             submit_impl(&inst, &machine, &db, sim, &start_args("bbh", "1:00:00"), false, Some("testhost")).unwrap();
             let id = *restart::list_ids(&sim.dir).unwrap().last().unwrap();
             let meta = Restart::load(&sim.dir, id).unwrap().meta;
-            let var = meta.vars.get("ALLOCATION").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
-            (meta.knobs.get("allocation").cloned().unwrap_or_default(), var, meta.allocation.unwrap_or_default())
+            assert!(!meta.vars.contains_key("ALLOCATION"), "{:?}", meta.vars);
+            (meta.knobs.get("allocation").cloned().unwrap_or_default(), meta.allocation.unwrap_or_default())
         };
         let plain = ["cactup", "sim", "submit", "bbh"];
         let with_a = ["cactup", "sim", "submit", "bbh", "-a", "cli_acct"];
         let with_k = ["cactup", "-K", "allocation=cli_acct", "sim", "submit", "bbh"];
-        let all = |a: &str| (a.to_owned(), a.to_owned(), a.to_owned());
+        let all = |a: &str| (a.to_owned(), a.to_owned());
 
         assert_eq!(frozen(&plain, &sim), all("global_acct"), "the global knob alone");
         assert_eq!(frozen(&with_a, &sim), all("cli_acct"), "-a over the global knob");
@@ -2234,27 +3666,27 @@ mod tests {
 
     /// A variable set broad enough for every in-repo submit and build-submit
     /// script, and the runscripts that pass an allocation to `srun`, on
-    /// `queue`, with `db`'s knobs: `@ALLOCATION@` and the snapshot, as the
-    /// submit paths bind them.
+    /// `queue`, with `db`'s knobs: the snapshot, as the submit paths bind
+    /// it.
     fn sweep_vars(machine: &Machine, queue: &str, db: &Database) -> VarSet {
         let mut v = VarSet::new();
         vars::set_machine_vars(&mut v, machine, queue, None).unwrap();
         for (var, n) in [
             ("NODES", 1u64), ("TASKS", 1), ("TASKS_PER_NODE", 1), ("CPUS_PER_TASK", 1),
-            ("GPUS_PER_TASK", 1), ("RESTART_ID", 0), ("RESULTS_ID", 0), ("ATTEMPT_ID", 0), ("MAKEJOBS", 1),
+            ("GPUS_PER_TASK", 1), ("CPUS", 1), ("CPUS_PER_NODE", 1), ("GPUS", 1), ("GPUS_PER_NODE", 1),
+            ("RESTART_ID", 0), ("RESULTS_ID", 0), ("ATTEMPT_ID", 0), ("MAKEJOBS", 1),
         ] {
             v.set(var, n);
         }
         v.set("GPU", true);
         v.set("QUEUE", machine.meta.scheduler_queue_name(queue).unwrap());
-        v.set("ALLOCATION", db.knob("allocation").unwrap_or_default());
-        for var in ["EMAIL", "MAIL", "CHAINED_JOB_ID", "JOB_ID"] {
+        for var in ["CHAINED_JOB_ID", "JOB_ID"] {
             v.set(var, "");
         }
         for var in [
             "STDOUT_FILE", "STDERR_FILE", "CACTUP", "SIMULATION_NAME", "SHORT_SIMULATION_NAME", "SIMULATION_DIR",
             "SOURCEDIR", "ALIAS", "TEST_NAME", "TEST_DIR", "RUNDIR", "CONFIGURATION", "CONFIG_DIR",
-            "JOB_NAME", "MAIL_TYPE", "USER", "HOSTNAME", "SCRIPTFILE", "SCRATCH_HOME", "EXECUTABLE", "PARFILE",
+            "JOB_NAME", "USER", "HOSTNAME", "SCRIPTFILE", "SCRATCH_HOME", "EXECUTABLE", "PARFILE",
             "SIMULATION_ID", "TESTSUITE_RESULTS_DIR", "TESTSUITE_SELECT",
         ] {
             v.set(var, format!("<{}>", var.to_lowercase()));
@@ -2342,9 +3774,9 @@ mod tests {
                         assert!(value.contains("acct_x"), "{what}: account directive `{line}`");
                     }
                     // A script that reads the allocation at all (a knob
-                    // token, `knob(…)`, or the legacy alias) must write it.
+                    // token or `knob(…)`) must write it.
                     let template = fs::read_to_string(machine.script_path(kind, script).unwrap().path).unwrap();
-                    if ["(allocation)", "knob(\"allocation\"", "ALLOCATION"].iter().any(|r| template.contains(r)) {
+                    if ["(allocation)", "knob(\"allocation\""].iter().any(|r| template.contains(r)) {
                         assert!(!given.is_empty(), "{what}: reads the allocation but writes no account line");
                     }
                     assert_eq!(lines(&by_knob), given, "{what}: -a alone and the knob alone");
@@ -2354,6 +3786,57 @@ mod tests {
         }
         // The sweep saw the scripts it is about.
         assert!(directives > 25, "only {directives} account directives rendered");
+    }
+
+    /// The scripts that `machine create --kind` writes, rendered on every
+    /// queue of the machine, as the MDB's own are above: no empty account
+    /// directive, GPUs asked for only where the queue has them, and the
+    /// partition left to Slurm where none is known.
+    #[test]
+    fn machine_kind_scripts_render_on_every_queue() {
+        use crate::commands::machine::testing::{machine_of_kinds, site};
+        let mut rendered = 0;
+        for (kinds, partitions) in [("slurm", site()), ("cuda,slurm", site()), ("slurm", vec![]), ("cuda", vec![])] {
+            let made = machine_of_kinds(kinds, partitions, vec![80]);
+            let machine = &made.machine;
+            for kind in [ScriptKind::Submit, ScriptKind::Run, ScriptKind::BuildSubmit] {
+                let phase = if kind == ScriptKind::Run { Phase::Run } else { Phase::Submit };
+                for (script, route) in &machine.meta.scripts(kind).routes {
+                    for queue in &route.queues {
+                        let gpu = machine.meta.queues[queue].gpu;
+                        for (label, db) in sweep_dbs() {
+                            let what = format!("--kind {kinds}: {} script {script} on {queue}, {label}", kind.dir_name());
+                            let mut v = sweep_vars(machine, queue, &db);
+                            v.set("GPU", gpu);
+                            v.set("GPUS_PER_TASK", u64::from(gpu));
+                            v.set("RUNDEBUG", false); // generic's runscript, kept by `cuda`
+                            let text = generate_script(machine, kind, script, &v, phase, None)
+                                .unwrap_or_else(|e| panic!("{what}: {e:#}"));
+                            rendered += 1;
+                            if !kinds.contains("slurm") {
+                                continue;
+                            }
+                            if kind == ScriptKind::Run {
+                                assert!(text.contains("srun -n "), "{what}:\n{text}");
+                                continue;
+                            }
+                            let accounts: Vec<_> = text.lines().filter_map(account_directive).collect();
+                            let want: &[&str] = if label == "no allocation" { &[] } else { &["acct_x"] };
+                            assert_eq!(accounts, want, "{what}:\n{text}");
+                            let partition = machine.meta.scheduler_queue_name(queue).unwrap();
+                            let directive = format!("#SBATCH --partition={partition}\n");
+                            assert_eq!(text.contains(&directive), !partition.is_empty(), "{what}:\n{text}");
+                            assert!(!text.contains("#SBATCH --partition=\n"), "{what}:\n{text}");
+                            let asks_gpus = text.contains("#SBATCH --gpus-per-task=1\n");
+                            assert_eq!(asks_gpus, gpu && kind == ScriptKind::Submit, "{what}:\n{text}");
+                            let reinvoked = text.lines().last().unwrap_or("");
+                            assert!(reinvoked.starts_with("exec <cactup> "), "{what}:\n{text}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(rendered > 100, "only {rendered} scripts rendered");
     }
 
     /// A runscript that hands the allocation to `srun -A` (qbc, db1) runs
@@ -2371,7 +3854,7 @@ mod tests {
             for (script, route) in &machine.meta.scripts(ScriptKind::Run).routes {
                 let file = machine.script_path(ScriptKind::Run, script).unwrap();
                 let template = fs::read_to_string(&file.path).unwrap();
-                if !template.contains("ALLOCATION") && !template.contains("(allocation") {
+                if !template.contains("(allocation") {
                     continue;
                 }
                 let what = format!("{name} runscript {script}");

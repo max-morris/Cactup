@@ -1,7 +1,7 @@
 //! `cactup knob` — global default values (spec §5). Stored flat in the
 //! global DB — a `~/.cactup` lives on exactly one machine, so knobs need no
-//! machine keying; `user`/`email`/`mail-type` fall back to derived defaults
-//! when unset.
+//! machine keying; `mail`/`mail-type` fall back to derived defaults when
+//! unset. A retired knob (`RETIRED_KNOBS`) can only be deleted.
 //!
 //! Two kinds share the one map: **standard** knobs (`KNOWN_KNOBS`, each with
 //! a `KnobSpec`) and **custom** knobs — user-named, free-form values that
@@ -14,7 +14,9 @@
 
 use super::Ctx;
 use crate::args::KnobCommand;
-use crate::database::{knob_display_form, knob_overrides, knob_spec, validate_knob_name, KNOWN_KNOBS};
+use crate::database::{
+    knob_display_form, knob_overrides, knob_spec, retired_knob, validate_knob_name, KNOWN_KNOBS, RETIRED_KNOBS,
+};
 use crate::Res;
 use anyhow::bail;
 use colored::Colorize;
@@ -31,6 +33,15 @@ pub fn dispatch_sub(ctx: &Ctx, cmd: KnobCommand) -> Res<()> {
 /// custom knob is removed outright (creating it again needs `-c`). A name
 /// that is neither is an error rather than a silent no-op.
 fn delete(ctx: &Ctx, name: &str) -> Res<()> {
+    if retired_knob(name).is_some() {
+        let outcome = ctx.db.update(|db| Ok(db.remove_retired_knob(name)))?;
+        match outcome {
+            Some(true) => println!("{}", format!("Moved retired knob {} to {}.", name.bold(), "mail".bold()).bright_green()),
+            Some(false) => println!("{}", format!("Deleted retired knob {}.", name.bold()).bright_green()),
+            None => println!("{}", format!("The {name} knob is retired, and none is stored.").dimmed()),
+        }
+        return Ok(());
+    }
     let standard = knob_spec(name).is_some();
     if !standard {
         validate_knob_name(name)?;
@@ -53,11 +64,14 @@ fn delete(ctx: &Ctx, name: &str) -> Res<()> {
 pub fn dispatch(ctx: &Ctx, name: Option<String>, value: Option<String>, custom: bool) -> Res<()> {
     let Some(name) = name else {
         if custom {
-            bail!("-c/--custom creates a knob: name the knob and give it a value");
+            bail!("-c/--custom needs a knob name and a value");
         }
         return print_all(ctx);
     };
 
+    if let Some(instead) = retired_knob(&name) {
+        bail!("The {name} knob is retired.\n{instead}");
+    }
     // Standard knobs are always addressable; anything else must be a valid
     // custom knob name.
     let standard = knob_spec(&name).is_some();
@@ -68,7 +82,7 @@ pub fn dispatch(ctx: &Ctx, name: Option<String>, value: Option<String>, custom: 
     match value {
         None => {
             if custom {
-                bail!("-c/--custom creates a knob: give \"{name}\" a value to set");
+                bail!("-c/--custom needs a value for \"{name}\"");
             }
             let db = ctx.db.read()?;
             if !standard && db.knob(&name).is_none() {
@@ -108,6 +122,8 @@ fn print_all(ctx: &Ctx) -> Res<()> {
         let knob = spec.name;
         let marker = override_marker(knob);
         match (db.knob(knob), db.knob_or_default(knob)) {
+            // Stored blank reads as unset, as `knob NAME` shows it.
+            (Some(""), _) => println!("  {knob} {}{marker}", unset_note(knob).dimmed()),
             (Some(stored), _) => println!("  {knob} = {}{marker}", (spec.render)(stored)),
             (None, Some(derived)) => {
                 println!("  {knob} = {} {}", (spec.render)(&derived), "(derived)".dimmed())
@@ -124,6 +140,16 @@ fn print_all(ctx: &Ctx) -> Res<()> {
     if !any {
         println!("  {}", "(none; create one with `cactup knob -c NAME VALUE`)".dimmed());
     }
+    // Stored by an older release, read by nothing here (a stored `email`
+    // aside, which `mail` derives from).
+    let retired: Vec<_> = RETIRED_KNOBS.iter().filter_map(|(name, instead)| Some((*name, db.knob(name)?, *instead))).collect();
+    if !retired.is_empty() {
+        println!("Retired knobs:");
+        for (name, value, instead) in retired {
+            let how = if name == "email" && db.knob("mail").is_none() { "Move it there" } else { "Remove it" };
+            println!("  {name} = {value} {}", format!("({instead} {how} with `cactup knob delete {name}`.)").dimmed());
+        }
+    }
     Ok(())
 }
 
@@ -135,7 +161,7 @@ fn unset_note(name: &str) -> String {
 /// The error for a non-standard name nothing has created yet.
 fn unknown_custom(name: &str) -> String {
     format!(
-        "No knob named \"{name}\" (see `cactup knob`); create it with `cactup knob -c {name} VALUE`"
+        "No knob named \"{name}\"; create it with `cactup knob -c {name} VALUE`"
     )
 }
 

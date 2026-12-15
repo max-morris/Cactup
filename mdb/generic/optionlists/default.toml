@@ -11,7 +11,7 @@ gpu    = false
 
 [options]
 # Whenever VERSION changes, the config is reconfigured and rebuilt from scratch.
-VERSION = "2018-12-13"
+VERSION = "2026-12-01"
 
 CPP  = "cpp"
 CC   = "gcc"
@@ -30,3 +30,33 @@ CXXFLAGS = "-g -std=c++17 -D_GNU_SOURCE"
 F90FLAGS = "-g -fcray-pointer -ffixed-line-length-none"
 
 LDFLAGS = "-rdynamic"
+
+# The debug, optimize and profile switches themselves are set by `cactup build`
+# (--debug, --profile; optimized by default), which overrides any value given
+# here. These blocks only supply the flags that each switch adds.
+CPP_DEBUG_FLAGS = "-DCARPET_DEBUG"
+FPP_DEBUG_FLAGS = "-DCARPET_DEBUG"
+C_DEBUG_FLAGS   = "-O0"
+CXX_DEBUG_FLAGS = "-O0"
+F90_DEBUG_FLAGS = "-O0 -fcheck=bounds,do,mem,pointer,recursion"
+
+CPP_OPTIMISE_FLAGS  = "" # -DCARPET_OPTIMISE -DNDEBUG
+FPP_OPTIMISE_FLAGS  = "" # -DCARPET_OPTIMISE -DNDEBUG
+C_OPTIMISE_FLAGS    = "-O2 -fvect-cost-model=dynamic -march=native"
+CUCC_OPTIMISE_FLAGS = ""
+CXX_OPTIMISE_FLAGS  = "-O2 -fvect-cost-model=dynamic -march=native"
+F90_OPTIMISE_FLAGS  = "-O2 -fvect-cost-model=dynamic -march=native"
+
+CPP_PROFILE_FLAGS = ""
+FPP_PROFILE_FLAGS = ""
+C_PROFILE_FLAGS   = "-pg"
+CXX_PROFILE_FLAGS = "-pg"
+F90_PROFILE_FLAGS = "-pg"
+
+WARN            = "yes"
+CPP_WARN_FLAGS  = "-Wall"
+FPP_WARN_FLAGS  = "-Wall"
+C_WARN_FLAGS    = "-Wall"
+CXX_WARN_FLAGS  = "-Wall"
+CUCC_WARN_FLAGS = "-Xcompiler -Wall"
+F90_WARN_FLAGS  = "-Wall"
