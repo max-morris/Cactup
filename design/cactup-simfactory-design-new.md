@@ -6120,48 +6120,60 @@ in DIR and calls `publish_stack` as `<owner>/<name>@V`.
   checkouts that a package claims, so `stack init` overrides only when the package
   takes all of them.
 
-### 8.13 Bundles: importing without internet access
+### 8.13 Bundles: importing and installing without internet access
 
 `cactup bundle import <what import takes> [-o FILE]` downloads what `cactup
 import` of the same argument would and writes one file, `<name>.sim.gz`, which
 `cactup import` on another machine reads in place of the network. The command
 is the one that cannot run over there with `bundle` before it; a bundle of
-another command is another subcommand. cactup makes bundles, not Cactarium:
-the downloads are hundreds of megabytes from other hosts, and a local `.sim`
-needs one too.
+another command is another subcommand. `cactup bundle install [release |
+owner/stack | --thornlist PATH]` is the same for `cactup install`
+(`<name>.th.gz`). cactup makes bundles, not Cactarium: the downloads are
+hundreds of megabytes from other hosts, and a local `.sim` needs one too.
 
 **The file** (`src/bundle.rs`) is a gzipped tar archive. `bundle.toml` comes
 first and names every other member:
 
-- the `.sim`, unchanged;
+- the `.sim`, unchanged; or the thornlist to install, with the release or the
+  stack that it is of (`[install]`);
 - each input with a `url`, as the server sends it. An archive stays packed: its
   fixups write the place where it is unpacked into its files;
 - each http(s) download of the thornlist, by the URL fetched
   (`download::effective_url`);
 - each commit, by its id, as the packs brought by a depth-1 fetch: those of the
   thornlist's repositories, and that of the simulation's own repository when it
-  has `repo-file` inputs, with the URL and commit that Cactarium resolved.
+  has `repo-file` inputs, with the URL and commit that Cactarium resolved;
+- for each repository that the thornlist leaves on a branch, what that branch
+  was at (`[[tip]]`: URL, branch, whether it is the remote's default, commit).
+  The tips are asked for first and then fetched as pins are, so a bundle holds
+  that commit and no other branch's.
 
 **Making it.** The sources are fetched by `fetch::plan` and `fetch::execute`
 into a scratch directory beside the output, so what an install refuses is
-refused here. A repository without a pinned commit, and a source that is
-neither git nor http(s), are refused before any download; `--no-sources`
-leaves all sources out. An existing file needs `-f`.
+refused here. A source that is neither git nor http(s) is refused before any
+download; `bundle import --no-sources` leaves all sources out. An existing file
+needs `-f`.
 
-**Using it.** `import` knows a bundle by gzip's magic bytes, not by its name,
-and unpacks it with the extraction used for archive inputs (§8.9) into a
-temporary directory in the inputs directory, removed once the sources are in
-place. Every step after that is the ordinary one:
+**Using it.** `import` and `install` know a bundle by gzip's magic bytes, not
+by its name, and unpack it with the extraction used for archive inputs (§8.9)
+into a temporary directory in the inputs directory, removed once the sources
+are in place. Every step after that is the ordinary one:
 
 - A bundle replaces a transfer, never a check. `inputs::fetch`,
   `download::download_component` and `git::pin` take the bundle's copy where
   they would have downloaded one, then hash, unpack, check out and record as
   ever. `origin` is the real URL, and the fetch record is the same.
+- **A repository on a branch** gets the clone that the remote would have given
+  when the bundle was made: on the branch, following it (`git::clone_tip`), and
+  recorded without a commit, so a later refetch moves it. One that is there
+  already, after an interrupted install, is aligned to the bundle's tip.
 - **A bundle is not trusted.** It holds packs without their indexes, and
   `git::take_packs` indexes them on arrival, which computes each object's id from
   its content. So a bundle cannot pass other code off as a pinned commit. The
   shallow boundary is computed too (commits whose parents are absent), not read
-  from the bundle.
+  from the bundle. What nothing pins, it is taken at its word for: the tip of a
+  branch, and which release or stack its thornlist is. The user docs say to
+  install only bundles from people whom one trusts.
 - The `.sim` is kept at `~/.cactup/simfiles/.bundles/<hash>/<name>.sim`, since
   the installation records its path. It never goes where a published sim is
   cached, which an offline import by name reads.

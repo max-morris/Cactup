@@ -95,6 +95,44 @@ Use `--no-symlink` to skip the symlink entirely:
 cactup install ET_2025_05 --no-symlink
 ```
 
+### Installing where there is no internet access
+
+`cactup install` downloads the sources of every repository in the thornlist.
+For a cluster that cannot reach them, put everything in one file, a **bundle**,
+on a machine that can:
+
+```sh
+cactup bundle install ET_2026_05_v0        # writes ET_2026_05_v0.th.gz
+rsync -P ET_2026_05_v0.th.gz cluster:
+```
+
+and install the bundle on the cluster, in place of the release:
+
+```sh
+cactup install ET_2026_05_v0.th.gz
+```
+
+`bundle install` takes a release, `master`, a Cactarium stack, or a thornlist
+file with `--thornlist PATH`; without any, it takes the most recent release. It
+installs nothing. `-o FILE` names the file to write.
+
+`install` takes its other options with a bundle too, and makes the same
+installation as without one, under the same default alias. The bundle can be
+deleted once the install is done.
+
+- A repository that follows a branch is bundled as the branch is when the
+  bundle is made. The installation's clone is on that branch, so a later
+  `cactup inst refetch` with internet access updates it as usual.
+- Only git repositories and http(s) downloads can be bundled.
+- A bundle says itself which release or stack it holds, and cactup cannot check
+  that without internet access. Install only bundles made by you or by someone
+  that you trust.
+
+For a simulation, use [`cactup bundle
+import`](sharing-simulations.html#importing-where-there-is-no-internet-access).
+cactup itself and the machine database must be on the cluster already; see
+[Offline hosts and firewalls](updating.html#offline-hosts-and-firewalls).
+
 ## Listing your installations
 
 See all installed releases:

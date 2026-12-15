@@ -665,6 +665,11 @@ pub fn execute_from(
     bundle: Option<&crate::bundle::Bundle>,
 ) -> Res<ExecReport> {
     let packs = |commit: gix::ObjectId| bundle.map_or(&[][..], |b| b.packs(&commit.to_string()));
+    // Of a repo that follows a branch: what the branch was at.
+    let tip = |item: &GitRepoPlan| match item.commit {
+        None => bundle.and_then(|b| b.tip(&item.url, item.branch.as_deref())),
+        Some(_) => None,
+    };
     enum Work<'p> {
         Git(&'p GitRepoPlan),
         Download(&'p Component),
@@ -785,7 +790,9 @@ pub fn execute_from(
                         // silence. Failed at once, untried (said below). Not for
                         // a clone whose `origin` was just re-pointed: that one is
                         // no longer as it was.
-                        let untried = matches!(item.action, GitAction::Align)
+                        let tip = tip(item);
+                        let untried = tip.is_none()
+                            && matches!(item.action, GitAction::Align)
                             && item.branch.is_some()
                             && item.retarget.is_none()
                             && item.unasked.as_ref().is_some_and(|u| u.silent);
@@ -800,11 +807,14 @@ pub fn execute_from(
                             (GitAction::Pin, _, None) => {
                                 Err(anyhow::anyhow!("No commit to pin to (a bug in the fetch plan)"))
                             }
+                            (GitAction::Clone, _, None) if let Some(tip) = tip => {
+                                git::clone_tip(&item.url, tip, &item.dir, &mut line)
+                            }
                             (GitAction::Clone, branch, None) => {
                                 git::clone(&item.url, branch, &item.dir, &mut line)
                                     .and_then(|()| git::head_of(&item.dir).map(|(_, id)| id))
                             }
-                            (_, Some(branch), _) => git::align(&item.dir, branch, force, &mut line),
+                            (_, Some(branch), _) => git::align(&item.dir, branch, tip, force, &mut line),
                             (_, None, _) => {
                                 // Reached only when neither the list, the
                                 // clone nor the remote names a branch.
@@ -2934,7 +2944,7 @@ pub(crate) mod tests {
             // The remote answers again: the next align goes through.
             git::set_origin_url(&clone, &upstream.to_string_lossy()).unwrap();
             let mut progress = prodash::tree::Root::new().add_child("test align");
-            let tip = git::align(&clone, &branch, false, &mut progress).unwrap();
+            let tip = git::align(&clone, &branch, None, false, &mut progress).unwrap();
             assert_eq!(tip, git::head_of(&upstream).unwrap().1);
             return;
         };
@@ -2946,7 +2956,7 @@ pub(crate) mod tests {
         let clone = dir.join("clone");
         git::set_origin_url(&clone, &url).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("test align");
-        let e = git::align(&clone, &branch, false, &mut progress).unwrap_err();
+        let e = git::align(&clone, &branch, None, false, &mut progress).unwrap_err();
         assert!(format!("{e:#}").contains(&format!("{url} did not answer within 1 s")), "{e:#}");
         // What went wrong before the fix: the abandoned fetch holds it.
         assert!(clone.join(".git/shallow.lock").exists());

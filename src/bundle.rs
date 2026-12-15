@@ -1,9 +1,10 @@
-//! A bundle: what `cactup import` downloads, in one file made where there is
-//! internet access (`cactup bundle import`) and used where there is none
-//! (spec §8.13). It is a gzipped tar archive, `<name>.sim.gz`:
+//! A bundle: what `cactup import` or `cactup install` downloads, in one file
+//! made where there is internet access (`cactup bundle`) and used where there
+//! is none (spec §8.13). It is a gzipped tar archive, `<name>.sim.gz` or
+//! `<name>.th.gz`:
 //!
 //! - `bundle.toml`, first: the [`Contents`], which names every other member;
-//! - the `.sim` file;
+//! - the `.sim` file of an import, or the thornlist of an install;
 //! - `inputs/<n>/<file>`: each input downloaded by URL, as the server sends
 //!   it (an archive is unpacked by the import, which bakes its place into the
 //!   tree's fixups);
@@ -28,6 +29,8 @@ use std::path::{Path, PathBuf};
 
 /// The extension of a simulation's bundle.
 pub const EXTENSION: &str = ".sim.gz";
+/// The extension of an installation's.
+pub const INSTALL_EXTENSION: &str = ".th.gz";
 const CONTENTS: &str = "bundle.toml";
 
 /// `bundle.toml`.
@@ -40,16 +43,54 @@ pub struct Contents {
     /// The `.sim` file's member name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simfile: Option<String>,
+    /// What an install's bundle installs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<Install>,
     /// The repository of the simulation's `repo-file` inputs, and the commit
     /// to read them at; its packs are in `repo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sim_repo: Option<SimRepo>,
     #[serde(default, rename = "repo", skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<Repo>,
+    #[serde(default, rename = "tip", skip_serializing_if = "Vec::is_empty")]
+    pub tips: Vec<Tip>,
     #[serde(default, rename = "download", skip_serializing_if = "Vec::is_empty")]
     pub downloads: Vec<Download>,
     #[serde(default, rename = "input", skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<Download>,
+}
+
+/// What was given to `cactup bundle install`: a release, a stack, or (neither
+/// of them set) a thornlist file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Install {
+    /// The thornlist's member name.
+    pub thornlist: String,
+    /// The release, as `install` takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    /// The release as people read it (`master` with its commit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The stack's exact release (`owner/stack@1.2.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<String>,
+    /// Where to report problems with the stack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact: Option<String>,
+}
+
+/// What a branch followed by a thornlist was at; the commit is in `repo`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Tip {
+    pub url: String,
+    pub branch: String,
+    /// Whether it is the branch that the remote gives when asked for none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+    pub commit: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,10 +137,14 @@ pub fn is_bundle(file: &Path) -> bool {
     std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && magic == [0x1f, 0x8b]
 }
 
-/// Fails when `file`, given where a `.sim` is read, is a bundle.
+/// Fails when `file`, given where a `.sim` or a thornlist is read, is a bundle.
 pub fn refuse(file: &Path) -> Res<()> {
     if is_bundle(file) {
-        bail!("'{}' is a bundle\nImport it with `cactup import`.", file.display());
+        let hint = match file.to_string_lossy().ends_with(INSTALL_EXTENSION) {
+            true => "Install it with `cactup install`.",
+            false => "Import it with `cactup import`.",
+        };
+        bail!("'{}' is a bundle\n{hint}", file.display());
     }
     Ok(())
 }
@@ -110,6 +155,7 @@ pub struct Bundle {
     dir: tempfile::TempDir,
     contents: Contents,
     packs: BTreeMap<String, Vec<PathBuf>>,
+    tips: Vec<(Tip, gix::ObjectId)>,
     downloads: BTreeMap<String, PathBuf>,
     inputs: BTreeMap<String, PathBuf>,
 }
@@ -147,15 +193,40 @@ impl Bundle {
         for repo in &contents.repos {
             packs.insert(repo.commit.clone(), repo.packs.iter().map(|p| member(p)).collect::<Res<Vec<_>>>()?);
         }
-        Ok(Bundle { dir, contents, packs, downloads, inputs })
+        let mut tips = Vec::new();
+        for tip in &contents.tips {
+            let commit = gix::ObjectId::from_hex(tip.commit.as_bytes())
+                .with_context(|| format!("'{}' is damaged: \"{}\" is not a commit id", file.display(), tip.commit))?;
+            tips.push((tip.clone(), commit));
+        }
+        Ok(Bundle { dir, contents, packs, tips, downloads, inputs })
     }
 
-    /// A copy of the bundle's `.sim` file that stays, under `root`
+    /// A copy of the bundle's `.sim` file that stays; see [`Bundle::keep`].
+    pub fn keep_simfile(&self, root: &Path) -> Res<PathBuf> {
+        match &self.contents.simfile {
+            Some(name) => self.keep(root, name),
+            None => bail!("The bundle holds an installation, not a simulation\nInstall it with `cactup install`."),
+        }
+    }
+
+    /// What the bundle installs, and its thornlist's text.
+    pub fn install(&self) -> Res<(&Install, String)> {
+        match &self.contents.install {
+            Some(install) => {
+                let (path, _) = crate::inputs::within(self.dir.path(), Path::new(&install.thornlist))
+                    .context("The bundle has no usable thornlist")?;
+                Ok((install, std::fs::read_to_string(path).context("Failed to read the bundle's thornlist")?))
+            }
+            None => bail!("The bundle holds a simulation, not an installation\nImport it with `cactup import`."),
+        }
+    }
+
+    /// A copy of member `name`, a text file, that stays, under `root`
     /// (`~/.cactup/simfiles`), for the installation made from it to name. It
     /// is kept by its content, apart from what Cactarium serves: a bundle
     /// may come from anyone, whatever its `.sim` says that it is.
-    pub fn keep_simfile(&self, root: &Path) -> Res<PathBuf> {
-        let Some(name) = &self.contents.simfile else { bail!("The bundle holds no .sim file") };
+    pub fn keep(&self, root: &Path, name: &str) -> Res<PathBuf> {
         let (path, _) = crate::inputs::within(self.dir.path(), Path::new(name))
             .with_context(|| format!("The bundle has no usable {name}"))?;
         let sha = crate::update::sha256_hex(&path)?;
@@ -171,6 +242,14 @@ impl Bundle {
     /// The packs that hold `commit` (a full id); none when it is not here.
     pub fn packs(&self, commit: &str) -> &[PathBuf] {
         self.packs.get(commit).map_or(&[], Vec::as_slice)
+    }
+
+    /// What `branch` of the repository at `url` (`None`: its default branch)
+    /// was at.
+    pub fn tip(&self, url: &str, branch: Option<&str>) -> Option<crate::fetch::git::Tip<'_>> {
+        let (tip, commit) = self.tips.iter().find(|(t, _)| t.url == url && branch.map_or(t.default, |b| t.branch == b))?;
+        let packs = self.packs(&tip.commit);
+        (!packs.is_empty()).then_some(crate::fetch::git::Tip { branch: &tip.branch, commit: *commit, packs })
     }
 
     /// The copy of what the thornlist downloads from `url`.
@@ -296,6 +375,19 @@ mod tests {
                 commit: "a".repeat(40),
                 packs: vec!["repos/0/0.pack".into()],
             }],
+            install: Some(Install {
+                thornlist: "bbh.th".into(),
+                release: Some("master".into()),
+                description: Some("master (commit aaaaaaa)".into()),
+                stack: Some("et/bbh@1.2.0".into()),
+                contact: Some("https://example.org/issues".into()),
+            }),
+            tips: vec![Tip {
+                url: "https://example.org/sims.git".into(),
+                branch: "main".into(),
+                default: true,
+                commit: "a".repeat(40),
+            }],
             downloads: vec![download("https://example.org/dist/zlib.tar.gz", "downloads/0/zlib.tar.gz")],
             inputs: vec![download("https://example.org/id.tar.gz", "inputs/0/id.tar.gz")],
         }
@@ -331,6 +423,7 @@ mod tests {
         let contents = exhaustive_sample();
         let members = [
             ("bbh-1.2.0.sim", "the sim"),
+            ("bbh.th", "the thornlist"),
             ("repos/0/0.pack", "a pack"),
             ("downloads/0/zlib.tar.gz", "zlib"),
             ("inputs/0/id.tar.gz", "data"),
@@ -343,6 +436,9 @@ mod tests {
         assert_eq!(bundle.packs(&"a".repeat(40)).len(), 1);
         assert!(bundle.packs(&"b".repeat(40)).is_empty());
         assert_eq!(bundle.repo_source().unwrap().commit, "a".repeat(40));
+        let tip = |branch| bundle.tip("https://example.org/sims.git", branch).map(|t| t.branch);
+        assert_eq!((tip(None), tip(Some("main")), tip(Some("other"))), (Some("main"), Some("main"), None));
+        assert!(bundle.tip("https://example.org/other.git", None).is_none());
         // The .sim outlives the bundle, at the same place each time.
         let root = tmp.path().join("simfiles");
         let kept = bundle.keep_simfile(&root).unwrap();

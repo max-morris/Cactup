@@ -620,6 +620,15 @@ pub fn clone(url: &str, branch: Option<&str>, dest: &Path, progress: &mut impl c
     })
 }
 
+/// The tip of a branch, held by a bundle ([`crate::bundle`]): what a fetch of
+/// the branch got when the bundle was made.
+#[derive(Clone, Copy, Debug)]
+pub struct Tip<'a> {
+    pub branch: &'a str,
+    pub commit: ObjectId,
+    pub packs: &'a [std::path::PathBuf],
+}
+
 /// Make a *clean* repo match `origin/<branch>`: fetch the branch by explicit
 /// refspec at depth 1 (this is what makes a brand-new release branch reachable
 /// in an existing depth-1 single-branch clone — the case the Perl script
@@ -634,9 +643,12 @@ pub fn clone(url: &str, branch: Option<&str>, dest: &Path, progress: &mut impl c
 /// rebuilds what never changed). `force_overwrite` — a forced refetch of a
 /// modified repo, or one whose `origin` was just repointed — opts out of
 /// both: there the full checkout is exactly what discards the local edits.
+///
+/// With `tip`, a bundle's, the branch is where it says and nothing is fetched.
 pub fn align(
     repo_dir: &Path,
     branch: &str,
+    tip: Option<Tip>,
     force_overwrite: bool,
     progress: &mut impl crate::progress::Handoff,
 ) -> Res<ObjectId> {
@@ -655,9 +667,21 @@ pub fn align(
     // moves until it has the whole pack. Never what follows — a second run
     // of a checkout cut short would find HEAD already at the tip and call
     // the half-written tree done.
-    super::retry::with_backoff(progress, |progress| {
-        fetch_refspec(&repo, &refspec, depth_one(), progress).with_context(|| format!("Failed to fetch branch {branch}"))
-    })?;
+    match tip {
+        Some(tip) => {
+            if !has_commit(&repo, tip.commit) {
+                repo = take_packs(&repo, tip.packs, tip.commit, progress)?;
+                let _ = repo.committer_or_set_generic_fallback();
+            }
+            let tracking = format!("refs/remotes/origin/{branch}");
+            repo.reference(tracking, tip.commit, gix::refs::transaction::PreviousValue::Any, ALIGN_REFLOG_MESSAGE)
+                .with_context(|| format!("Failed to set origin/{branch}"))?;
+        }
+        None => super::retry::with_backoff(progress, |progress| {
+            fetch_refspec(&repo, &refspec, depth_one(), progress)
+                .with_context(|| format!("Failed to fetch branch {branch}"))
+        })?,
+    }
 
     let target_id = repo
         .find_reference(&format!("refs/remotes/origin/{branch}"))
@@ -1051,6 +1075,37 @@ pub fn clone_pinned(
     packs: &[std::path::PathBuf],
     progress: &mut impl crate::progress::Handoff,
 ) -> Res<ObjectId> {
+    clone_with(url, commit, dest, |repo| {
+        set_origin(repo, url, "*")?;
+        pin(dest, git_ref, commit, false, packs, progress)
+    })
+}
+
+/// Clone `url` into `dest` from a bundle, on the branch of `tip` at its
+/// commit: the clone made by [`clone`] when that was the branch's tip, less
+/// `origin/HEAD` and any tag of that commit, which no install reads.
+pub fn clone_tip(
+    url: &str,
+    tip: Tip,
+    dest: &Path,
+    progress: &mut impl crate::progress::Handoff,
+) -> Res<ObjectId> {
+    clone_with(url, tip.commit, dest, |repo| {
+        set_origin(repo, url, tip.branch)?;
+        let id = align(dest, tip.branch, Some(tip), false, progress)?;
+        set_upstream_if_absent(dest, tip.branch)?;
+        Ok(id)
+    })
+}
+
+/// A new repository in `dest`, filled by `fill`, for a clone of `url` at
+/// `commit`.
+fn clone_with(
+    url: &str,
+    commit: ObjectId,
+    dest: &Path,
+    fill: impl FnOnce(&gix::Repository) -> Res<ObjectId>,
+) -> Res<ObjectId> {
     let _span = crate::timing::span("git clone");
     // A clone made in a directory that was empty (or absent) is this fetch's
     // own: whatever stops it, interrupted mid-checkout included, it goes.
@@ -1058,8 +1113,7 @@ pub fn clone_pinned(
     std::fs::create_dir_all(dest).with_context(|| format!("Failed to create '{}'", dest.display()))?;
     let pinned = gix::init(dest)
         .with_context(|| format!("Failed to create a repository in '{}'", dest.display()))
-        .and_then(|repo| set_origin(&repo, url))
-        .and_then(|()| pin(dest, git_ref, commit, false, packs, progress));
+        .and_then(|repo| fill(&repo));
     let Err(e) = pinned else { return pinned };
     if fresh {
         let _ = std::fs::remove_dir_all(dest);
@@ -1078,16 +1132,17 @@ pub fn clone_pinned(
     Err(e.context(format!("Failed to clone {} at {commit}", redacted(url))))
 }
 
-/// Give a fresh repo its `origin`: `url`, fetching every branch, as a clone
-/// would — so `git fetch` inside a pinned repo still does what a user expects.
-fn set_origin(repo: &gix::Repository, url: &str) -> Res<()> {
+/// Give a fresh repo its `origin`: `url`, fetching `branch`, as a clone of one
+/// branch would, or every branch (`*`), so that `git fetch` inside a pinned
+/// repo still does what a user expects.
+fn set_origin(repo: &gix::Repository, url: &str, branch: &str) -> Res<()> {
     let config_path = repo.git_dir().join("config");
     let mut file = gix::config::File::from_path_no_includes(config_path.clone(), gix::config::Source::Local)
         .with_context(|| format!("Failed to read '{}'", config_path.display()))?;
     let origin = Some("origin".into());
     file.set_raw_value_by("remote", origin, "url", gix::bstr::BStr::new(url.as_bytes()))
         .and_then(|_| {
-            let fetch = "+refs/heads/*:refs/remotes/origin/*";
+            let fetch = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
             file.set_raw_value_by("remote", origin, "fetch", gix::bstr::BStr::new(fetch.as_bytes()))
         })
         .with_context(|| format!("Failed to set remote.origin in '{}'", config_path.display()))?;
@@ -2955,7 +3010,7 @@ mod align_tests {
 
     fn align_now(dir: &Path, branch: &str, force: bool) -> ObjectId {
         let mut progress = prodash::tree::Root::new().add_child("test align");
-        align(dir, branch, force, &mut progress).unwrap()
+        align(dir, branch, None, force, &mut progress).unwrap()
     }
 
     /// (mtime, inode) — a rewrite moves the first, a replace the second.

@@ -434,8 +434,10 @@ simulation. The bundle can be deleted once the import is done.
 - `--no-sources` leaves the sources out. The bundle is then smaller, for a
   cluster that has an installation with the same code.
 - What a bundle does not hold is downloaded by the import.
-- Only git repositories pinned to a commit and http(s) downloads can be
-  bundled. Other sources are refused, unless `--no-sources` leaves them out.
+- A repository that the `.sim` does not pin to a commit is bundled as its branch
+  is when the bundle is made.
+- Only git repositories and http(s) downloads can be bundled. Other sources are
+  refused, unless `--no-sources` leaves them out.
 - `sim submit`, `sim run` and `install --simfile` take the `.sim` file, not a
   bundle.
 

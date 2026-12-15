@@ -225,6 +225,7 @@ fn run() -> Res<()> {
         Commands::Install(install) => commands::install::dispatch(&ctx, install),
         Commands::Import(import) => commands::import::dispatch(&ctx, import),
         Commands::Bundle(args::BundleCommand::Import(args)) => commands::bundle::import(&ctx, &args),
+        Commands::Bundle(args::BundleCommand::Install(args)) => commands::bundle::install(&ctx, args),
         Commands::Refresh { target } => commands::import::refresh(&ctx, &target),
         Commands::Login { token } => commands::import::login(&ctx, token),
         Commands::Download(args::DownloadCommand::Submit { url, note }) => commands::download::submit(&ctx, &url, note),
