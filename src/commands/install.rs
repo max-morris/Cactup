@@ -9,6 +9,7 @@ use crate::{manifest, shell, Res};
 use anyhow::{anyhow, bail, Context};
 use colored::Colorize;
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -107,7 +108,10 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
 
     let source = match release.as_deref().map(bundle_file).transpose()?.flatten() {
         Some(file) => {
-            let opened = Bundle::open(&file, &crate::inputs::inputs_dir(ctx)?)?;
+            // Asked only where there is someone to ask: install has no `-y`.
+            let interactive = !silent && std::io::stdin().is_terminal();
+            let policy = crate::inputs::SizePolicy::new(interactive, !interactive);
+            let opened = Bundle::open(&file, &crate::inputs::inputs_dir(ctx)?, &policy)?;
             let source = InstallSource::bundled(&opened)?;
             bundle = Some(Arc::new(opened));
             source

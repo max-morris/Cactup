@@ -298,7 +298,7 @@ fn take_branch(repo_dir: &Path, source: &Path, line: &mut Line) -> Res<(gix::Rep
     let from = gix::open(source)?;
     let tip = tip_of(&from, "refs/heads/mdb")?;
     let packs = crate::fetch::git::packs_of(from.path())?;
-    crate::fetch::git::index_packs(&open_repo(repo_dir)?, &packs, line)?;
+    crate::fetch::git::index_packs(&open_repo(repo_dir)?, &packs, tip, line)?;
     // Opened again for the packs to be seen.
     let repo = open_repo(repo_dir)?;
     if let Ok(have) = tip_of(&repo, MDB_REF)
@@ -306,7 +306,6 @@ fn take_branch(repo_dir: &Path, source: &Path, line: &mut Line) -> Res<(gix::Rep
     {
         return Ok((repo, have));
     }
-    repo.find_commit(tip)?;
     repo.reference(MDB_REF, tip, gix::refs::transaction::PreviousValue::Any, "cactup: offline install")?;
     Ok((repo, tip))
 }

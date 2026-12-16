@@ -11,7 +11,7 @@ use super::import::{read_sim_file, source_of, Source};
 use super::install::InstallSource;
 use super::Ctx;
 use crate::args::{BundleImportArgs, BundleInstallArgs};
-use crate::bundle::{Contents, Download, Install, Repo, SimRepo, Tip, EXTENSION, INSTALL_EXTENSION};
+use crate::bundle::{Contents, Download, Install, Release, Repo, SimRepo, Tip, EXTENSION, INSTALL_EXTENSION};
 use crate::thornlist::ComponentType;
 use crate::Res;
 use anyhow::{anyhow, bail, Context};
@@ -43,12 +43,18 @@ pub fn import(ctx: &Ctx, args: &BundleImportArgs) -> Res<()> {
     };
     // What can be refused is, before anything long is downloaded.
     let list = if args.no_sources { None } else { Some(pinned_sources(&sim, &simfile)?) };
+    let files = sim_repo(ctx, &sim)?;
+    if published {
+        making.contents.release = release(ctx, &sim);
+    }
     let interactive = !args.yes && std::io::stdin().is_terminal();
     making.inputs(&sim, &crate::inputs::SizePolicy::new(interactive, args.yes))?;
     if let Some(list) = list {
         making.sources(&list)?;
     }
-    making.sim_repo(ctx, &sim)?;
+    if let Some((source, files)) = files {
+        making.repo_files(&source, &files)?;
+    }
 
     making.write(&file, args.force)?;
     for input in sim.inputs.iter().filter(|i| i.url.is_none() && i.repo_file.is_none()) {
@@ -64,13 +70,16 @@ pub fn import(ctx: &Ctx, args: &BundleImportArgs) -> Res<()> {
 }
 
 pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Res<()> {
+    // It has said why.
     let Some(source) = super::install::choose_source(ctx, args.release, args.thornlist, None, true)? else {
-        return Ok(());
+        bail!("Nothing was bundled");
     };
     let name = source.name();
     let file = args.output.unwrap_or_else(|| PathBuf::from(format!("{name}{INSTALL_EXTENSION}")));
     let scratch = scratch_for(&file, args.force)?;
     let list = crate::thornlist::parse(source.content()).context("Failed to parse the source thornlist")?;
+    // As `install` does: it is a path below where the sources are fetched to.
+    crate::installation::validate_root_dir(list.root())?;
     check_sources(&list)?;
     // Its name is that of a custom installation's thornlist, which `show` and
     // `list` give.
@@ -150,6 +159,35 @@ fn check_sources(list: &crate::thornlist::Thornlist) -> Res<()> {
     Ok(())
 }
 
+/// The `repo-file` inputs of `sim`, if any, and the repository that they are
+/// in, as Cactarium names it.
+fn sim_repo<'a>(ctx: &Ctx, sim: &'a SimFile) -> Res<Option<(crate::inputs::RepoSource, Vec<&'a str>)>> {
+    let files: Vec<&str> = sim.inputs.iter().filter_map(|i| i.repo_file.as_deref()).collect();
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let Some(slug) = &sim.sim.cactarium else {
+        bail!("The .sim has inputs in the simulation's repository, which it does not name\nBundle it as owner/name.");
+    };
+    let source = super::import::repo_source_at(&crate::cactarium::Client::for_command(ctx)?, slug)?;
+    Ok(Some((source, files)))
+}
+
+/// What to warn about the published `sim`, which was just downloaded. `None`
+/// too when Cactarium does not answer: a cached copy is used then, its status
+/// unknown to an import by name as well.
+fn release(ctx: &Ctx, sim: &SimFile) -> Option<Release> {
+    let slug = sim.sim.cactarium.as_ref()?;
+    let answer = crate::cactarium::Client::for_command(ctx).ok()?.resolve(&slug.to_string(), "sim").ok()?;
+    let version = &answer.version;
+    let release = Release {
+        slug: answer.slug.clone(),
+        unreviewed: answer.awaits_review(),
+        yanked: version.yanked.then(|| version.yank_reason.clone().unwrap_or_default()),
+    };
+    (release.unreviewed || release.yanked.is_some()).then_some(release)
+}
+
 /// A bundle being made: what it will say it holds, and where each member is
 /// until it is written.
 struct Making<'a> {
@@ -199,11 +237,28 @@ impl Making<'_> {
         }
         let (progress, renderer) = crate::manifest::setup_prodash();
         let asking = progress.add_child("ask for branch tips");
-        let window = git::AskWindow::now();
-        let answers = git::ask_all(&following, |(url, branch)| match branch {
-            Some(b) => git::ask_remote_tip(url, Some(&format!("refs/heads/{b}")), window).map(|id| (b.clone(), id)),
-            None => git::ask_remote_head(url, window),
-        });
+        let ask = |which: &[usize]| {
+            let window = git::AskWindow::now();
+            git::ask_all(which, |i| match &following[*i] {
+                (url, Some(b)) => git::ask_remote_tip(url, Some(&format!("refs/heads/{b}")), window).map(|id| (b.clone(), id)),
+                (url, None) => git::ask_remote_head(url, window),
+            })
+        };
+        let answers = (|| -> Res<_> {
+            let mut answers = ask(&(0..following.len()).collect::<Vec<_>>())?;
+            // Those that failed are asked again, as a clone retries: one slow
+            // server must not cost the whole bundle.
+            for _ in 0..2 {
+                let failed: Vec<usize> = (0..answers.len()).filter(|i| answers[*i].is_err()).collect();
+                if failed.is_empty() {
+                    break;
+                }
+                for (i, answer) in failed.iter().zip(ask(&failed)?) {
+                    answers[*i] = answer;
+                }
+            }
+            Ok(answers)
+        })();
         drop(asking);
         renderer.shutdown_and_wait();
         for (item, answer) in plan.git.iter_mut().filter(|i| i.commit.is_none()).zip(answers?) {
@@ -260,18 +315,6 @@ impl Making<'_> {
 
     /// The repository of the simulation's `repo-file` inputs, unless the
     /// sources have that commit of it already.
-    fn sim_repo(&mut self, ctx: &Ctx, sim: &SimFile) -> Res<()> {
-        let files: Vec<&str> = sim.inputs.iter().filter_map(|i| i.repo_file.as_deref()).collect();
-        if files.is_empty() {
-            return Ok(());
-        }
-        let Some(slug) = &sim.sim.cactarium else {
-            bail!("The .sim has inputs in the simulation's repository, which it does not name\nBundle it as owner/name.");
-        };
-        let source = super::import::repo_source_at(&crate::cactarium::Client::for_command(ctx)?, slug)?;
-        self.repo_files(&source, &files)
-    }
-
     fn repo_files(&mut self, source: &crate::inputs::RepoSource, files: &[&str]) -> Res<()> {
         if !self.contents.repos.iter().any(|have| have.commit == source.commit) {
             let dir = self.scratch.join("sim-repo");
@@ -421,7 +464,7 @@ mod tests {
         let again = format!("{:#}", import(&ctx, &args(&simfile, &file)).unwrap_err());
         assert!(again.contains("already exists"), "{again}");
 
-        let bundle = Bundle::open(&file, &tmp.path().join("inputs")).unwrap();
+        let bundle = Bundle::open(&file, &tmp.path().join("inputs"), &SizePolicy::new(false, false)).unwrap();
         // While there is a remote: an installation at the first commit, which
         // the bundle does not hold.
         assert!(bundle.packs(&first.to_string()).is_empty());
@@ -487,7 +530,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
 
         let inputs = tmp.path().join("inputs");
-        let bundle = Bundle::open(&file, &inputs).unwrap();
+        let bundle = Bundle::open(&file, &inputs, &SizePolicy::new(false, false)).unwrap();
         let repo = bundle.repo_source().unwrap();
         assert_eq!((&repo.url, &repo.commit), (&source.url, &source.commit));
         let notes = input("notes", None, None, Some("data/notes.txt"));
@@ -519,11 +562,11 @@ mod tests {
         making.contents.inputs.push(forged("http://127.0.0.1:1/data"));
         let file = tmp.path().join("t.sim.gz");
         crate::bundle::write(&file, &making.contents, &making.members, false).unwrap();
-        let bundle = Bundle::open(&file, &tmp.path().join("inputs")).unwrap();
+        let bundle = Bundle::open(&file, &tmp.path().join("inputs"), &SizePolicy::new(false, false)).unwrap();
         let root = tmp.path().join("install");
         let failures = fetch(&list, &root, &bundle).failures;
         let of = |what: &str| &failures.iter().find(|f| f.what == what).unwrap().error;
-        assert!(of("flesh").contains("does not hold commit"), "{failures:?}");
+        assert!(of("flesh").contains(&format!("Commit {second} is missing")), "{failures:?}");
         assert!(of("z").contains("is not the file pinned"), "{failures:?}");
         assert!(!root.join("Cactus/repos/flesh").exists());
         assert!(!root.join("Cactus/dl/z").exists());
@@ -543,6 +586,63 @@ mod tests {
         let err = crate::fetch::git::clone_pinned(&url, None, first, &dest, &[broken], &mut progress).unwrap_err();
         assert!(format!("{err:#}").contains("is damaged"), "{err:#}");
         assert!(!dest.exists());
+    }
+
+    /// A thornlist whose root leads elsewhere would have its sources fetched
+    /// there; `install` refuses it, and so does making a bundle of it.
+    #[test]
+    fn a_root_outside_the_scratch_directory_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (url, ..) = upstream(tmp.path());
+        let out = tmp.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        for root in ["../../../escaped".to_owned(), tmp.path().join("escaped").to_string_lossy().into_owned()] {
+            let list = tmp.path().join("evil.th");
+            std::fs::write(&list, flesh(&url).replace("ROOT = Cactus", &format!("ROOT = {root}"))).unwrap();
+            let args = BundleInstallArgs {
+                release: None,
+                thornlist: Some(list),
+                output: Some(out.join("evil.th.gz")),
+                force: false,
+            };
+            let ctx = crate::commands::import::tests::ctx(tmp.path());
+            let err = super::install(&ctx, args).unwrap_err();
+            assert!(format!("{err:#}").contains("ROOT"), "{err:#}");
+            assert!(!tmp.path().join("escaped").exists());
+            assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "{root}");
+        }
+    }
+
+    /// A pack with a commit but not all of its files leaves an existing clone
+    /// as it was, so that a later fetch still brings the commit.
+    #[test]
+    fn an_incomplete_pack_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (url, first, second) = upstream(tmp.path());
+        let mut progress = prodash::tree::Root::new().add_child("test");
+        let clone = tmp.path().join("clone");
+        crate::fetch::git::clone_pinned(&url, None, first, &clone, &[], &mut progress).unwrap();
+        // The second commit and its directory, without its Makefile.
+        let tree = gix::open(&url).unwrap().find_commit(second).unwrap().tree_id().unwrap().detach();
+        let mut git = std::process::Command::new("git")
+            .args(["-C", &url, "pack-objects", "-q"])
+            .arg(tmp.path().join("partial"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut git.stdin.take().unwrap(), format!("{second}\n{tree}\n").as_bytes()).unwrap();
+        let name = String::from_utf8(git.wait_with_output().unwrap().stdout).unwrap();
+        let partial = tmp.path().join(format!("partial-{}.pack", name.trim()));
+
+        let err = crate::fetch::git::pin(&clone, None, second, false, &[partial], &mut progress).unwrap_err();
+        assert!(format!("{err:#}").contains(&format!("Part of commit {second} is missing: Makefile")), "{err:#}");
+        assert_eq!(crate::fetch::git::head_of(&clone).unwrap().1, first);
+        assert_eq!(std::fs::read_to_string(clone.join("Makefile")).unwrap(), "v1\n");
+        crate::fetch::git::pin(&clone, None, second, false, &[], &mut progress).unwrap();
+        assert_eq!(std::fs::read_to_string(clone.join("Makefile")).unwrap(), "v2\n");
+        let left = std::fs::read_dir(clone.join(".git")).unwrap().flatten();
+        assert!(!left.into_iter().any(|e| e.file_name().to_string_lossy().starts_with("tmp-packs-")));
     }
 
     /// Sources that only another tool fetches are refused before anything is
@@ -601,7 +701,7 @@ mod tests {
         git::clone(&other_url, None, &cloned.join("other"), &mut progress).unwrap();
         std::fs::remove_dir_all(tmp.path().join("upstream")).unwrap();
 
-        let bundle = Bundle::open(&file, &tmp.path().join("inputs")).unwrap();
+        let bundle = Bundle::open(&file, &tmp.path().join("inputs"), &SizePolicy::new(false, false)).unwrap();
         assert!(bundle.keep_simfile(tmp.path()).is_err());
         let (what, content) = bundle.install().unwrap();
         assert_eq!(content, text);

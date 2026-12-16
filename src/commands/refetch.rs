@@ -625,6 +625,9 @@ fn resolve_source(ctx: &Ctx, inst: &Installation, args: &RefetchArgs) -> Res<Sou
         let expanded = shell::expand_path(&super::p2s(path.clone())?);
         let expanded = PathBuf::from(&expanded);
         let path = fs::canonicalize(&expanded).unwrap_or(expanded);
+        if crate::bundle::is_bundle(&path) {
+            bail!("'{}' is a bundle; refetch takes a thornlist\nInstall the bundle with `cactup install`.", path.display());
+        }
         let bytes =
             fs::read_to_string(&path).with_context(|| format!("Failed to read '{}'", path.display()))?;
         return Ok(Source::File { path, bytes });

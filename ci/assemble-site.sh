@@ -109,6 +109,7 @@ for target in $TARGETS; do
 done
 # One file, so the CDN can never serve parts of two releases. The binaries are
 # named by their checksum files, as on the site.
+umask 022
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT
