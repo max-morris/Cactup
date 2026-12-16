@@ -448,8 +448,8 @@ are read at, come from the bundle as they are.
 - `sim submit`, `sim run` and `install --simfile` take the `.sim` file, not a
   bundle.
 
-cactup itself and the machine database must be on the cluster already; see
-[Offline hosts and firewalls](updating.html#offline-hosts-and-firewalls).
+cactup itself must be on the cluster already; see [Installing cactup without
+internet access](updating.html#installing-cactup-without-internet-access).
 
 ### Installing a stack
 

@@ -26,6 +26,14 @@ wget -qO- https://max-morris.github.io/Cactup/cactup-init.sh | sh
 
 </details>
 
+No internet access on the cluster? Download
+[cactup-offline.tar.gz](https://max-morris.github.io/Cactup/cactup-offline.tar.gz)
+elsewhere, copy it to the cluster and run this there:
+
+```sh
+tar -xzf cactup-offline.tar.gz && sh cactup-offline/install.sh
+```
+
 <p class="install-note">Linux x86_64 or aarch64, any distribution; installs to <code>~/.cactup/bin</code>.</p>
 
 </div>

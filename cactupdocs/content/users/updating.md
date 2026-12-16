@@ -223,12 +223,8 @@ permissions that they have, so a shared Cactus tree stays readable by its group.
 - With **no copy at all and no network**, commands that need machine
   information fail with an explanation. Either run `cactup update` once on a
   host that shares your home directory and does have network access (a login
-  node, typically), or clone the database yourself and point cactup at it:
-
-  ```sh
-  git clone --branch mdb --single-branch https://github.com/max-morris/Cactup.git ~/cactup-mdb
-  cactup --mdb-path ~/cactup-mdb machine list
-  ```
+  node, typically), or run the [offline
+  installer](#installing-cactup-without-internet-access), which brings a copy.
 
 - To **import a simulation** or **install a release or stack** on such a host,
   make a bundle of it elsewhere with `cactup bundle import` or `cactup bundle
@@ -238,6 +234,34 @@ permissions that they have, so a shared Cactus tree stays readable by its group.
   [Installing where there is no internet access](installing-releases.html#installing-where-there-is-no-internet-access).
 - **Compute nodes never need network access.** Jobs neither check for
   updates nor refresh the machine database.
+
+### Installing cactup without internet access
+
+Download
+[cactup-offline.tar.gz](https://max-morris.github.io/Cactup/cactup-offline.tar.gz)
+(about 13 MB) on a machine that has internet access, and copy it to the cluster:
+
+```sh
+curl -O https://max-morris.github.io/Cactup/cactup-offline.tar.gz
+rsync -P cactup-offline.tar.gz cluster:
+```
+
+Then, on the cluster:
+
+```sh
+tar -xzf cactup-offline.tar.gz
+sh cactup-offline/install.sh
+```
+
+The archive holds cactup for x86_64 and aarch64 and the machine database.
+`install.sh` takes the options of the online installer (`--help` lists them),
+honors `CACTUP_HOME`, and makes the same installation; the unpacked directory
+can be deleted afterwards.
+
+To **update** cactup and the machine database, do the same with a newer
+archive. Builds used by queued jobs are kept, and so are your installations,
+simulations and settings. A machine database that is already newer than the
+one in the archive stays.
 
 ## Mirrors and forks: `update-url` and `mdb-url`
 

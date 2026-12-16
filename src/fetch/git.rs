@@ -822,7 +822,7 @@ fn take_packs(
 /// go into `repo` only once all of `commit`'s files are known to be there: a
 /// repo with the commit but not its files is never fetched into again
 /// ([`has_commit`]), so it would stay broken.
-fn index_packs(
+pub fn index_packs(
     repo: &gix::Repository,
     packs: &[std::path::PathBuf],
     commit: ObjectId,

@@ -25,6 +25,9 @@ it prints, before continuing. Check it with:
 cactup --version
 ```
 
+On a cluster without internet access, use
+[the offline installer](updating.html#installing-cactup-without-internet-access).
+
 From then on cactup keeps itself and its machine database up to date; see
 [Updating cactup](updating.html) to change that or to use it offline.
 

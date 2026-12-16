@@ -208,6 +208,18 @@ impl Drop for Renderer {
     }
 }
 
+/// Phase-scoped renderer, one line, gix's phases collapsed onto it (the same
+/// shape as the release manifest's fetch). Tests get the tree alone, so no
+/// progress lines land in their output.
+fn progress_tree() -> (std::sync::Arc<prodash::tree::Root>, Option<crate::manifest::JoinHandle>) {
+    if cfg!(test) {
+        return (prodash::tree::Root::new(), None);
+    }
+    let (progress, renderer) =
+        crate::manifest::setup_prodash_with(Some(crate::manifest::progress_level_filter(1)), true);
+    (progress, Some(renderer))
+}
+
 /// Sync the generation-`generation` MDB under `root` from `url` and return
 /// the tree to read. With a copy in place, a failure to reach `url` warns and
 /// keeps the copy; without one it is a hard error — falling back to the
@@ -218,16 +230,7 @@ pub fn sync_at(root: &Path, url: &str, generation: u32, mode: Mode) -> Res<PathB
     }
     fs::create_dir_all(root).with_context(|| format!("Failed to create '{}'", root.display()))?;
 
-    // Phase-scoped renderer, one line, gix's phases collapsed onto it (the
-    // same shape as the release manifest's fetch). Tests get the tree alone,
-    // so no progress lines land in their output.
-    let (progress, renderer) = if cfg!(test) {
-        (prodash::tree::Root::new(), None)
-    } else {
-        let (progress, renderer) =
-            crate::manifest::setup_prodash_with(Some(crate::manifest::progress_level_filter(1)), true);
-        (progress, Some(renderer))
-    };
+    let (progress, renderer) = progress_tree();
     let _renderer = Renderer(renderer);
     let layout = Layout::for_names([HEADLINE]);
     let mut line = Line::over(progress.add_child(HEADLINE), HEADLINE, layout);
@@ -263,6 +266,48 @@ pub fn sync_at(root: &Path, url: &str, generation: u32, mode: Mode) -> Res<PathB
         }
     }
     outcome
+}
+
+/// Sync the generation-`generation` MDB under `root` from the `mdb` branch of
+/// the git repository in the directory `source`, as the installer does where
+/// there is no network (§17.4). Reads its packs rather than fetching from it:
+/// gix runs `git-upload-pack` for a local fetch, and the host may lack git. A
+/// copy that is already newer stays. Any failure is an error.
+pub fn sync_from(root: &Path, source: &Path, generation: u32) -> Res<PathBuf> {
+    fs::create_dir_all(root).with_context(|| format!("Failed to create '{}'", root.display()))?;
+    let (progress, renderer) = progress_tree();
+    let _renderer = Renderer(renderer);
+    let layout = Layout::for_names([HEADLINE]);
+    let mut line = Line::over(progress.add_child(HEADLINE), HEADLINE, layout);
+    let _lock = LinkLock::acquire_wait(&root.join(".lock"), LOCK_WAIT)?.with_heartbeat();
+
+    let current = resolve_link(root, generation);
+    let repo_dir = root.join("repo");
+    remove_stale_locks(&repo_dir);
+    let (repo, tip) = take_branch(&repo_dir, source, &mut line)
+        .with_context(|| format!("Failed to read the machine database in '{}'", source.display()))?;
+    install_tip(root, &source.display().to_string(), generation, current, &repo, tip, &mut line)
+}
+
+/// Bring the `mdb` branch of the repository `source` into the cache at
+/// `repo_dir`, and return the cache with its tip: the newer of the two.
+fn take_branch(repo_dir: &Path, source: &Path, line: &mut Line) -> Res<(gix::Repository, ObjectId)> {
+    let tip_of = |repo: &gix::Repository, name: &str| -> Res<ObjectId> {
+        Ok(repo.find_reference(name)?.peel_to_id()?.detach())
+    };
+    let from = gix::open(source)?;
+    let tip = tip_of(&from, "refs/heads/mdb")?;
+    let packs = crate::fetch::git::packs_of(from.path())?;
+    crate::fetch::git::index_packs(&open_repo(repo_dir)?, &packs, tip, line)?;
+    // Opened again for the packs to be seen.
+    let repo = open_repo(repo_dir)?;
+    if let Ok(have) = tip_of(&repo, MDB_REF)
+        && crate::fetch::git::is_ancestor(repo_dir, &[tip], have)? == [true]
+    {
+        return Ok((repo, have));
+    }
+    repo.reference(MDB_REF, tip, gix::refs::transaction::PreviousValue::Any, "cactup: offline install")?;
+    Ok((repo, tip))
 }
 
 /// The sync proper, under the lock.
@@ -315,7 +360,21 @@ fn sync_locked(root: &Path, url: &str, generation: u32, line: &mut Line) -> Res<
         }
     };
 
-    let (found, tip_generation) = find_generation(&repo, tip, generation)?;
+    install_tip(root, url, generation, current, &repo, tip, line)
+}
+
+/// Install what `tip`, just brought into `repo` from `url`, has for
+/// `generation`, and stamp it; `current` is the copy in place.
+fn install_tip(
+    root: &Path,
+    url: &str,
+    generation: u32,
+    current: Option<PathBuf>,
+    repo: &gix::Repository,
+    tip: ObjectId,
+    line: &mut Line,
+) -> Res<PathBuf> {
+    let (found, tip_generation) = find_generation(repo, tip, generation)?;
     let Some(commit) = found else {
         let Some(dir) = current else {
             bail!(
@@ -333,7 +392,7 @@ fn sync_locked(root: &Path, url: &str, generation: u32, line: &mut Line) -> Res<
     };
 
     let changed =
-        install_commit(&repo, commit, root, generation, line, &gix::interrupt::IS_INTERRUPTED)?;
+        install_commit(repo, commit, root, generation, line, &gix::interrupt::IS_INTERRUPTED)?;
     let stamp = SyncStamp { tip_generation, tip: tip.to_string(), commit: commit.to_string() };
     write_stamp(root, generation, &stamp);
     if changed {
@@ -1095,6 +1154,52 @@ mod tests {
             eprintln!("note: git-upload-pack is not on PATH; skipping an MDB transport test");
         }
         found
+    }
+
+    /// Pack `remote` as the offline archive holds it: `sync_from` reads
+    /// packs, and gix writes loose objects. `false` without git.
+    fn packed(remote: &Remote) -> bool {
+        have_upload_pack()
+            && std::process::Command::new("git")
+                .arg("-C")
+                .arg(&remote.path)
+                .args(["repack", "-adq"])
+                .status()
+                .unwrap()
+                .success()
+    }
+
+    /// The offline archive's copy installs without a fetch, moves an older
+    /// copy on, and never takes a newer one back.
+    #[test]
+    fn a_repository_on_disk_installs_without_a_fetch() {
+        let mut remote = history(&[1, 2]);
+        if !packed(&remote) {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("mdb");
+        let dir = sync_from(&root, &remote.path, 2).unwrap();
+        assert_eq!(dir, root.join(remote.commits[1].to_string()));
+        assert_eq!(fs::read_to_string(dir.join("generic/meta.toml")).unwrap(), "commit 1");
+        // The copy counts as fresh, and its history is there for a later sync.
+        assert_eq!(sync_at(&root, BOGUS, 2, Mode::Throttled).unwrap(), dir);
+        assert_eq!(read_stamp(&root, 2).unwrap().tip, remote.commits[1].to_string());
+        assert_eq!(sync_from(&root, &remote.path, 1).unwrap(), root.join(remote.commits[0].to_string()));
+
+        // An archive from before the copy in place leaves it.
+        let older = home.path().join("older.git");
+        let copied = std::process::Command::new("cp").arg("-r").args([&remote.path, &older]).status();
+        assert!(copied.unwrap().success());
+        let tip = remote.commit(Some(2), "commit 2");
+        assert!(packed(&remote));
+        assert_eq!(sync_from(&root, &remote.path, 2).unwrap(), root.join(tip.to_string()));
+        assert_eq!(sync_from(&root, &older, 2).unwrap(), root.join(tip.to_string()));
+        assert_eq!(read_stamp(&root, 2).unwrap().tip, tip.to_string());
+
+        // So does one that cannot be read.
+        assert!(sync_from(&root, &home.path().join("missing.git"), 2).is_err());
+        assert_eq!(resolve_link(&root, 2).unwrap(), root.join(tip.to_string()));
     }
 
     const BOGUS: &str = "/nonexistent/cactup-test/published.git";
