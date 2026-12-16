@@ -231,7 +231,7 @@ fn request(asked: &str, left: Duration) -> Res<Result<Response, Unchecked>> {
 /// proxies, so they ask their local servers wherever they run, and resolve
 /// what is not pinned through [`SWAPS`], never the system.
 fn client(left: Duration) -> reqwest::blocking::ClientBuilder {
-    let builder = reqwest::blocking::Client::builder()
+    let builder = crate::tls::client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
         .user_agent(format!("{}cactup-{}", probe::USER_AGENT_PREFIX, env!("CARGO_PKG_VERSION")))

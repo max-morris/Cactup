@@ -567,6 +567,7 @@ impl Setup {
                 hostname: None,
                 knob: Vec::new(),
                 risky_allow_untrusted_artifacts: false,
+                no_validate_certs: false,
             },
             db,
         };

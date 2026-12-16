@@ -452,7 +452,7 @@ fn download(
     line.phase("downloading");
     // Its words with the URL's credentials hidden (a --local export may
     // keep them in the URL).
-    crate::fetch::download::download_to_limited(crate::fetch::download::client(), url, temp.as_file_mut(), line, limit)
+    crate::fetch::download::download_to_limited(crate::fetch::download::client()?, url, temp.as_file_mut(), line, limit)
         .map_err(|e| anyhow!(crate::fetch::git::scrub(&format!("{e:#}"), url)))?;
     Ok(temp)
 }
@@ -466,7 +466,7 @@ fn download(
 fn confirm_size(url: &str, policy: &SizePolicy) -> Res<Option<u64>> {
     // Bounded: a server that will not answer a HEAD must not hold up a
     // Ctrl-C for the client's whole timeout.
-    let size = crate::fetch::download::client()
+    let size = crate::fetch::download::client()?
         .head(url)
         .timeout(std::time::Duration::from_secs(10))
         .send()

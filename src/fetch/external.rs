@@ -264,6 +264,10 @@ fn fetch_darcs(install_root: &Path, component: &Component) -> crate::Res<()> {
 fn run_tool(program: &str, args: &[String], cwd: Option<&Path>, component: &Component) -> crate::Res<()> {
     let mut cmd = Command::new(program);
     cmd.args(args);
+    let url = component.auth_url.as_deref().or(component.url.as_deref()).unwrap_or_default();
+    if !crate::tls::validate_certs() && url.starts_with("https://") {
+        cmd.args(unvalidated_args(program));
+    }
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -281,6 +285,19 @@ fn run_tool(program: &str, args: &[String], cwd: Option<&Path>, component: &Comp
             component.checkout,
         ),
         Err(e) => Err(e).with_context(|| format!("Failed to run {program} for '{}'", component.checkout)),
+    }
+}
+
+/// What tells `program` to accept any certificate (`--no-validate-certs`).
+/// Both take options after the subcommand's arguments. svn's is of 1.9 (2015)
+/// and needs its `--non-interactive`. cvs speaks no HTTPS, and darcs has no
+/// such option. Given for https URLs only, so that an older svn still fetches
+/// the others.
+fn unvalidated_args(program: &str) -> &'static [&'static str] {
+    match program {
+        "svn" => &["--trust-server-cert-failures=unknown-ca,cn-mismatch,expired,not-yet-valid,other"],
+        "hg" => &["--insecure"],
+        _ => &[],
     }
 }
 
@@ -319,6 +336,15 @@ mod tests {
         let (prog, args) = svn_update_args();
         assert_eq!(prog, "svn");
         assert_eq!(args, vec!["update", "--non-interactive"]);
+    }
+
+    /// `--no-validate-certs`: an option of each tool with one, and none
+    /// made up for the others.
+    #[test]
+    fn unvalidated_args_shape() {
+        assert!(unvalidated_args("svn")[0].starts_with("--trust-server-cert-failures=unknown-ca,"));
+        assert_eq!(unvalidated_args("hg"), ["--insecure"]);
+        assert!(unvalidated_args("cvs").is_empty() && unvalidated_args("darcs").is_empty());
     }
 
     #[test]

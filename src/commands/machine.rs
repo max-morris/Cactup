@@ -1288,6 +1288,7 @@ mod tests {
                 hostname: None,
                 knob: Vec::new(),
                 risky_allow_untrusted_artifacts: false,
+                no_validate_certs: false,
             },
             db: Db::in_dir(sb._dbdir.path()),
         };
