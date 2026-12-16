@@ -117,7 +117,9 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
     // not enough to import from.
     let (path, named, bundle) = match source_of(&args.simfile)? {
         Source::File(file) if crate::bundle::is_bundle(&file) => {
-            let bundle = Bundle::open(&file, &crate::inputs::inputs_dir(ctx)?)?;
+            let policy = crate::inputs::SizePolicy::new(!args.yes && std::io::stdin().is_terminal(), args.yes);
+            let bundle = Bundle::open(&file, &crate::inputs::inputs_dir(ctx)?, &policy)?;
+            bundle.warn();
             (bundle.keep_simfile(&crate::CACTUP_ROOT.join("simfiles"))?, file, Some(Arc::new(bundle)))
         }
         Source::File(path) => (path.clone(), path, None),

@@ -801,20 +801,52 @@ pub fn packs_of(git_dir: &Path) -> Res<Vec<std::path::PathBuf>> {
 }
 
 /// Add the objects of `packs` (a bundle's, see [`crate::bundle`]) to `repo`
-/// so that it holds `commit`, and return the repo reopened. Each pack is
-/// indexed here: that computes every object's id from its content, so what
-/// the commit's id names is what it names everywhere, whoever made the
-/// bundle. History that the packs do not reach is recorded as a shallow
-/// boundary, as a depth-1 fetch records it.
+/// so that it holds `commit` ([`index_packs`]), and return the repo reopened.
+/// History that the packs do not reach is recorded as a shallow boundary, as
+/// a depth-1 fetch records it.
 fn take_packs(
     repo: &gix::Repository,
     packs: &[std::path::PathBuf],
     commit: ObjectId,
     progress: &mut impl crate::progress::Handoff,
 ) -> Res<gix::Repository> {
+    let repo = index_packs(repo, packs, commit, progress).context("The repository in the bundle is damaged")?;
+    record_shallow(&repo, commit)?;
+    let path = repo.path();
+    gix::open(path).with_context(|| format!("Failed to open '{}'", path.display()))
+}
+
+/// Add the objects of `packs`, which come from anyone, to `repo`, and return
+/// it reopened. Each pack is indexed here: that computes every object's id
+/// from its content, so what `commit` names is what it names everywhere. They
+/// go into `repo` only once all of `commit`'s files are known to be there: a
+/// repo with the commit but not its files is never fetched into again
+/// ([`has_commit`]), so it would stay broken.
+fn index_packs(
+    repo: &gix::Repository,
+    packs: &[std::path::PathBuf],
+    commit: ObjectId,
+    progress: &mut impl crate::progress::Handoff,
+) -> Res<gix::Repository> {
     use gix::odb::pack;
-    let pack_dir = repo.objects.store_ref().path().join("pack");
-    std::fs::create_dir_all(&pack_dir).with_context(|| format!("Failed to create '{}'", pack_dir.display()))?;
+    let objects = repo.objects.store_ref().path();
+    let objects = std::fs::canonicalize(objects).with_context(|| format!("Failed to read '{}'", objects.display()))?;
+    // A repo of its own that sees the objects of `repo` too.
+    let staged = tempfile::Builder::new()
+        .prefix("tmp-packs-")
+        .tempdir_in(repo.path())
+        .with_context(|| format!("Failed to create a directory in '{}'", repo.path().display()))?;
+    gix::init_bare(staged.path()).context("Failed to create a scratch repository")?;
+    let staged_objects = staged.path().join("objects");
+    let pack_dir = staged_objects.join("pack");
+    for dir in [&pack_dir, &staged_objects.join("info")] {
+        std::fs::create_dir_all(dir).with_context(|| format!("Failed to create '{}'", dir.display()))?;
+    }
+    let alternates = staged_objects.join("info/alternates");
+    std::fs::write(&alternates, [objects.as_os_str().as_encoded_bytes(), b"\n"].concat())
+        .with_context(|| format!("Failed to write '{}'", alternates.display()))?;
+
+    let mut indexed = Vec::new();
     for path in packs {
         let file = std::fs::File::open(path).with_context(|| format!("Failed to open '{}'", path.display()))?;
         let written = pack::Bundle::write_to_directory(
@@ -833,20 +865,42 @@ fn take_packs(
         if gix::interrupt::is_triggered() {
             bail!("Interrupted");
         }
-        let written = written.context("The repository in the bundle is damaged")?;
-        // Only guards a pack against a concurrent gc until something refers
-        // to it, and HEAD does next.
-        if let Some(keep) = written.keep_path {
-            let _ = std::fs::remove_file(keep);
+        let written = written.with_context(|| format!("Failed to index '{}'", path.display()))?;
+        // The index last: it is what makes git see the pack.
+        indexed.extend(written.data_path.into_iter().chain(written.index_path));
+    }
+    let scratch = gix::open(staged.path()).context("Failed to open the scratch repository")?;
+    check_complete(&scratch, commit)?;
+    drop(scratch);
+
+    let dest = objects.join("pack");
+    std::fs::create_dir_all(&dest).with_context(|| format!("Failed to create '{}'", dest.display()))?;
+    for path in indexed {
+        let to = dest.join(path.file_name().expect("a pack has a name"));
+        std::fs::rename(&path, &to).with_context(|| format!("Failed to move '{}' into place", to.display()))?;
+    }
+    let path = repo.path();
+    gix::open(path).with_context(|| format!("Failed to open '{}'", path.display()))
+}
+
+/// Fails unless `repo` has `commit` with every directory and file of it.
+fn check_complete(repo: &gix::Repository, commit: ObjectId) -> Res<()> {
+    let Ok(found) = repo.find_commit(commit) else { bail!("Commit {commit} is missing") };
+    let files = found
+        .tree()
+        .map_err(anyhow::Error::from)
+        .and_then(|tree| Ok(tree.traverse().breadthfirst.files()?))
+        .with_context(|| format!("Part of commit {commit} is missing"))?;
+    for file in files {
+        if gix::interrupt::is_triggered() {
+            bail!("Interrupted");
+        }
+        // A submodule's commit is in another repository.
+        if !file.mode.is_commit() && !repo.has_object(file.oid) {
+            bail!("Part of commit {commit} is missing: {}", file.filepath);
         }
     }
-    let path = repo.path().to_owned();
-    let repo = gix::open(&path).with_context(|| format!("Failed to open '{}'", path.display()))?;
-    if !has_commit(&repo, commit) {
-        bail!("The repository in the bundle does not hold commit {commit}");
-    }
-    record_shallow(&repo, commit)?;
-    gix::open(&path).with_context(|| format!("Failed to open '{}'", path.display()))
+    Ok(())
 }
 
 /// Add to `repo`'s shallow file every commit, from `tip` back, that has a

@@ -428,6 +428,10 @@ Everything else about the import is the same: it takes the same options, checks
 every recorded SHA-256 and commit, and makes the same installation, config and
 simulation. The bundle can be deleted once the import is done.
 
+**Import only bundles made by you or by someone that you trust.** An input with
+no recorded SHA-256, and the commit that inputs in the simulation's repository
+are read at, come from the bundle as they are.
+
 - A bundle holds the files of inputs that have a URL or are in the simulation's
   repository. For any other input, `import` still asks, or takes
   `--input KNOB=VALUE`. `bundle import` names these.
@@ -436,6 +440,9 @@ simulation. The bundle can be deleted once the import is done.
 - What a bundle does not hold is downloaded by the import.
 - A repository that the `.sim` does not pin to a commit is bundled as its branch
   is when the bundle is made.
+- The import unpacks the bundle in your inputs directory first, so it needs room
+  there for the inputs twice. A bundle that unpacks to far more than its own size
+  is confirmed first, or taken with `-y`.
 - Only git repositories and http(s) downloads can be bundled. Other sources are
   refused, unless `--no-sources` leaves them out.
 - `sim submit`, `sim run` and `install --simfile` take the `.sim` file, not a
