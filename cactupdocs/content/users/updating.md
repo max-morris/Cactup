@@ -263,6 +263,41 @@ archive. Builds used by queued jobs are kept, and so are your installations,
 simulations and settings. A machine database that is already newer than the
 one in the archive stays.
 
+### When certificates cannot be validated
+
+Some networks inspect HTTPS traffic and present a certificate of their own,
+and some old systems lack current root certificates. cactup's downloads then
+fail with messages such as `invalid peer certificate` or, for git
+repositories, only `error sending request for url`.
+
+If your site has its own certificate authority, point cactup at its file. The
+validation stays on:
+
+```sh
+export SSL_CERT_FILE=/path/to/site-ca.pem
+```
+
+The file replaces the system's certificates, so it must also hold any others
+that you need. If that is not possible, skip the validation for one command:
+
+```sh
+cactup --no-validate-certs install
+```
+
+This works like `curl -k`, with every command, and covers everything that the
+command fetches: git repositories, downloads, Cactarium, the machine database
+and updates of cactup itself. **Anyone between you and the server can then
+replace the code that you build and run, and read your Cactarium token.**
+Checksums and commits recorded in a simulation or stack are still checked.
+Subversion needs version 1.9 or later for this, and darcs components are
+still validated, since darcs has no such option.
+
+The installer takes the same option:
+
+```sh
+curl -k https://max-morris.github.io/Cactup/cactup-init.sh | sh -s -- --no-validate-certs
+```
+
 ## Mirrors and forks: `update-url` and `mdb-url`
 
 Two more knobs say where updates come from:

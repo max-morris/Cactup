@@ -568,7 +568,8 @@ pub fn clone(url: &str, branch: Option<&str>, dest: &Path, progress: &mut impl c
                 .with_context(|| format!("Failed to prepare clone of {shown}"))?
                 .with_shallow(Shallow::DepthAtRemote(1.try_into().expect("nonzero")))
                 .with_ref_name(branch)
-                .with_context(|| format!("Invalid branch name {}", branch.unwrap_or("<default>")))?;
+                .with_context(|| format!("Invalid branch name {}", branch.unwrap_or("<default>")))?
+                .configure_connection(crate::tls::configure_clone);
             if let Some(branch) = branch {
                 // Single-branch: narrow the remote's fetch refspec to just this
                 // branch, exactly like `git clone --single-branch`.
@@ -955,8 +956,7 @@ fn fetch_refspec(
         remote
             .replace_refspecs(Some(refspec.as_str()), Direction::Fetch)
             .with_context(|| "Failed to set fetch refspec")?;
-        remote
-            .connect(Direction::Fetch)
+        crate::tls::connect(&remote)
             .with_context(|| "Failed to connect to origin")?
             .prepare_fetch(&mut *progress, Default::default())
             .with_context(|| "Failed to prepare fetch")?
@@ -2117,8 +2117,7 @@ fn remote_tags(scratch: &Path, url: &str) -> Res<Vec<(String, ObjectId)>> {
         .with_context(|| format!("Invalid remote URL {shown}"))?
         .with_refspecs(Some("+refs/tags/*:refs/cactup/tags/*"), Direction::Fetch)
         .context("Invalid refspec")?;
-    let (map, _) = remote
-        .connect(Direction::Fetch)
+    let (map, _) = crate::tls::connect(&remote)
         .with_context(|| format!("Failed to connect to {shown}"))?
         .ref_map(gix::progress::Discard, Default::default())
         .with_context(|| format!("Failed to list {shown}'s tags"))?;
@@ -2155,8 +2154,7 @@ fn remote_tip(scratch: &Path, url: &str, git_ref: Option<&str>) -> Res<ObjectId>
         .with_context(|| format!("Invalid remote URL {shown}"))?
         .with_refspecs(Some(spec.as_str()), Direction::Fetch)
         .with_context(|| format!("Invalid branch or tag name {name}"))?;
-    let (map, _) = remote
-        .connect(Direction::Fetch)
+    let (map, _) = crate::tls::connect(&remote)
         .with_context(|| format!("Failed to connect to {shown}"))?
         .ref_map(gix::progress::Discard, Default::default())
         .with_context(|| format!("Failed to list {shown}'s branches and tags"))?;
@@ -2187,8 +2185,7 @@ fn remote_head(scratch: &Path, url: &str) -> Res<(String, ObjectId)> {
         .with_context(|| format!("Invalid remote URL {shown}"))?
         .with_refspecs(Some(spec.as_str()), Direction::Fetch)
         .context("Invalid refspec")?;
-    let (map, _) = remote
-        .connect(Direction::Fetch)
+    let (map, _) = crate::tls::connect(&remote)
         .with_context(|| format!("Failed to connect to {shown}"))?
         .ref_map(gix::progress::Discard, Default::default())
         .with_context(|| format!("Failed to list {shown}'s branches and tags"))?;
@@ -2464,11 +2461,12 @@ fn fetch_to_scratch(
     let repo = watched(url, progress, move |progress, cancel| {
         let url = owned_url.as_str();
         let shown = redacted(url);
-        repo.remote_at(url)
+        let remote = repo
+            .remote_at(url)
             .with_context(|| format!("Invalid remote URL {shown}"))?
             .with_refspecs(Some(spec.as_str()), Direction::Fetch)
-            .context("Invalid refspec")?
-            .connect(Direction::Fetch)
+            .context("Invalid refspec")?;
+        crate::tls::connect(&remote)
             .with_context(|| format!("Failed to connect to {shown}"))?
             .prepare_fetch(&mut *progress, Default::default())
             .with_context(|| format!("Failed to prepare a fetch from {shown}"))?

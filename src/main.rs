@@ -27,6 +27,7 @@ mod template;
 mod testsuite;
 mod thornlist;
 mod timing;
+mod tls;
 mod treecopy;
 mod update;
 mod walltime;
@@ -151,6 +152,7 @@ fn run() -> Res<()> {
     }
     let args = Args::parse_from(argv);
     shell::set_trace(args.globals.trace);
+    tls::set_validate_certs(!args.globals.no_validate_certs);
     // The `-K` overlay (§5.1), `-a`/`--mail`/`-M` included: every DB
     // snapshot this command reads carries these values, nothing persists
     // them. A disagreement with `-K` stops the command here, before anything

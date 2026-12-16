@@ -598,12 +598,27 @@ grandfathered (`down_floor` 2), so a `frozen_read` bump must also ship its
 down-step, and `CONFIG`'s next bump needs the embedded copy made sticky first
 (principle 9).
 
+### 2.6 Certificate validation
+
+The global `--no-validate-certs` accepts any certificate on every HTTPS
+connection of the command: git, downloads, Cactarium, the update check and the
+self-update that it may lead to, the MDB sync, and the probe of a remote before it
+is published. It is per command; there is no knob, so nothing stays insecure
+by accident. `src/tls.rs` is the one place that knows of it: each HTTP client
+starts from its builder and each gix connection is opened or configured by it.
+gix 0.85 cannot turn validation off with reqwest, so under the flag (and only
+then) git speaks through a transport of cactup's own over the same client.
+svn gets `--trust-server-cert-failures`, hg `--insecure`; darcs has no option.
+`cactup-init.sh --no-validate-certs` does the same for the installer's
+downloads. Checksums and pinned commits are checked as ever. An update found
+this way has only the checksum served beside it.
+
 ---
 
 ## 3. CLI surface
 
 Top-level (clap, mirroring `src/args.rs` style). Global flags: `-v/--verbose`,
-`--manifest-url`, `--mdb-path` (new), `--machine <name>` (new; overrides
+`--manifest-url`, `--no-validate-certs` (§2.6), `--mdb-path` (new), `--machine <name>` (new; overrides
 discovery — §4.3), `--installation <alias>` (new; target a non-active
 installation for one command instead of `cactup use`-ing it first), and
 `-K/--knob NAME=VALUE` (new, repeatable; overlay a knob for this one command —

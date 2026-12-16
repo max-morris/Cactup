@@ -348,6 +348,15 @@ pub(crate) struct GlobalOpts {
     /// and build arbitrary code. The warning is still printed.
     #[clap(long, global = true)]
     pub risky_allow_untrusted_artifacts: bool,
+    // §2.6
+    /// Skip all HTTPS certificate validation
+    ///
+    /// Like `curl -k`, for every connection made by this command, updates of
+    /// cactup itself included. Anyone on the network path can then change
+    /// the code that you download, or read your Cactarium token. svn and hg
+    /// are told the same; darcs has no such option.
+    #[clap(long, global = true)]
+    pub no_validate_certs: bool,
 }
 
 #[derive(Subcommand, Debug)]

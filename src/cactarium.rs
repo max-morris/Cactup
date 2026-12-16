@@ -62,7 +62,7 @@ const CONNECT: std::time::Duration = std::time::Duration::from_secs(30);
 /// timeout bounds the whole wait for the head). Every other request uses the
 /// shared download client and its 30 s.
 static PATIENT: std::sync::LazyLock<reqwest::blocking::Client> = std::sync::LazyLock::new(|| {
-    reqwest::blocking::Client::builder()
+    crate::tls::client_builder()
         .user_agent(crate::build_info::USER_AGENT)
         .timeout(WAIT)
         .connect_timeout(CONNECT)

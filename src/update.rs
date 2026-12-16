@@ -144,7 +144,7 @@ fn redirect_policy() -> reqwest::redirect::Policy {
 /// means the process cannot speak HTTPS at all, as for that one.
 fn download_client() -> &'static reqwest::blocking::Client {
     static CLIENT: std::sync::LazyLock<reqwest::blocking::Client> = std::sync::LazyLock::new(|| {
-        reqwest::blocking::Client::builder()
+        crate::tls::client_builder()
             .user_agent(build_info::USER_AGENT)
             .redirect(redirect_policy())
             .build()
@@ -321,7 +321,7 @@ pub fn decide(latest: &Latest, me: &Stamp, target: &str) -> Res<Decision> {
 /// hand-edited database never went through it.
 pub fn fetch_latest(base: &str) -> Res<Latest> {
     let url = format!("{}/latest.json", validate_update_url(base)?);
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::tls::client_builder()
         .user_agent(build_info::USER_AGENT)
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(LATEST_TIMEOUT)

@@ -635,8 +635,7 @@ fn fetch_mdb_branch(
         .with_refspecs([REFSPEC], Direction::Fetch)
         .expect("the refspec is valid")
         .with_fetch_tags(Tags::None);
-    remote
-        .connect(Direction::Fetch)
+    crate::tls::connect(&remote)
         .with_context(|| format!("Failed to connect to {url}"))?
         .prepare_fetch(&mut *progress, Default::default())
         .with_context(|| format!("Failed to list the branches of {url}"))?

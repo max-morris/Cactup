@@ -260,7 +260,8 @@ pub fn ensure_manifest_repo(cactup_root: &Path, manifest_url: &str) -> Res<Repos
                     gix::prepare_clone(url.as_str(), &dir)?
                         .configure_remote(|r| {
                             Ok(r.with_fetch_tags(Tags::All))
-                        });
+                        })
+                        .configure_connection(crate::tls::configure_clone);
                 started.store(true, std::sync::atomic::Ordering::SeqCst);
 
                 // gix renames whatever item it's given as the fetch moves through
@@ -321,9 +322,8 @@ pub fn ensure_manifest_repo(cactup_root: &Path, manifest_url: &str) -> Res<Repos
         crate::fetch::retry::with_backoff(&mut headline, |headline| {
             let repo = repo.clone();
             crate::fetch::git::watched(&url, headline, move |headline, cancel| {
-                repo.find_fetch_remote(None)? // origin
-                    .with_fetch_tags(Tags::All)
-                    .connect(Direction::Fetch)?
+                let remote = repo.find_fetch_remote(None)?.with_fetch_tags(Tags::All); // origin
+                crate::tls::connect(&remote)?
                     .prepare_fetch(&mut *headline, Default::default())?
                     .receive(&mut *headline, cancel)?;
                 Ok(())

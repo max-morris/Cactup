@@ -47,7 +47,7 @@ const USER_AGENT: &str = crate::build_info::USER_AGENT;
 /// backend), which no individual download could recover from, so it panics
 /// rather than making every call site carry the error.
 static CLIENT: LazyLock<reqwest::blocking::Client> = LazyLock::new(|| {
-    reqwest::blocking::Client::builder()
+    crate::tls::client_builder()
         .user_agent(USER_AGENT)
         .build()
         .expect("failed to build the HTTP client")

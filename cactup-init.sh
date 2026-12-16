@@ -77,6 +77,8 @@ CACTUP_HOME_DEFAULT="${HOME}/.cactup"
 CACTUP_QUIET=no
 CACTUP_NO_MODIFY_PATH=no
 CACTUP_ASSUME_YES=no
+# Set by --no-validate-certs; empty or "yes", for ${...:+...}.
+CACTUP_NO_VALIDATE_CERTS=""
 
 usage() {
     cat <<EOF
@@ -90,6 +92,8 @@ Options:
   -q, --quiet            Disable progress output
   -y                     Disable the confirmation prompt; accept defaults
       --no-modify-path   Don't configure the PATH environment variable
+      --no-validate-certs
+                         Skip all HTTPS certificate validation
   -h, --help             Print help
 
 Supported platforms: Linux on x86_64 or aarch64, any distribution (the binary
@@ -143,6 +147,9 @@ main() {
                 ;;
             --no-modify-path)
                 CACTUP_NO_MODIFY_PATH=yes
+                ;;
+            --no-validate-certs)
+                CACTUP_NO_VALIDATE_CERTS=yes
                 ;;
             *)
                 OPTIND=1
@@ -664,7 +671,7 @@ downloader() {
     if [ "$_dld" = curl ]; then
         if [ "$_secure" = yes ]; then
             _err=$(curl --proto '=https' --tlsv1.2 --silent --show-error --fail \
-                        --location "$1" --output "$2" 2>&1)
+                        ${CACTUP_NO_VALIDATE_CERTS:+--insecure} --location "$1" --output "$2" 2>&1)
         else
             _err=$(curl --silent --show-error --fail --location "$1" --output "$2" 2>&1)
         fi
@@ -683,10 +690,13 @@ downloader() {
             _status=$?
         elif [ "$(wget -V 2>&1 | head -2 | tail -1 | cut -f1 -d' ')" = "BusyBox" ]; then
             warn "using the BusyBox version of wget; not enforcing TLS v1.2, this is potentially less secure"
-            _err=$(wget "$1" -O "$2" 2>&1)
+            # Builds without the option never validate.
+            wget --help 2>&1 | grep -q no-check-certificate || CACTUP_NO_VALIDATE_CERTS=""
+            _err=$(wget ${CACTUP_NO_VALIDATE_CERTS:+--no-check-certificate} "$1" -O "$2" 2>&1)
             _status=$?
         else
-            _err=$(wget --https-only --secure-protocol=TLSv1_2 "$1" -O "$2" 2>&1)
+            _err=$(wget --https-only --secure-protocol=TLSv1_2 \
+                        ${CACTUP_NO_VALIDATE_CERTS:+--no-check-certificate} "$1" -O "$2" 2>&1)
             _status=$?
         fi
         if [ -n "$_err" ]; then
