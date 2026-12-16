@@ -589,26 +589,19 @@ impl Client {
         }
     }
 
-    /// A request that never got an answer. A server that cannot be reached
-    /// (no such host, refused, timed out) is one line naming it, its root
-    /// cause, and how to point cactup elsewhere; reqwest's chain of wrappers
-    /// says nothing more. Anything else keeps its full chain.
+    /// A request that never got an answer: the server, why, and how to point
+    /// cactup elsewhere (but a refused certificate, which has its own hint).
     fn unreachable(&self, e: reqwest::Error) -> anyhow::Error {
-        if !(e.is_connect() || e.is_timeout()) {
-            return anyhow::Error::new(e).context(format!("Failed to reach Cactarium at {}", self.base));
+        use crate::neterr::{Failed, Why};
+        let why = Failed::from(e).why;
+        match why {
+            Why::TimedOut => self.timed_out(),
+            Why::Certificate(_) => anyhow!("Cactarium at {} isn't reachable ({why})", self.base),
+            why => anyhow!(
+                "Cactarium at {} isn't reachable ({why})\nTo use another server, set the {URL_KNOB} knob or CACTARIUM_URL.",
+                self.base
+            ),
         }
-        let mut cause: &dyn std::error::Error = &e;
-        while let Some(next) = cause.source() {
-            cause = next;
-        }
-        if e.is_timeout() {
-            return self.timed_out();
-        }
-        let why = cause.to_string();
-        anyhow!(
-            "Cactarium at {} isn't reachable ({why})\nTo use another server, set the {URL_KNOB} knob or CACTARIUM_URL.",
-            self.base
-        )
     }
 
     /// [`Client::send`] for a request that changes something on

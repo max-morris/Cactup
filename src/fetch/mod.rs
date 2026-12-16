@@ -2684,8 +2684,8 @@ pub(crate) mod tests {
         let e = git::ask_remote_default_branch("ssh://example.invalid/r.git", git::AskWindow::now()).unwrap_err();
         let said = format!("{e:#}");
         // gix takes ssh's "Permission denied" for credentials wanted, and
-        // says it could not obtain them: an authentication failure, named.
-        assert!(said.contains("credentials") && !said.contains("did not answer"), "{said}");
+        // says it could not obtain them.
+        assert!(said.contains("ssh login refused") && !said.contains("did not answer"), "{said}");
         assert!(!git::is_unanswered(&e));
         // Silence, with a password in the URL: unanswered, and not shown.
         let url = stalling_remote("r").replace("git://", "https://max:hunter2@");

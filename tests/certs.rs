@@ -180,6 +180,10 @@ impl World {
             .env("CACTUP_HOME", self.home.path().join("cactup"))
             .env("NO_PROXY", "*")
             .env_remove("GIT_CONFIG_GLOBAL")
+            // Nobody to ask for a password.
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env_remove("GIT_ASKPASS")
+            .env_remove("SSH_ASKPASS")
             .env_remove("XDG_CONFIG_HOME")
             // cargo sets both for what it runs.
             .env_remove("SSL_CERT_FILE")
@@ -188,11 +192,17 @@ impl World {
         command
     }
 
-    /// `args` fails on the certificate, and nothing is asked of the server.
+    /// `args` fails on the certificate, at once, and says so with a hint;
+    /// nothing is asked of the server.
     fn refuses(&self, args: &[&str]) {
+        let started = std::time::Instant::now();
         let out = self.cactup(args);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{args:?} trusted the certificate: {err}");
+        let said = format!("{}{err}", String::from_utf8_lossy(&out.stdout));
+        assert!(said.contains("invalid certificate (expired)"), "{args:?}: {said}");
+        assert!(err.ends_with("Skip the validation with --no-validate-certs.\n"), "{args:?}: {err}");
+        assert!(!err.contains("gave up after"), "{args:?} was retried for {:?}: {err}", started.elapsed());
         assert_eq!(self.server.asked(), Vec::<String>::new(), "{args:?}: {err}");
     }
 
@@ -282,6 +292,18 @@ fn a_repository_behind_a_password() {
     let url = format!("{}/private/m.git", w.server.url);
     let (_, said) = w.accepts(&["--manifest-url", &url, "releases", "--all"]);
     assert!(said.contains("ET_2026_05_v0"), "{said}");
+}
+
+/// The same with no password stored.
+#[test]
+fn a_repository_that_wants_a_login() {
+    let w = World::new();
+    let url = format!("{}/private/m.git", w.server.url);
+    let err = String::from_utf8_lossy(&w.cactup(&[FLAG, "--manifest-url", &url, "releases"]).stderr).into_owned();
+    assert!(err.ends_with("Error: Failed to fetch manifest: login required, or no such repository\n"), "{err}");
+    let url = format!("{}/none.git", w.server.url);
+    let err = String::from_utf8_lossy(&w.cactup(&[FLAG, "--manifest-url", &url, "releases"]).stderr).into_owned();
+    assert!(err.contains("Failed to fetch manifest: localhost:") && err.ends_with(": HTTP status 404 Not Found\n"), "{err}");
 }
 
 /// A redirect to a page that is no repository fails at once, as without the
