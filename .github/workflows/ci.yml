@@ -256,7 +256,7 @@ jobs:
             sh "$RUNNER_TEMP/cactup-offline/install.sh" -y --no-modify-path
           sudo unshare --net sudo -u "$(id -un)" CACTUP_HOME="$CACTUP_HOME" \
             "$CACTUP_HOME/bin/cactup" machine list | tee machines
-          grep -q stampede3 machines
+          grep -q '^- generic ' machines
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
