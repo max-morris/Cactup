@@ -103,7 +103,7 @@ jobs:
         run: |
           command -v shellcheck > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
           shellcheck --version
-          shellcheck cactup-init.sh ci/*.sh
+          shellcheck cactup-init.sh offline-install.sh ci/*.sh
 
   mdb-compat:
     runs-on: ubuntu-24.04
@@ -247,6 +247,16 @@ jobs:
           set -eu
           ci/assemble-site.sh _site dist
           jq . _site/latest.json
+      - name: Install the offline archive without a network
+        run: |
+          set -eu
+          tar -xzf _site/cactup-offline.tar.gz -C "$RUNNER_TEMP"
+          export CACTUP_HOME="$RUNNER_TEMP/cactup-home"
+          sudo unshare --net sudo -u "$(id -un)" CACTUP_HOME="$CACTUP_HOME" \
+            sh "$RUNNER_TEMP/cactup-offline/install.sh" -y --no-modify-path
+          sudo unshare --net sudo -u "$(id -un)" CACTUP_HOME="$CACTUP_HOME" \
+            "$CACTUP_HOME/bin/cactup" machine list | tee machines
+          grep -q stampede3 machines
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

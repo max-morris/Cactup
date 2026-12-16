@@ -628,6 +628,10 @@ pub(crate) enum Commands {
         /// removed build cannot start its next restart.
         #[clap(long)]
         prune: bool,
+        // §17.4: what cactup-init.sh runs from the offline archive.
+        /// Only install the machine database in this git repository.
+        #[clap(long, value_name = "DIR", hide = true, conflicts_with_all = ["check", "prune"])]
+        mdb_from: Option<PathBuf>,
     },
 }
 

@@ -48,8 +48,17 @@ set -u
 # after the checksum file has moved on. Override with the CACTUP_UPDATE_ROOT
 # environment variable (a mirror, or a local test server: plain http is
 # accepted for 127.0.0.1, localhost and [::1] only).
-CACTUP_UPDATE_ROOT="${CACTUP_UPDATE_ROOT:-https://max-morris.github.io/Cactup}"
+#
+# It may also be a directory (an absolute path) with the same files and the
+# machine database in mdb.git: the unpacked cactup-offline.tar.gz, whose
+# install.sh sets it. Nothing is downloaded then.
+CACTUP_SITE="https://max-morris.github.io/Cactup"
+CACTUP_UPDATE_ROOT="${CACTUP_UPDATE_ROOT:-$CACTUP_SITE}"
 CACTUP_UPDATE_ROOT="${CACTUP_UPDATE_ROOT%/}"
+case "$CACTUP_UPDATE_ROOT" in
+    /*) CACTUP_OFFLINE=yes ;;
+    *) CACTUP_OFFLINE=no ;;
+esac
 
 # The targets a release publishes. The binaries are fully static, so one build
 # per CPU runs on every Linux distribution, glibc- or musl-based.
@@ -87,7 +96,7 @@ Supported platforms: Linux on x86_64 or aarch64, any distribution (the binary
 is fully static).
 
 Environment:
-  CACTUP_UPDATE_ROOT     Base URL to download the cactup binary from
+  CACTUP_UPDATE_ROOT     Base URL or directory to take the cactup binary from
                          (default: $CACTUP_UPDATE_ROOT)
   CACTUP_HOME            Where to install cactup
                          (default: $CACTUP_HOME_DEFAULT)
@@ -193,7 +202,11 @@ main() {
         fi
     fi
 
-    say "downloading cactup for $_target"
+    if [ "$CACTUP_OFFLINE" = yes ]; then
+        say "installing cactup for $_target"
+    else
+        say "downloading cactup for $_target"
+    fi
     ensure mkdir -p "$_bin_dir"
 
     # Remove every staging file if anything below aborts before its rename.
@@ -251,7 +264,11 @@ main() {
         _got="${_got%% *}"
         if [ "$_got" != "$_want" ]; then
             err "checksum mismatch for $_url"
-            err "a new build may be propagating; retry in a few minutes"
+            if [ "$CACTUP_OFFLINE" = yes ]; then
+                err "download cactup-offline.tar.gz again"
+            else
+                err "a new build may be propagating; retry in a few minutes"
+            fi
             exit 1
         fi
     fi
@@ -276,6 +293,18 @@ main() {
     _CACTUP_TMP_BIN=""
     ensure rm -f "$_CACTUP_TMP_SHA"
     _CACTUP_TMP_SHA=""
+
+    # cactup downloads the machine database when it first needs it, so without
+    # a network it is installed here: by the build that reads it, before
+    # bin/cactup points at that build.
+    if [ "$CACTUP_OFFLINE" = yes ]; then
+        say "installing the machine database"
+        if ! CACTUP_HOME="$_cactup_home" "${_bin_dir}/${_name}" update --mdb-from "${CACTUP_UPDATE_ROOT}/mdb.git"; then
+            err "could not install the machine database"
+            exit 1
+        fi
+    fi
+
     _CACTUP_TMP_LINK="${_bin_dir}/.cactup-link.$$"
     ensure rm -f "$_CACTUP_TMP_LINK"
     ensure ln -s "$_name" "$_CACTUP_TMP_LINK"
@@ -294,6 +323,14 @@ main() {
     printf '\n' >&2
     printf '%s\n' "cactup is installed. Restart your shell or run:" >&2
     printf '%s\n' "    export PATH=\"$_bin_dir:\$PATH\"" >&2
+    if [ "$CACTUP_OFFLINE" = yes ]; then
+        printf '%s\n' "then install a release from a bundle:" >&2
+        printf '%s\n' "    ${CACTUP_SITE}/users/installing-releases.html#installing-where-there-is-no-internet-access" >&2
+        printf '\n' >&2
+        printf '%s\n' "Documentation: ${CACTUP_SITE}/" >&2
+        printf '%s\n' "To update cactup, install a newer cactup-offline.tar.gz." >&2
+        return 0
+    fi
     printf '%s\n' "then run 'cactup releases' to see available Einstein Toolkit releases." >&2
     printf '\n' >&2
     printf '%s\n' "Documentation: ${CACTUP_UPDATE_ROOT}/" >&2
@@ -587,7 +624,18 @@ ignore() {
 #   downloader --check               # verify a downloader exists
 #   downloader URL OUTFILE MISSING   # download URL to OUTFILE; on a 404,
 #                                    # print MISSING as the error and exit
+# With CACTUP_OFFLINE, URL is a path and the file is copied.
 downloader() {
+    if [ "$CACTUP_OFFLINE" = yes ]; then
+        [ "$1" = --check ] && return 0
+        if [ ! -f "$1" ]; then
+            err "$3"
+            exit 1
+        fi
+        cp "$1" "$2"
+        return
+    fi
+
     # zsh does not word-split unquoted variables by default; needed below.
     is_zsh && setopt local_options shwordsplit
 

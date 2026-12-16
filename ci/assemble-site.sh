@@ -13,10 +13,16 @@
 #   <target>/cactup                 stable alias (a convenience for manual downloads)
 #   <target>/cactup-<build>         immutable copy, what latest.json and the installer fetch
 #   <target>/cactup.sha256          "<hash>  cactup-<build>", naming that copy
+#   cactup-offline.tar.gz           all of it for a host without internet access:
+#                                   install.sh, cactup-init.sh, both targets and
+#                                   the machine database (mdb.git)
 #
 # latest.json points at the immutable path because the Pages CDN caches every
 # file independently: a client that read a fresh latest.json must never be
 # handed a stale binary under the same name (spec §17).
+#
+# The machine database is that of HEAD, with its history: the very commits
+# that publish-mdb pushes to the mdb branch, so a later sync continues there.
 #
 # Runs locally too. It touches only the paths named here, never a glob over
 # the repo (an untracked .claude/ worktree copy lives inside the checkout).
@@ -70,6 +76,9 @@ need() {
 }
 need jq
 need sha256sum
+need git
+need gzip
+need tar
 
 cp "$repo/cactup-init.sh" "$site/cactup-init.sh"
 
@@ -98,4 +107,31 @@ for target in $TARGETS; do
     jq -e --arg t "$target" '.targets[$t].path' "$site/latest.json" > /dev/null \
         || die "latest.json lacks the $target entry"
 done
+# One file, so the CDN can never serve parts of two releases. The binaries are
+# named by their checksum files, as on the site.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+off=$tmp/cactup-offline
+mkdir "$off"
+cp "$repo/cactup-init.sh" "$off/cactup-init.sh"
+cp "$repo/offline-install.sh" "$off/install.sh"
+chmod 0755 "$off/cactup-init.sh" "$off/install.sh"
+for target in $TARGETS; do
+    mkdir "$off/$target"
+    cp -p "$site/$target/cactup-$build" "$site/$target/cactup.sha256" "$off/$target/"
+done
+split=$(cd "$repo" && git subtree split -q --prefix=mdb HEAD)
+git init -q --bare --template= "$off/mdb.git"
+git -C "$repo" push -q "$off/mdb.git" "$split:refs/heads/mdb"
+# cactup reads the packs alone.
+git -C "$off/mdb.git" repack -adq
+git -C "$off/mdb.git" symbolic-ref HEAD refs/heads/mdb
+tar -C "$tmp" --sort=name --owner=0 --group=0 --numeric-owner --mtime="$date" \
+    -cf "$tmp/cactup-offline.tar" cactup-offline
+gzip -9n < "$tmp/cactup-offline.tar" > "$site/cactup-offline.tar.gz"
+printf 'assemble-site: wrote %s/cactup-offline.tar.gz (%s bytes, machine database %s)\n' \
+    "$site" "$(wc -c < "$site/cactup-offline.tar.gz" | tr -d ' ')" "$split"
+
 printf 'assemble-site: wrote %s/latest.json (build %s, mdb generation %s)\n' "$site" "$build" "$generation"

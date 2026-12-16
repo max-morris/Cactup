@@ -130,8 +130,8 @@ deleted once the install is done.
 
 For a simulation, use [`cactup bundle
 import`](sharing-simulations.html#importing-where-there-is-no-internet-access).
-cactup itself and the machine database must be on the cluster already; see
-[Offline hosts and firewalls](updating.html#offline-hosts-and-firewalls).
+cactup itself must be on the cluster already; see [Installing cactup without
+internet access](updating.html#installing-cactup-without-internet-access).
 
 ## Listing your installations
 

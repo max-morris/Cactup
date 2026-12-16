@@ -254,7 +254,8 @@ fn run() -> Res<()> {
         }
         Commands::Machine(cmd) => commands::machine::dispatch(&ctx, cmd),
         Commands::Wisdom => commands::wisdom::dispatch(&ctx),
-        Commands::Update { check, prune } => commands::update::dispatch(&ctx, check, prune),
+        Commands::Update { mdb_from: Some(source), .. } => commands::update::mdb_from(&source),
+        Commands::Update { check, prune, mdb_from: None } => commands::update::dispatch(&ctx, check, prune),
         Commands::Cache(cmd) => commands::cache::dispatch(&ctx, cmd),
     };
     drop(command_span);

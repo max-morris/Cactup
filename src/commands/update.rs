@@ -10,13 +10,27 @@ use crate::Res;
 use anyhow::{anyhow, bail, Context};
 use colored::Colorize;
 use std::ffi::OsString;
+use std::path::Path;
 
-pub fn dispatch(ctx: &Ctx, check: bool, prune: bool) -> Res<()> {
+/// The stamp of this build; a development build has nothing to update.
+fn dist_build() -> Res<Stamp> {
     let Some(me) = build_info::DIST.filter(|_| build_info::is_dist()) else {
         bail!(
             "This is a development build of cactup; update it with git pull and cargo build"
         );
     };
+    Ok(me)
+}
+
+/// `--mdb-from`: install the machine database carried by the offline archive.
+pub fn mdb_from(source: &Path) -> Res<()> {
+    dist_build()?;
+    let root = crate::CACTUP_ROOT.join("mdb");
+    crate::mdb::sync::sync_from(&root, source, build_info::MDB_GENERATION).map(|_| ())
+}
+
+pub fn dispatch(ctx: &Ctx, check: bool, prune: bool) -> Res<()> {
+    let me = dist_build()?;
     let base = update::update_url(&update::readable_db(&ctx.db)?);
     if check {
         return report(&me, &base);

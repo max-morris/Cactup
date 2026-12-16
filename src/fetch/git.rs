@@ -812,6 +812,22 @@ fn take_packs(
     commit: ObjectId,
     progress: &mut impl crate::progress::Handoff,
 ) -> Res<gix::Repository> {
+    let path = repo.path().to_owned();
+    let repo = index_packs(repo, packs, progress).context("The repository in the bundle is damaged")?;
+    if !has_commit(&repo, commit) {
+        bail!("The repository in the bundle does not hold commit {commit}");
+    }
+    record_shallow(&repo, commit)?;
+    gix::open(&path).with_context(|| format!("Failed to open '{}'", path.display()))
+}
+
+/// Copy `packs` into `repo`'s object database, indexing each from its
+/// content, and return the repo reopened.
+pub fn index_packs(
+    repo: &gix::Repository,
+    packs: &[std::path::PathBuf],
+    progress: &mut impl prodash::NestedProgress<SubProgress: 'static>,
+) -> Res<gix::Repository> {
     use gix::odb::pack;
     let pack_dir = repo.objects.store_ref().path().join("pack");
     std::fs::create_dir_all(&pack_dir).with_context(|| format!("Failed to create '{}'", pack_dir.display()))?;
@@ -833,20 +849,15 @@ fn take_packs(
         if gix::interrupt::is_triggered() {
             bail!("Interrupted");
         }
-        let written = written.context("The repository in the bundle is damaged")?;
+        let written = written.with_context(|| format!("Failed to index '{}'", path.display()))?;
         // Only guards a pack against a concurrent gc until something refers
         // to it, and HEAD does next.
         if let Some(keep) = written.keep_path {
             let _ = std::fs::remove_file(keep);
         }
     }
-    let path = repo.path().to_owned();
-    let repo = gix::open(&path).with_context(|| format!("Failed to open '{}'", path.display()))?;
-    if !has_commit(&repo, commit) {
-        bail!("The repository in the bundle does not hold commit {commit}");
-    }
-    record_shallow(&repo, commit)?;
-    gix::open(&path).with_context(|| format!("Failed to open '{}'", path.display()))
+    let path = repo.path();
+    gix::open(path).with_context(|| format!("Failed to open '{}'", path.display()))
 }
 
 /// Add to `repo`'s shallow file every commit, from `tip` back, that has a

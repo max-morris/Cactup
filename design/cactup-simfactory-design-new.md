@@ -7337,6 +7337,7 @@ latest.json                          # the version manifest below
 <target>/cactup-<build>              # immutable, what latest.json points at
 <target>/cactup.sha256               # "<sha256>  cactup-<build>"; the installer
                                      # reads it first, then fetches that file
+cactup-offline.tar.gz                # the installer for a host without network
 ```
 
 for `<target>` ∈ {`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`}.
@@ -7347,6 +7348,18 @@ for `<target>` ∈ {`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`}.
                { "path": "x86_64-unknown-linux-musl/cactup-a1b2c3d",
                  "sha256": "…", "size": 11534336 }, … } }
 ```
+
+**The offline archive.** `cactup-offline.tar.gz` unpacks to `cactup-offline/`:
+`install.sh`, `cactup-init.sh`, `<target>/{cactup-<build>,cactup.sha256}` for
+both targets, and `mdb.git`, a bare repository whose `mdb` branch is the
+commit that `publish-mdb` pushes. It is one file under a stable name: nothing
+in it can come from two releases, however the CDN caches it. `install.sh` runs
+`cactup-init.sh` with `CACTUP_UPDATE_ROOT` set to its own directory. Given a
+directory, the installer copies where it would download, and then has the build
+just installed run the hidden `cactup update --mdb-from <dir>/mdb.git` (§17.4),
+before `bin/cactup` points at that build. All else (detection, checksum,
+layout, `PATH`) is the same code. CI installs the archive in a network
+namespace without interfaces and lists the machines.
 
 Readers are lenient (unknown fields ignored); `build` must match
 `^[0-9a-f]{7,40}$` and `path` must be relative without `..`.
@@ -7440,6 +7453,12 @@ warning ("the machine database has moved to generation M; this cactup
 (generation N) keeps using the last generation-N revision. Run `cactup
 update` (if that reports up to date, a release is still propagating; retry
 later)"). Compute-node paths (D11) never open the MDB, so never sync.
+
+`cactup update --mdb-from DIR` syncs from the repository in `DIR` instead,
+with no network and no git on the host: it indexes the repository's packs into
+`repo/` and moves `refs/mdb/head` to its `mdb` branch, unless that commit is
+already in the history of the ref (an older archive never takes a newer copy
+back). Then it goes on as a fetch does, stamp included.
 
 ### 17.5 MDB generations
 
