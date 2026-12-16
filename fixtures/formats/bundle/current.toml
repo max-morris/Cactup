@@ -8,6 +8,13 @@ slug = "someone/bbh@1.2.0"
 unreviewed = true
 yanked = "wrong masses"
 
+[install]
+thornlist = "bbh.th"
+release = "master"
+description = "master (commit aaaaaaa)"
+stack = "et/bbh@1.2.0"
+contact = "https://example.org/issues"
+
 [sim-repo]
 url = "https://example.org/sims.git"
 commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -16,6 +23,12 @@ commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 url = "https://example.org/sims.git"
 commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 packs = ["repos/0/0.pack"]
+
+[[tip]]
+url = "https://example.org/sims.git"
+branch = "main"
+default = true
+commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 [[download]]
 url = "https://example.org/dist/zlib.tar.gz"

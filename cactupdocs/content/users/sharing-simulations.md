@@ -438,11 +438,13 @@ are read at, come from the bundle as they are.
 - `--no-sources` leaves the sources out. The bundle is then smaller, for a
   cluster that has an installation with the same code.
 - What a bundle does not hold is downloaded by the import.
+- A repository that the `.sim` does not pin to a commit is bundled as its branch
+  is when the bundle is made.
 - The import unpacks the bundle in your inputs directory first, so it needs room
   there for the inputs twice. A bundle that unpacks to far more than its own size
   is confirmed first, or taken with `-y`.
-- Only git repositories pinned to a commit and http(s) downloads can be
-  bundled. Other sources are refused, unless `--no-sources` leaves them out.
+- Only git repositories and http(s) downloads can be bundled. Other sources are
+  refused, unless `--no-sources` leaves them out.
 - `sim submit`, `sim run` and `install --simfile` take the `.sim` file, not a
   bundle.
 

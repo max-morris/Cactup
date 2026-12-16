@@ -753,7 +753,8 @@ pub(crate) struct InstallArgs {
     ///
     /// A release, "master" for the tip of the manifest's master branch, or a
     /// Cactarium stack: owner/stack, owner/stack@version or
-    /// owner/stack@track:range.
+    /// owner/stack@track:range. Or a bundle of one (.th.gz), made with
+    /// `cactup bundle install`.
     pub release: Option<String>,
     #[clap(long, value_name = "PATH", conflicts_with = "release", help = "Install from this thornlist file instead of a release.")]
     pub thornlist: Option<PathBuf>,
@@ -776,8 +777,8 @@ pub(crate) struct InstallArgs {
     /// install then has no inputs left to point out.
     #[clap(skip)]
     pub inputs_settled: bool,
-    /// Set by `import` of a bundle: the sources that it holds are taken from
-    /// it.
+    /// The bundle to take sources from: set by `import` of one, and by
+    /// `install` itself.
     #[clap(skip)]
     pub bundle: Option<std::sync::Arc<crate::bundle::Bundle>>,
 }
@@ -1463,6 +1464,34 @@ pub(crate) enum BundleCommand {
     /// sources at their pinned commits. Copy it to the other machine and
     /// give it to `cactup import` there. Nothing is installed here.
     Import(BundleImportArgs),
+    /// Bundle everything that `cactup install` downloads
+    ///
+    /// Writes one file holding the thornlist and its sources. A repository
+    /// that follows a branch is bundled as the branch is now. Copy the file to
+    /// the other machine and give it to `cactup install` there. Nothing is
+    /// installed here.
+    Install(BundleInstallArgs),
+}
+
+/// `cactup bundle install`.
+// §8.13
+#[derive(clap::Args, Debug)]
+pub(crate) struct BundleInstallArgs {
+    /// What to bundle (default: the most recent release)
+    ///
+    /// A release, "master" for the tip of the manifest's master branch, or a
+    /// Cactarium stack: owner/stack, owner/stack@version or
+    /// owner/stack@track:range.
+    pub release: Option<String>,
+    /// Bundle this thornlist file and its sources instead of a release.
+    #[clap(long, value_name = "PATH", conflicts_with = "release")]
+    pub thornlist: Option<PathBuf>,
+    /// Where to write it (default: <name>.th.gz in the current directory).
+    #[clap(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+    /// Overwrite the file if it exists.
+    #[clap(short, long)]
+    pub force: bool,
 }
 
 /// `cactup bundle import`.

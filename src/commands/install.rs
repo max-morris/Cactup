@@ -2,20 +2,24 @@
 
 use super::{machine, p2s, prompt_with_default, Ctx};
 use crate::args::InstallArgs;
+use crate::bundle::Bundle;
 use crate::database::CactusInstallation;
 use crate::installation::validate_root_dir;
 use crate::{manifest, shell, Res};
 use anyhow::{anyhow, bail, Context};
 use colored::Colorize;
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A `cactup install` gets its thornlist either from the manifest — a release
 /// tag or the tip of master — or (with `--thornlist`) directly from a file, a
 /// "custom installation". Everything past thornlist resolution (alias,
 /// machine, prefixes, GetComponents, symlink, DB registration) is shared.
-enum InstallSource<'repo> {
-    Release(manifest::Release<'repo>),
+pub(super) enum InstallSource {
+    /// `name` is the release as the user names it, `shown` as it is said.
+    Release { name: String, shown: String, content: String },
     Custom { path: PathBuf, content: String },
     /// A `.sim` file (§8.9): `content` is its thornlist with every pinned
     /// repo pinned by `!REPO_COMMIT`, so the ordinary fetch checks each out
@@ -25,6 +29,66 @@ enum InstallSource<'repo> {
     /// every repo the release pins pinned by `!REPO_COMMIT`; `slug` is the
     /// exact release (`owner/stack@version`, or the unpinned `@head`/`@master`).
     Stack { slug: String, content: String, contact: Option<String> },
+}
+
+impl InstallSource {
+    /// The thornlist to install.
+    pub(super) fn content(&self) -> &str {
+        match self {
+            InstallSource::Release { content, .. }
+            | InstallSource::Custom { content, .. }
+            | InstallSource::SimFile { content, .. }
+            | InstallSource::Stack { content, .. } => content,
+        }
+    }
+
+    /// The installation's default alias.
+    pub(super) fn name(&self) -> String {
+        match self {
+            InstallSource::Release { name, .. } => name.clone(),
+            InstallSource::Custom { path, .. } => {
+                path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+            }
+            InstallSource::SimFile { sim, .. } => sim.sim.name.clone(),
+            // `owner/stack@1.2.0` → `stack-1.2.0`, a valid alias.
+            InstallSource::Stack { slug, .. } => {
+                slug.rsplit('/').next().unwrap_or(slug).replace('@', "-").replace(':', "-")
+            }
+        }
+    }
+
+    /// What `bundle` ([`crate::bundle`]) installs: the source that it was made
+    /// from.
+    fn bundled(bundle: &Bundle) -> Res<InstallSource> {
+        let (install, content) = bundle.install()?;
+        Ok(match (&install.release, &install.stack) {
+            (Some(name), _) => InstallSource::Release {
+                name: name.clone(),
+                shown: install.description.clone().unwrap_or_else(|| name.clone()),
+                content,
+            },
+            (None, Some(slug)) => InstallSource::Stack { slug: slug.clone(), content, contact: install.contact.clone() },
+            // The installation records where its thornlist is.
+            (None, None) => {
+                let path = bundle.keep(&crate::CACTUP_ROOT.join("simfiles"), &install.thornlist)?;
+                InstallSource::Custom { path, content }
+            }
+        })
+    }
+}
+
+/// The bundle named by `install`'s argument, if it names one: an existing
+/// file that is gzipped. Nothing else that it takes is a file's name.
+fn bundle_file(release: &str) -> Res<Option<PathBuf>> {
+    let path = PathBuf::from(shell::expand_path(release));
+    if path.is_file() && crate::bundle::is_bundle(&path) {
+        return Ok(Some(path));
+    }
+    if [crate::bundle::INSTALL_EXTENSION, crate::bundle::EXTENSION].iter().any(|e| release.ends_with(e)) {
+        fs::metadata(&path).with_context(|| format!("Failed to find '{}'", path.display()))?;
+        bail!("'{}' is not a bundle", path.display());
+    }
+    Ok(None)
 }
 
 pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
@@ -39,102 +103,23 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         symlink_prefix,
         symlink_name,
         inputs_settled,
-        bundle,
+        mut bundle,
     } = args;
 
-    // `owner/stack[@…]` names a Cactarium stack, never a manifest release
-    // (those have no `/`).
-    let stack_source = match release.as_deref() {
-        Some(req) if req.contains('/') => Some(stack_install_source(ctx, req)?),
-        _ => None,
-    };
-    let custom = thornlist.is_some() || simfile.is_some() || stack_source.is_some();
-    let sim_source = simfile.as_deref().map(sim_install_source).transpose()?.or(stack_source);
-
-    let home_dir = std::env::home_dir().ok_or(anyhow!("Failed to determine home directory"))?;
-    let cactup_root = &crate::CACTUP_ROOT;
-
-    // Custom installs need no manifest at all; validate the thornlist file up
-    // front, before any prompting, so a missing/unreadable file fails fast.
-    let custom_thornlist = match &thornlist {
-        Some(path) => {
-            let expanded = shell::expand_path(&p2s(path.clone())?);
-            let content = fs::read_to_string(&expanded)
-                .with_context(|| format!("Failed to read thornlist '{expanded}'"))?;
-            // Carry the *expanded*, absolute path onward: it is what the alias
-            // default, the success message, and the recorded provenance all
-            // want, and a `~`-relative or cwd-relative path would be
-            // meaningless once stored in the global DB.
-            let expanded = PathBuf::from(&expanded);
-            let resolved = fs::canonicalize(&expanded).unwrap_or(expanded);
-            Some((resolved, content))
+    let source = match release.as_deref().map(bundle_file).transpose()?.flatten() {
+        Some(file) => {
+            // Asked only where there is someone to ask: install has no `-y`.
+            let interactive = !silent && std::io::stdin().is_terminal();
+            let policy = crate::inputs::SizePolicy::new(interactive, !interactive);
+            let opened = Bundle::open(&file, &crate::inputs::inputs_dir(ctx)?, &policy)?;
+            let source = InstallSource::bundled(&opened)?;
+            bundle = Some(Arc::new(opened));
+            source
         }
-        None => None,
-    };
-
-    let repo = if custom {
-        None
-    } else {
-        Some(manifest::ensure_manifest_repo(cactup_root, &ctx.globals.manifest_url)?)
-    };
-    let releases = repo.as_ref().map(manifest::get_releases).transpose()?;
-
-    // §2.3: a snapshot for the prompt-time checks; the lock is NOT held across
-    // the download/build below. The final registration re-checks under the
-    // lock in `ctx.db.update`.
-    let database = ctx.db.read()?;
-
-    // A manifest with no tags still has a master to install from, so this is
-    // only fatal when the selection would have to come from the tag list.
-    if let Some(releases) = &releases
-        && releases.is_empty()
-        && release.as_deref() != Some(manifest::MASTER)
-    {
-        println!("No releases found.");
-        return Ok(());
-    }
-
-    let symlink_prefix_default = home_dir.as_path();
-
-    let source = match (custom_thornlist, sim_source) {
-        (_, Some(source)) => source,
-        (Some((path, content)), None) => InstallSource::Custom { path, content },
-        (None, None) => {
-            let repo = repo.as_ref().unwrap();
-            let releases = releases.as_ref().unwrap();
-            // The default is always the newest *release*: master is newer, but
-            // it moves under you, so it is only ever installed on request.
-            let release_default = releases.first().map(|r| r.name.clone());
-
-            let selected = match release {
-                Some(release) => match manifest::resolve_release(repo, releases, &release)? {
-                    Some(selected) => selected,
-                    None => {
-                        println!("{}", invalid_release(&release));
-                        return Ok(());
-                    }
-                },
-                None if silent => releases[0].clone(),
-                None => loop {
-                    let release_sel = prompt_with_default(
-                        // `master` is accepted here too, and this prompt is
-                        // where an interactive user decides — the flag help
-                        // and `cactup releases` are the only other places
-                        // that say so.
-                        "Which release do you want to install (or \"master\")?",
-                        release_default.as_deref().unwrap_or(manifest::MASTER),
-                    )?;
-                    match manifest::resolve_release(repo, releases, &release_sel)? {
-                        Some(selected) => break selected,
-                        None => {
-                            println!("{}", invalid_release(&release_sel));
-                        }
-                    }
-                },
-            };
-
-            InstallSource::Release(selected)
-        }
+        None => match choose_source(ctx, release, thornlist, simfile, silent)? {
+            Some(source) => source,
+            None => return Ok(()),
+        },
     };
 
     // Read and parse the thornlist now, before any prompting: the symlink-name
@@ -142,18 +127,8 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     // fast on an unparseable thornlist before prompting the user is a
     // deliberate improvement over discovering it after every question has
     // already been answered.
-    let thorn_list: Vec<u8> = match &source {
-        InstallSource::Release(release) => {
-            release.read_file("einsteintoolkit.th")
-                   .with_context(|| format!("Failed to read einsteintoolkit.th from {}", release.describe()))?
-        }
-        InstallSource::Custom { content, .. }
-        | InstallSource::SimFile { content, .. }
-        | InstallSource::Stack { content, .. } => content.clone().into_bytes(),
-    };
-    let thorn_list_text =
-        String::from_utf8(thorn_list.clone()).with_context(|| "The source thornlist is not UTF-8")?;
-    let list = crate::thornlist::parse(&thorn_list_text)
+    let thorn_list = source.content().to_owned();
+    let list = crate::thornlist::parse(&thorn_list)
         .with_context(|| "Failed to parse the source thornlist")?;
     for w in list.warnings() {
         println!("{}", format!("Thornlist warning: {w}").yellow());
@@ -170,17 +145,14 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         );
     }
 
-    let alias_default = match &source {
-        InstallSource::Release(release) => release.name.clone(),
-        InstallSource::Custom { path, .. } => {
-            path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-        }
-        InstallSource::SimFile { sim, .. } => sim.sim.name.clone(),
-        // `owner/stack@1.2.0` → `stack-1.2.0`, a valid alias.
-        InstallSource::Stack { slug, .. } => {
-            slug.rsplit('/').next().unwrap_or(slug).replace('@', "-").replace(':', "-")
-        }
-    };
+    let alias_default = source.name();
+
+    let home_dir = std::env::home_dir().ok_or(anyhow!("Failed to determine home directory"))?;
+    let symlink_prefix_default = home_dir.as_path();
+    // §2.3: a snapshot for the prompt-time checks; the lock is NOT held across
+    // the download/build below. The final registration re-checks under the
+    // lock in `ctx.db.update`.
+    let database = ctx.db.read()?;
 
     let alias = match alias {
         Some(alias) if database.installations.contains_key(&alias) => {
@@ -414,13 +386,13 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     crate::installation::Installation::new(&alias, &install_dir).ensure_meta(&machine, &database, Some(&root))?;
 
     let release_name = match &source {
-        InstallSource::Release(release) => Some(release.name.clone()),
+        InstallSource::Release { name, .. } => Some(name.clone()),
         InstallSource::Custom { .. } | InstallSource::SimFile { .. } | InstallSource::Stack { .. } => None,
     };
     // A custom installation has no release name to show, so record the
     // thornlist it came from and let `show`/`list` name that instead.
     let source_thornlist = match &source {
-        InstallSource::Release(_) | InstallSource::SimFile { .. } | InstallSource::Stack { .. } => None,
+        InstallSource::Release { .. } | InstallSource::SimFile { .. } | InstallSource::Stack { .. } => None,
         InstallSource::Custom { path, .. } => Some(path.display().to_string()),
     };
     let (source_stack, stack_contact) = match &source {
@@ -462,8 +434,8 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
 
     let installed_root = crate::installation::cactus_root_of(&install_dir, &root);
     match &source {
-        InstallSource::Release(release) => {
-            println!("{}", format!("Success! Installed release {} into '{}'", release.describe(), installed_root.display()).bold().bright_green());
+        InstallSource::Release { shown, .. } => {
+            println!("{}", format!("Success! Installed release {shown} into '{}'", installed_root.display()).bold().bright_green());
         }
         InstallSource::Custom { path, .. } => {
             println!("{}", format!("Success! Installed custom thornlist '{}' into '{}'", path.display(), installed_root.display()).bold().bright_green());
@@ -497,6 +469,107 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     }
 
     Ok(())
+}
+
+/// What `install`'s arguments name, read: the release (asked for on the
+/// terminal unless `silent`), thornlist file, `.sim` file or Cactarium stack.
+/// `None` when there is no such release, which has been said.
+pub(super) fn choose_source(
+    ctx: &Ctx,
+    release: Option<String>,
+    thornlist: Option<PathBuf>,
+    simfile: Option<PathBuf>,
+    silent: bool,
+) -> Res<Option<InstallSource>> {
+    // `owner/stack[@…]` names a Cactarium stack, never a manifest release
+    // (those have no `/`).
+    let stack_source = match release.as_deref() {
+        Some(req) if req.contains('/') => Some(stack_install_source(ctx, req)?),
+        _ => None,
+    };
+    let custom = thornlist.is_some() || simfile.is_some() || stack_source.is_some();
+    let sim_source = simfile.as_deref().map(sim_install_source).transpose()?.or(stack_source);
+
+    // Custom installs need no manifest at all; validate the thornlist file up
+    // front, before any prompting, so a missing/unreadable file fails fast.
+    let custom_thornlist = match &thornlist {
+        Some(path) => {
+            let expanded = shell::expand_path(&p2s(path.clone())?);
+            crate::bundle::refuse(Path::new(&expanded))?;
+            let content = fs::read_to_string(&expanded)
+                .with_context(|| format!("Failed to read thornlist '{expanded}'"))?;
+            // Carry the *expanded*, absolute path onward: it is what the alias
+            // default, the success message, and the recorded provenance all
+            // want, and a `~`-relative or cwd-relative path would be
+            // meaningless once stored in the global DB.
+            let expanded = PathBuf::from(&expanded);
+            let resolved = fs::canonicalize(&expanded).unwrap_or(expanded);
+            Some((resolved, content))
+        }
+        None => None,
+    };
+
+    let repo = if custom {
+        None
+    } else {
+        Some(manifest::ensure_manifest_repo(&crate::CACTUP_ROOT, &ctx.globals.manifest_url)?)
+    };
+    let releases = repo.as_ref().map(manifest::get_releases).transpose()?;
+
+    // A manifest with no tags still has a master to install from, so this is
+    // only fatal when the selection would have to come from the tag list.
+    if let Some(releases) = &releases
+        && releases.is_empty()
+        && release.as_deref() != Some(manifest::MASTER)
+    {
+        println!("No releases found.");
+        return Ok(None);
+    }
+
+    Ok(Some(match (custom_thornlist, sim_source) {
+        (_, Some(source)) => source,
+        (Some((path, content)), None) => InstallSource::Custom { path, content },
+        (None, None) => {
+            let repo = repo.as_ref().unwrap();
+            let releases = releases.as_ref().unwrap();
+            // The default is always the newest *release*: master is newer, but
+            // it moves under you, so it is only ever installed on request.
+            let release_default = releases.first().map(|r| r.name.clone());
+
+            let selected = match release {
+                Some(release) => match manifest::resolve_release(repo, releases, &release)? {
+                    Some(selected) => selected,
+                    None => {
+                        println!("{}", invalid_release(&release));
+                        return Ok(None);
+                    }
+                },
+                None if silent => releases[0].clone(),
+                None => loop {
+                    let release_sel = prompt_with_default(
+                        // `master` is accepted here too, and this prompt is
+                        // where an interactive user decides — the flag help
+                        // and `cactup releases` are the only other places
+                        // that say so.
+                        "Which release do you want to install (or \"master\")?",
+                        release_default.as_deref().unwrap_or(manifest::MASTER),
+                    )?;
+                    match manifest::resolve_release(repo, releases, &release_sel)? {
+                        Some(selected) => break selected,
+                        None => {
+                            println!("{}", invalid_release(&release_sel));
+                        }
+                    }
+                },
+            };
+
+            let content = selected
+                .read_file("einsteintoolkit.th")
+                .with_context(|| format!("Failed to read einsteintoolkit.th from {}", selected.describe()))?;
+            let content = String::from_utf8(content).with_context(|| "The source thornlist is not UTF-8")?;
+            InstallSource::Release { name: selected.name.clone(), shown: selected.describe(), content }
+        }
+    }))
 }
 
 /// What to print for a release selector that resolved to nothing. Names
@@ -544,7 +617,7 @@ pub(crate) fn valid_alias(alias: &str) -> bool {
 /// Cactarium (§8.10) to one release, fetched with its pins and pinned into
 /// its thornlist. A range is resolved once, here: the installation records
 /// the exact release, and moving to another is an explicit refetch.
-fn stack_install_source(ctx: &Ctx, req: &str) -> Res<InstallSource<'static>> {
+fn stack_install_source(ctx: &Ctx, req: &str) -> Res<InstallSource> {
     let crate::cactarium::StackRelease { slug, text: content, unpinned, contact } =
         crate::cactarium::stack_release_text(ctx, req)?;
     if unpinned {
@@ -562,7 +635,7 @@ fn stack_install_source(ctx: &Ctx, req: &str) -> Res<InstallSource<'static>> {
 /// every download hash, and a word on what it does not pin — repos it leaves
 /// on their branch, sources that were dirty when it was exported (their
 /// edits are not in the file), a hash that names no single file.
-fn sim_install_source(path: &Path) -> Res<InstallSource<'static>> {
+fn sim_install_source(path: &Path) -> Res<InstallSource> {
     use cactup_ecosystem_common::sim::SimFile;
     let expanded = PathBuf::from(shell::expand_path(&p2s(path.to_owned())?));
     crate::bundle::refuse(&expanded)?;
