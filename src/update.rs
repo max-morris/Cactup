@@ -330,6 +330,7 @@ pub fn fetch_latest(base: &str) -> Res<Latest> {
         .get(&url)
         .send()
         .and_then(|r| r.error_for_status())
+        .map_err(crate::neterr::Failed::from)
         .with_context(|| format!("Failed to fetch {url}"))?;
     // A release manifest is a few hundred bytes; anything past a MiB is not one.
     let mut body = Vec::new();
@@ -582,9 +583,8 @@ fn apply_with(
 fn is_not_found(e: &anyhow::Error) -> bool {
     e.chain().any(|cause| {
         cause
-            .downcast_ref::<reqwest::Error>()
-            .and_then(reqwest::Error::status)
-            .is_some_and(|status| status == reqwest::StatusCode::NOT_FOUND)
+            .downcast_ref::<crate::neterr::Failed>()
+            .is_some_and(|e| e.why == crate::neterr::Why::Status(reqwest::StatusCode::NOT_FOUND))
     })
 }
 

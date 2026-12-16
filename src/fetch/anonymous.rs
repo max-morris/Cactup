@@ -102,36 +102,6 @@ enum Unchecked {
     Unreachable(String),
 }
 
-/// What went wrong with a request that got no response, in a few words
-/// built from the error's kind, never its text: reqwest's quotes the URL.
-fn failure(e: &reqwest::Error) -> String {
-    use std::io::ErrorKind;
-    if e.is_timeout() {
-        return "connection timed out".to_owned();
-    }
-    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(e);
-    while let Some(err) = source {
-        if let Some(io) = err.downcast_ref::<std::io::Error>() {
-            match io.kind() {
-                ErrorKind::ConnectionRefused => return "connection refused".to_owned(),
-                ErrorKind::TimedOut => return "connection timed out".to_owned(),
-                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => return "connection reset".to_owned(),
-                ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable => return "no route to the host".to_owned(),
-                _ => {}
-            }
-        }
-        let said = err.to_string().to_ascii_lowercase();
-        if said.contains("dns error") || said.contains("failed to lookup") || said.contains("name or service not known") {
-            return "dns lookup failed".to_owned();
-        }
-        if said.contains("certificate") || said.contains("tls") || said.contains("handshake") {
-            return "TLS handshake failed".to_owned();
-        }
-        source = err.source();
-    }
-    if e.is_connect() { "connection failed" } else { "request failed" }.to_owned()
-}
-
 /// What a probe got back: what it found, and what it saw, as a clause
 /// ("answered 401 Unauthorized", "redirected to …").
 type Response = (Outcome, String);
@@ -205,7 +175,7 @@ fn request(asked: &str, left: Duration) -> Res<Result<Response, Unchecked>> {
     let response = match client.build()?.get(parsed).send() {
         Ok(response) => response,
         Err(e) if unresolved && e.is_connect() => return Ok(Err(Unchecked::Unreachable("dns lookup failed".to_owned()))),
-        Err(e) => return Ok(Err(Unchecked::Unreachable(failure(&e)))),
+        Err(e) => return Ok(Err(Unchecked::Unreachable(crate::neterr::why(&e).to_string()))),
     };
     let status = response.status();
     let header = |name| response.headers().get(name).and_then(|v: &header::HeaderValue| v.to_str().ok());

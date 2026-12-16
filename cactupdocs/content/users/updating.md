@@ -266,9 +266,8 @@ one in the archive stays.
 ### When certificates cannot be validated
 
 Some networks inspect HTTPS traffic and present a certificate of their own,
-and some old systems lack current root certificates. cactup's downloads then
-fail with messages such as `invalid peer certificate` or, for git
-repositories, only `error sending request for url`.
+and some old systems lack current root certificates. Downloads then fail with
+`invalid certificate (unknown issuer)`.
 
 If your site has its own certificate authority, point cactup at its file. The
 validation stays on:

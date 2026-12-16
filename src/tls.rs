@@ -1,20 +1,20 @@
-//! Certificate validation, and the global `--no-validate-certs` that turns it
-//! off (spec §2.6).
+//! cactup's HTTP clients: what they are built from, and git's use of one.
+//! The global `--no-validate-certs` (spec §2.6) takes effect here.
 //!
 //! Every HTTP client of cactup starts from [`client_builder`], every gix
 //! fetch connects with [`connect`], and every gix clone passes
 //! [`configure_clone`] to `configure_connection`, so that the flag covers all
 //! of them (`every_client_honors_the_flag` in `tests/certs.rs` looks for
-//! others). Without the flag all three do what reqwest and gix do by default.
+//! others).
 //!
-//! gix has no option for this that works: `http.sslVerify` reaches only its
-//! curl backend, and its reqwest backend builds a client of its own out of
-//! reach. So the flag swaps the transport of an HTTP connection for one of
-//! ours ([`Unvalidated`]) before anything is sent on it. Newer versions of
-//! gix-transport can configure the client (`configure_client`); once cactup
-//! is on one, that replaces [`Unvalidated`].
+//! Git speaks HTTP through a transport of ours ([`GitHttp`]) instead of gix's.
+//! gix's reqwest backend builds a client of its own out of reach, so
+//! `http.sslVerify` does nothing, and it reports every request that got no
+//! answer as "error sending request for url (…)", the cause dropped. Newer
+//! versions of gix-transport can configure the client (`configure_client`).
 
 use gix::protocol::transport::client::blocking_io::{http, Transport};
+use crate::neterr::Failed;
 use gix::remote::Direction;
 use std::io::{Cursor, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,7 +69,7 @@ pub fn shared(client: &'static Shared) -> crate::Res<&'static reqwest::blocking:
 type BoxedTransport = Box<dyn Transport + Send>;
 type Connection<'a, 'repo> = gix::remote::Connection<'a, 'static, 'repo, BoxedTransport>;
 
-/// `remote.connect(Direction::Fetch)`, honoring `--no-validate-certs`.
+/// `remote.connect(Direction::Fetch)`, over [`GitHttp`] if by HTTP.
 pub fn connect<'a, 'repo>(
     remote: &'a gix::Remote<'repo>,
 ) -> Result<Connection<'a, 'repo>, gix::remote::connect::Error> {
@@ -80,7 +80,7 @@ pub fn connect<'a, 'repo>(
 
 /// For `configure_connection` of a [`gix::prepare_clone`]: [`connect`] for a
 /// connection opened by gix. (gix opens one more without asking, when a
-/// repository has a branch named `HEAD`; that one is validated.)
+/// repository has a branch named `HEAD`; that one is gix's, and validated.)
 pub fn configure_clone(
     connection: &mut gix::remote::Connection<'_, '_, '_, BoxedTransport>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -90,27 +90,24 @@ pub fn configure_clone(
 fn swap_transport(
     connection: &mut gix::remote::Connection<'_, '_, '_, BoxedTransport>,
 ) -> Result<(), gix::remote::connect::Error> {
-    if validate_certs() {
-        return Ok(());
-    }
     let (url, version) = connection.remote().sanitized_url_and_version(Direction::Fetch)?;
-    // http too: it may be redirected to https.
     if matches!(url.scheme, gix::url::Scheme::Https | gix::url::Scheme::Http) {
         *connection.transport_mut() =
-            Box::new(http::Transport::new_http(Unvalidated::default(), url, version, false));
+            Box::new(http::Transport::new_http(GitHttp::default(), url, version, false));
     }
     Ok(())
 }
 
-/// gix's HTTP transport over a client that accepts any certificate.
+/// gix's HTTP transport over a client of cactup's.
 ///
-/// Otherwise like gix's own (`gix-transport`, `http/reqwest/remote.rs`): its
-/// timeouts, its redirects (the first request only, to the same host and port
-/// or up from http to https, and the later requests go where that led) and
-/// its errors, which `fetch::retry` tells apart. A request is sent when its
-/// answer is first read, on the thread that reads it.
+/// Like gix's own (`gix-transport`, `http/reqwest/remote.rs`) in its timeouts
+/// and its redirects (the first request only, to the same host and port or up
+/// from http to https, and the later requests go where that led). A failed
+/// request is a [`Failed`] in the I/O error, for the message and for
+/// `fetch::retry`. A request is sent when its answer is first read, on the
+/// thread that reads it.
 #[derive(Default)]
-struct Unvalidated {
+struct GitHttp {
     client: Option<reqwest::blocking::Client>,
     follow: http::options::FollowRedirects,
     session: Arc<Session>,
@@ -125,7 +122,7 @@ struct Session {
     base: Mutex<Option<String>>,
 }
 
-impl Unvalidated {
+impl GitHttp {
     fn client(&mut self) -> Result<reqwest::blocking::Client, http::Error> {
         if let Some(client) = &self.client {
             return Ok(client.clone());
@@ -222,16 +219,13 @@ impl Request {
             .headers(self.headers)
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)
-            .map_err(|e| match e.status() {
-                Some(status) => {
-                    let kind = match status {
-                        reqwest::StatusCode::UNAUTHORIZED => ErrorKind::PermissionDenied,
-                        s if s.is_server_error() => ErrorKind::ConnectionAborted,
-                        _ => ErrorKind::Other,
-                    };
-                    Error::new(kind, format!("Received HTTP status {}", status.as_str()))
-                }
-                None => Error::other(e.to_string()),
+            .map_err(|e| {
+                // gix asks for credentials on `PermissionDenied`.
+                let kind = match e.status() {
+                    Some(reqwest::StatusCode::UNAUTHORIZED) => ErrorKind::PermissionDenied,
+                    _ => ErrorKind::Other,
+                };
+                Error::new(kind, Failed::with_host(e))
             })?;
         let landed = response.url().as_str();
         if landed != url {
@@ -293,7 +287,14 @@ struct Body(Arc<Mutex<Exchange>>);
 
 impl Read for Body {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("git request poisoned").response()?.read(buf)
+        let mut exchange = self.0.lock().expect("git request poisoned");
+        exchange.response()?.read(buf).map_err(|e| {
+            let kind = e.kind();
+            match e.downcast::<reqwest::Error>() {
+                Ok(e) => std::io::Error::new(kind, Failed::with_host(e)),
+                Err(e) => e,
+            }
+        })
     }
 }
 
@@ -317,7 +318,7 @@ fn readers(exchange: Arc<Mutex<Exchange>>) -> (std::io::BufReader<Head>, std::io
     (std::io::BufReader::new(head), std::io::BufReader::with_capacity(64 * 1024, Body(exchange)))
 }
 
-impl http::Http for Unvalidated {
+impl http::Http for GitHttp {
     type Headers = std::io::BufReader<Head>;
     type ResponseBody = std::io::BufReader<Body>;
     type PostBody = UploadWriter;

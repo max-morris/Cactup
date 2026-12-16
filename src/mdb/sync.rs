@@ -611,7 +611,7 @@ fn fetch_abandonable(repo: gix::Repository, url: &str, line: &Line) -> Res<(gix:
     });
     match fetched {
         Ok(fetched) => Ok(fetched),
-        Err(Stop::Failed(e)) => Err(e),
+        Err(Stop::Failed(e)) => Err(crate::neterr::of_git(e)),
         Err(Stop::Interrupted) => bail!("Interrupted"),
         Err(Stop::Stalled(stall)) => bail!("No response for {}s", stall.as_secs()),
         Err(Stop::Overran(max)) => bail!("The fetch did not finish within {} minutes", max.as_secs() / 60),

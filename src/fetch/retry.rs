@@ -14,6 +14,7 @@
 //! align (nothing in the repo moves until the pack is in), a download into a
 //! temp file the next attempt truncates. Never a checkout.
 
+use crate::neterr::Failed;
 use crate::Res;
 use std::time::{Duration, Instant};
 
@@ -94,27 +95,18 @@ fn count_down(progress: &mut impl prodash::Progress, delay: Duration, retry: usi
 
 /// Whether asking again might go differently. Decided by the first I/O or
 /// HTTP error in `error`'s chain — the bottom of a gix transport failure, or
-/// the reqwest error of a download — and `false` when there is none: an
+/// the [`Failed`] of a download — and `false` when there is none: an
 /// error that never touched the network is not one the network can fix.
 pub(crate) fn transient(error: &anyhow::Error) -> bool {
     error
         .chain()
         .find_map(|cause| {
-            if let Some(e) = cause.downcast_ref::<reqwest::Error>() {
-                return Some(transient_http(e));
+            if let Some(e) = cause.downcast_ref::<Failed>() {
+                return Some(e.why.transient());
             }
             cause.downcast_ref::<std::io::Error>().map(transient_io)
         })
         .unwrap_or(false)
-}
-
-fn transient_http(e: &reqwest::Error) -> bool {
-    match e.status() {
-        Some(status) => transient_status(status.as_u16()),
-        // No answer at all: the connection (DNS, TCP, TLS) failed or timed
-        // out, or the body broke off part way.
-        None => e.is_connect() || e.is_timeout() || e.is_request() || e.is_body(),
-    }
 }
 
 /// Request Timeout, Too Many Requests, and the server-side failures.
@@ -124,15 +116,16 @@ fn transient_status(code: u16) -> bool {
 
 fn transient_io(e: &std::io::Error) -> bool {
     use std::io::ErrorKind::*;
-    // reqwest's blocking body reader reports a failed read this way.
-    if let Some(e) = e.get_ref().and_then(|inner| inner.downcast_ref::<reqwest::Error>()) {
-        return transient_http(e);
+    // A request made for git (`crate::tls`).
+    if let Some(e) = e.get_ref().and_then(|inner| inner.downcast_ref::<Failed>()) {
+        return e.why.transient();
     }
     match e.kind() {
         TimedOut | ConnectionReset | ConnectionAborted | ConnectionRefused | NotConnected | BrokenPipe
         | UnexpectedEof | Interrupted | HostUnreachable | NetworkUnreachable | NetworkDown => true,
-        // gix's reqwest transport flattens a failed request into a message
-        // under `Other` (gix-transport, `http/reqwest/remote.rs`): "Received
+        // gix's own HTTP transport, which a clone falls back on when a
+        // repository has a branch named `HEAD` (`crate::tls`), flattens a
+        // failed request into a message under `Other` (gix-transport, `http/reqwest/remote.rs`): "Received
         // HTTP status 404" for a status it gives no kind of its own (401 is
         // `PermissionDenied`, 5xx `ConnectionAborted`), and the reqwest
         // error's own text — "error sending request for url (…)", whatever
