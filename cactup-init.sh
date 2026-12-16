@@ -338,7 +338,7 @@ main() {
         printf '%s\n' "To update cactup, install a newer cactup-offline.tar.gz." >&2
         return 0
     fi
-    printf '%s\n' "then run 'cactup releases' to see available Einstein Toolkit releases." >&2
+    printf '%s\n' "then run 'cactup${CACTUP_NO_VALIDATE_CERTS:+ --no-validate-certs} releases' to see available Einstein Toolkit releases." >&2
     printf '\n' >&2
     printf '%s\n' "Documentation: ${CACTUP_UPDATE_ROOT}/" >&2
     printf '%s\n' "cactup keeps itself up to date: ${CACTUP_UPDATE_ROOT}/users/updating.html" >&2
@@ -650,6 +650,7 @@ downloader() {
     local _err
     local _status
     local _secure=yes
+    local _insecure="$CACTUP_NO_VALIDATE_CERTS"
     case "$1" in
         http://127.0.0.1 | http://127.0.0.1[:/]* | http://localhost | http://localhost[:/]* | 'http://[::1]' | 'http://[::1]'[:/]*)
             _secure=no
@@ -671,7 +672,7 @@ downloader() {
     if [ "$_dld" = curl ]; then
         if [ "$_secure" = yes ]; then
             _err=$(curl --proto '=https' --tlsv1.2 --silent --show-error --fail \
-                        ${CACTUP_NO_VALIDATE_CERTS:+--insecure} --location "$1" --output "$2" 2>&1)
+                        ${_insecure:+--insecure} --location "$1" --output "$2" 2>&1)
         else
             _err=$(curl --silent --show-error --fail --location "$1" --output "$2" 2>&1)
         fi
@@ -691,12 +692,12 @@ downloader() {
         elif [ "$(wget -V 2>&1 | head -2 | tail -1 | cut -f1 -d' ')" = "BusyBox" ]; then
             warn "using the BusyBox version of wget; not enforcing TLS v1.2, this is potentially less secure"
             # Builds without the option never validate.
-            wget --help 2>&1 | grep -q no-check-certificate || CACTUP_NO_VALIDATE_CERTS=""
-            _err=$(wget ${CACTUP_NO_VALIDATE_CERTS:+--no-check-certificate} "$1" -O "$2" 2>&1)
+            wget --help 2>&1 | grep -q no-check-certificate || _insecure=""
+            _err=$(wget ${_insecure:+--no-check-certificate} "$1" -O "$2" 2>&1)
             _status=$?
         else
             _err=$(wget --https-only --secure-protocol=TLSv1_2 \
-                        ${CACTUP_NO_VALIDATE_CERTS:+--no-check-certificate} "$1" -O "$2" 2>&1)
+                        ${_insecure:+--no-check-certificate} "$1" -O "$2" 2>&1)
             _status=$?
         fi
         if [ -n "$_err" ]; then

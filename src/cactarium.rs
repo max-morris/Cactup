@@ -61,13 +61,13 @@ const CONNECT: std::time::Duration = std::time::Duration::from_secs(30);
 /// stall of its body, rather than reqwest's 30 s default (blocking reqwest's
 /// timeout bounds the whole wait for the head). Every other request uses the
 /// shared download client and its 30 s.
-static PATIENT: std::sync::LazyLock<reqwest::blocking::Client> = std::sync::LazyLock::new(|| {
-    crate::tls::client_builder()
-        .user_agent(crate::build_info::USER_AGENT)
-        .timeout(WAIT)
-        .connect_timeout(CONNECT)
-        .build()
-        .expect("failed to build the HTTP client")
+static PATIENT: crate::tls::Shared = crate::tls::Shared::new(|| {
+    crate::tls::build(
+        crate::tls::client_builder()
+            .user_agent(crate::build_info::USER_AGENT)
+            .timeout(WAIT)
+            .connect_timeout(CONNECT),
+    )
 });
 
 /// Ctrl-C while a request was in flight: it may have reached the server.
@@ -193,8 +193,8 @@ impl Client {
         Client { stop, ..self }
     }
 
-    fn http(&self) -> &'static reqwest::blocking::Client {
-        if self.patient { &PATIENT } else { crate::fetch::download::client() }
+    fn http(&self) -> Res<&'static reqwest::blocking::Client> {
+        if self.patient { crate::tls::shared(&PATIENT) } else { crate::fetch::download::client() }
     }
 
     /// This client, giving up on any request, its whole answer read, after
@@ -220,7 +220,7 @@ impl Client {
     /// still holds.
     pub fn resolve(&self, req: &str, kind: &str) -> Res<Resolution> {
         let url = format!("{}?req={}&kind={}", self.url("/resolve"), query_escape(req), query_escape(kind));
-        let answer = self.send(self.http().get(&url))?;
+        let answer = self.send(self.http()?.get(&url))?;
         let unreviewed = answer.unreviewed();
         let resolution = Resolution { resolved: answer.json()?, unreviewed };
         self.refuse_unasked(resolution.awaits_review(), &resolution.slug)?;
@@ -231,7 +231,7 @@ impl Client {
     /// server's headers say about it.
     pub fn stack_release(&self, owner: &str, name: &str, version: &str) -> Res<StackResponse> {
         let url = self.url(&format!("/stacks/{owner}/{name}/releases/{version}"));
-        let response = self.send(self.http().get(&url))?;
+        let response = self.send(self.http()?.get(&url))?;
         let flag = |header: &str| response.headers().get(header).map(|v| v.as_bytes() == b"true");
         let unpinned = flag(UNPINNED_HEADER).unwrap_or(false);
         // A tip without the trust header (a registry that predates it, or
@@ -252,14 +252,14 @@ impl Client {
 
     pub fn package_versions(&self, owner: &str, name: &str) -> Res<PackageVersions> {
         let url = self.url(&format!("/packages/{owner}/{name}/versions"));
-        Ok(self.asked_for_only(self.send(self.http().get(&url))?.json()?))
+        Ok(self.asked_for_only(self.send(self.http()?.get(&url))?.json()?))
     }
 
     /// [`Client::package_versions`], or `None` when Cactarium has no
     /// such package.
     pub fn package_versions_if_any(&self, owner: &str, name: &str) -> Res<Option<PackageVersions>> {
         let url = self.url(&format!("/packages/{owner}/{name}/versions"));
-        self.send_found(self.http().get(&url), &[reqwest::StatusCode::NOT_FOUND])?.ok().map(Answer::json).transpose().map(|v| v.map(|v| self.asked_for_only(v)))
+        self.send_found(self.http()?.get(&url), &[reqwest::StatusCode::NOT_FOUND])?.ok().map(Answer::json).transpose().map(|v| v.map(|v| self.asked_for_only(v)))
     }
 
     /// A package read at something no published version names: a branch
@@ -269,7 +269,7 @@ impl Client {
     /// package or cannot find that commit in its repository.
     pub fn package_at_if_any(&self, owner: &str, name: &str, at: &str) -> Res<Option<(PackageVersion, bool)>> {
         let url = self.url(&format!("/packages/{owner}/{name}/versions/{at}"));
-        let Ok(response) = self.send_found(self.http().get(&url), &[reqwest::StatusCode::NOT_FOUND])? else {
+        let Ok(response) = self.send_found(self.http()?.get(&url), &[reqwest::StatusCode::NOT_FOUND])? else {
             return Ok(None);
         };
         let untrusted = response.headers().get(UNTRUSTED_HEADER).is_none_or(|v| v.as_bytes() == b"true");
@@ -288,7 +288,7 @@ impl Client {
     pub fn read_packages(&self, request: &ReadRequest) -> Res<ReadAnswer> {
         request.validate().map_err(|e| anyhow!("Cannot ask Cactarium to read these packages: {e}"))?;
         let body = serde_json::to_vec(request).context("Failed to encode the read request")?;
-        let post = self.http().post(self.url("/packages/read")).header("content-type", "application/json").body(body);
+        let post = self.http()?.post(self.url("/packages/read")).header("content-type", "application/json").body(body);
         let response = self.send_found(post, MISSING_ROUTE)?.map_err(|m| self.missing("/packages/read", m))?;
         let mut answer: ReadAnswer = response.json().map_err(|e| UnusableAnswer(format!("{e:#}")))?;
         if !self.unreviewed {
@@ -334,7 +334,7 @@ impl Client {
             let request = LookupRequest { pins: chunk_pins.to_vec(), downloads: chunk_downloads.to_vec() };
             request.validate().map_err(|e| anyhow!("Cannot ask Cactarium about these repos: {e}"))?;
             let body = serde_json::to_vec(&request).context("Failed to encode the lookup request")?;
-            let request = self.http()
+            let request = self.http()?
                 .post(self.url("/lookup"))
                 .header("content-type", "application/json")
                 .body(body);
@@ -390,7 +390,7 @@ impl Client {
             .to_query_string()
             .map_err(|e| anyhow!("Cannot ask Cactarium what provides {need}: {e}"))?;
         let url = format!("{}?{query}", self.url("/providers"));
-        let response = self.send_found(self.http().get(&url), MISSING_ROUTE)?.map_err(|m| self.missing("/providers", m))?;
+        let response = self.send_found(self.http()?.get(&url), MISSING_ROUTE)?.map_err(|m| self.missing("/providers", m))?;
         response.json()
     }
 
@@ -420,7 +420,7 @@ impl Client {
     /// Every release of a stack, each with whether it has been yanked.
     pub fn stack_releases(&self, owner: &str, name: &str) -> Res<StackReleases> {
         let url = self.url(&format!("/stacks/{owner}/{name}/releases"));
-        self.send(self.http().get(&url))?.json()
+        self.send(self.http()?.get(&url))?.json()
     }
 
     /// Whether `version` of package or stack `owner/name` has been yanked
@@ -458,7 +458,7 @@ impl Client {
         if let Some(sim) = sim {
             url.push_str(&format!("?{SIM_QUERY}={}", query_escape(sim)));
         }
-        let response = self.send(self.http().get(&url))?;
+        let response = self.send(self.http()?.get(&url))?;
         // `unreviewed` is what `/resolve` said, and it chose `dest`: a download that says
         // otherwise would put unreviewed bytes where the offline fallback reads.
         if response.unreviewed() && !unreviewed {
@@ -500,7 +500,7 @@ impl Client {
             Some(v) => format!("/sims/{owner}/{name}?version={}", query_escape(v)),
             None => format!("/sims/{owner}/{name}"),
         };
-        let request = self.http()
+        let request = self.http()?
             .post(self.url(&path))
             .bearer_auth(token)
             .header("content-type", "application/toml")
@@ -513,7 +513,7 @@ impl Client {
     /// the review it has (409), which is no error.
     pub fn submit_download(&self, token: &str, submission: &DownloadSubmission) -> Res<Submitted> {
         let body = serde_json::to_vec(submission).context("Failed to encode the submission")?;
-        let request = self.http()
+        let request = self.http()?
             .post(self.url("/downloads"))
             .bearer_auth(token)
             .header("content-type", "application/json")
@@ -541,7 +541,7 @@ impl Client {
     ) -> Res<Published> {
         let token = token_for(&self.base)?;
         let body = serde_json::to_vec(request).context("Failed to encode the release request")?;
-        let request = self.http()
+        let request = self.http()?
             .post(self.url(&format!("/stacks/{owner}/{name}/releases")))
             .bearer_auth(token)
             .header("content-type", "application/json")
@@ -553,7 +553,7 @@ impl Client {
     /// repository for new release tags now, rather than at its next poll.
     pub fn refresh(&self, owner: &str, name: &str) -> Res<Refreshed> {
         let token = token_for(&self.base)?;
-        let request = self.http()
+        let request = self.http()?
             .post(self.url(&format!("/packages/{owner}/{name}/refresh")))
             .bearer_auth(token);
         self.send_change(request, "the refresh")?.json()
@@ -563,7 +563,7 @@ impl Client {
     /// user may publish under.
     pub fn whoami(&self) -> Res<WhoAmI> {
         let token = token_for(&self.base)?;
-        let request = self.http().get(self.url("/whoami")).bearer_auth(token);
+        let request = self.http()?.get(self.url("/whoami")).bearer_auth(token);
         match self.send_found(request, MISSING_ROUTE)? {
             Ok(answer) => answer.json(),
             Err(_) => bail!("Cactarium at {} is too old to say who you are (it has no /whoami)", self.base),
@@ -576,7 +576,7 @@ impl Client {
     pub fn register(&self, request: &RegisterRequest) -> Res<Registered> {
         let token = token_for(&self.base)?;
         let body = serde_json::to_vec(request).context("Failed to encode the registration")?;
-        let post = self.http()
+        let post = self.http()?
             .post(self.url("/repos"))
             .bearer_auth(token)
             .header("content-type", "application/json")
@@ -1315,7 +1315,7 @@ mod tests {
         let (base, heads) = serve_with(1, |_| ("404 Not Found", "api-generation: 1\r\n".into(), b"{}".to_vec()));
         TEST_TOKENS.lock().unwrap().insert(base.clone(), "cactarium_secret".into());
         let own = Client::at(&base).including_unreviewed(true);
-        let _ = own.send(own.http().get(own.url("/x")).bearer_auth("cactarium_own"));
+        let _ = own.send(own.http().unwrap().get(own.url("/x")).bearer_auth("cactarium_own"));
         let head = heads.join().unwrap()[0].to_ascii_lowercase();
         assert!(head.contains("include-unreviewed: true") && head.contains("bearer cactarium_own"), "{head}");
         assert!(!head.contains("cactarium_secret"), "{head}");
@@ -1455,9 +1455,9 @@ mod tests {
         });
         TEST_TOKENS.lock().unwrap().insert(base.clone(), "cactarium_one".into());
         let client = Client::at(&base).including_unreviewed(true);
-        let _ = client.send(client.http().get(client.url("/first")));
+        let _ = client.send(client.http().unwrap().get(client.url("/first")));
         TEST_TOKENS.lock().unwrap().insert(base.clone(), "cactarium_two".into());
-        let _ = client.send(client.http().get(client.url("/second")));
+        let _ = client.send(client.http().unwrap().get(client.url("/second")));
         let heads = heads.join().unwrap();
         assert!(heads[0].to_ascii_lowercase().contains("authorization: bearer cactarium_one"), "{}", heads[0]);
         assert!(heads[1].to_ascii_lowercase().contains("authorization: bearer cactarium_one"), "{}", heads[1]);
@@ -1967,7 +1967,7 @@ mod tests {
     }
 
     fn http_post(client: &Client) -> reqwest::blocking::RequestBuilder {
-        client.http().post(client.url("/packages/et/x/refresh"))
+        client.http().unwrap().post(client.url("/packages/et/x/refresh"))
     }
 
     /// A package that cannot be read there, refusals to serve, rate limits

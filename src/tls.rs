@@ -41,6 +41,31 @@ pub fn client_builder() -> reqwest::blocking::ClientBuilder {
     if validate_certs() { builder } else { builder.tls_danger_accept_invalid_certs(true) }
 }
 
+/// A client used for the whole run, or why it could not be built.
+pub type Shared = std::sync::LazyLock<Result<reqwest::blocking::Client, String>>;
+
+/// For a [`Shared`]'s initializer.
+pub fn build(builder: reqwest::blocking::ClientBuilder) -> Result<reqwest::blocking::Client, String> {
+    builder.build().map_err(|e| {
+        let said = format!("{:#}", anyhow::Error::new(e));
+        // rustls-platform-verifier's words, for a `SSL_CERT_FILE` that names
+        // no certificates or a system without any.
+        if !said.contains("No CA certificates were loaded") {
+            return format!("Failed to set up HTTPS: {said}");
+        }
+        let hint = if std::env::var_os("SSL_CERT_FILE").is_some() || std::env::var_os("SSL_CERT_DIR").is_some() {
+            "Check SSL_CERT_FILE and SSL_CERT_DIR."
+        } else {
+            "Install the system's CA certificates, or set SSL_CERT_FILE."
+        };
+        format!("No CA certificates found.\n{hint}")
+    })
+}
+
+pub fn shared(client: &'static Shared) -> crate::Res<&'static reqwest::blocking::Client> {
+    client.as_ref().map_err(|e| anyhow::anyhow!(e.clone()))
+}
+
 type BoxedTransport = Box<dyn Transport + Send>;
 type Connection<'a, 'repo> = gix::remote::Connection<'a, 'static, 'repo, BoxedTransport>;
 
@@ -212,7 +237,8 @@ impl Request {
         if landed != url {
             let base = landed
                 .strip_suffix(self.tail.as_str())
-                .ok_or_else(|| Error::other(format!("Redirected to {landed}, which is no git repository URL")))?;
+                // Permanent for `fetch::retry`, unlike an error of kind `Other`.
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, format!("Redirected to {landed}, which is not a git repository")))?;
             *self.session.base.lock().expect("git session poisoned") = Some(base.to_owned());
         }
         Ok(response)
@@ -326,5 +352,25 @@ impl http::Http for Unvalidated {
             self.follow = config.follow_redirects;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where git may be redirected: never to another host, and never down to
+    /// http.
+    #[test]
+    fn redirects_stay_on_the_server() {
+        let same = |a: &str, b: &str| same_server(&a.parse().unwrap(), &b.parse().unwrap());
+        assert!(same("https://h/a", "https://h/b"));
+        assert!(same("https://h/a", "https://h:443/b"));
+        assert!(same("http://h/a", "https://h/b"));
+        assert!(same("http://h:8080/a", "https://h:8080/b"));
+        assert!(!same("https://h/a", "http://h/a"));
+        assert!(!same("https://h/a", "https://other/a"));
+        assert!(!same("https://h/a", "https://h:444/a"));
+        assert!(!same("http://h/a", "https://h:444/a"));
     }
 }

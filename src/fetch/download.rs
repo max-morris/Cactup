@@ -26,7 +26,6 @@
 use crate::thornlist::{Component, ComponentType};
 use anyhow::{anyhow, bail, Context};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 /// The `User-Agent` every cactup download presents. reqwest sends none by
 /// default, and a bare request is not merely impolite: some mirrors reject
@@ -43,15 +42,10 @@ const USER_AGENT: &str = crate::build_info::USER_AGENT;
 /// what lets them reuse a connection instead of repeating a TLS handshake
 /// per file — and it builds rustls' root store once rather than per URL.
 ///
-/// A failure here means the process cannot speak HTTPS at all (no usable TLS
-/// backend), which no individual download could recover from, so it panics
-/// rather than making every call site carry the error.
-static CLIENT: LazyLock<reqwest::blocking::Client> = LazyLock::new(|| {
-    crate::tls::client_builder()
-        .user_agent(USER_AGENT)
-        .build()
-        .expect("failed to build the HTTP client")
-});
+/// A failure here means the process cannot speak HTTPS at all (no CA
+/// certificates, say): [`client`] then fails each time.
+static CLIENT: crate::tls::Shared =
+    crate::tls::Shared::new(|| crate::tls::build(crate::tls::client_builder().user_agent(USER_AGENT)));
 
 /// Download one http/https component into `<install_root>/<target>/`,
 /// overwriting whatever is already there (refetch semantics: downloads are
@@ -122,7 +116,7 @@ pub fn download_component(
             .with_context(|| format!("Failed to create '{}'", tmp_path.display()))?;
         match bundled {
             Some(file) => copy_to(file, &mut tmp_file, progress),
-            None => download_to(client(), &fetch_url, &mut tmp_file, progress).map(drop),
+            None => download_to(client()?, &fetch_url, &mut tmp_file, progress).map(drop),
         }
     })?;
     // `!CHECKSUM_SHA256`: a download that is not what the list pins never
@@ -157,8 +151,8 @@ pub struct Downloaded {
 
 /// The shared download client ([`CLIENT`]): cactup's `User-Agent` and
 /// reqwest's default 30 s timeout on each connect, read and write.
-pub(crate) fn client() -> &'static reqwest::blocking::Client {
-    &CLIENT
+pub(crate) fn client() -> crate::Res<&'static reqwest::blocking::Client> {
+    crate::tls::shared(&CLIENT)
 }
 
 /// GET `url` with `client` and stream the body into `dest`, returning the

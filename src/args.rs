@@ -353,8 +353,8 @@ pub(crate) struct GlobalOpts {
     ///
     /// Like `curl -k`, for every connection made by this command, updates of
     /// cactup itself included. Anyone on the network path can then change
-    /// the code that you download, or read your Cactarium token. svn and hg
-    /// are told the same; darcs has no such option.
+    /// the code that you download, and read your Cactarium token and git
+    /// passwords. svn and hg are told the same; darcs has no such option.
     #[clap(long, global = true)]
     pub no_validate_certs: bool,
 }

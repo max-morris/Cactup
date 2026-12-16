@@ -13,10 +13,14 @@ const CACTUP: &str = env!("CARGO_BIN_EXE_cactup");
 /// in 2000 only; the key protects nothing.
 const CERT: &[u8] = include_bytes!("certs/cert.der");
 const KEY: &[u8] = include_bytes!("certs/key.der");
+const PASSWORD: &str = "pw-of-the-test";
+/// `me:` and [`PASSWORD`].
+const BASIC: &str = "Basic bWU6cHctb2YtdGhlLXRlc3Q=";
 const FLAG: &str = "--no-validate-certs";
 
 /// Serves the git repositories under `root` (through `git http-backend`), and
-/// any other file there as it is. `/moved/<path>` redirects to `/<path>`.
+/// any other file there as it is. `/moved/<path>` redirects to `/<path>` and
+/// `/login/…` to a page; `/private/…` wants [`PASSWORD`].
 struct Server {
     url: String,
     asked: Arc<Mutex<Vec<String>>>,
@@ -82,6 +86,10 @@ fn answer(stream: Tls, root: &Path, log: &Mutex<Vec<String>>) -> std::io::Result
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
     let (head, body) = if let Some(to) = target.strip_prefix("/moved/") {
         (format!("302 Found\r\nLocation: /{to}"), Vec::new())
+    } else if target.starts_with("/login/") {
+        ("302 Found\r\nLocation: /signin".to_owned(), Vec::new())
+    } else if target.starts_with("/private/") && header("authorization") != BASIC {
+        ("401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"".to_owned(), Vec::new())
     } else if path.contains(".git/") {
         let mut git = Command::new("git")
             .arg("http-backend")
@@ -159,16 +167,25 @@ impl World {
     }
 
     fn cactup(&self, args: &[&str]) -> Output {
-        Command::new(CACTUP)
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(CACTUP);
+        command
             .args(["--mdb-path", concat!(env!("CARGO_MANIFEST_DIR"), "/mdb"), "--machine", "generic"])
             .args(args)
             .current_dir(self.home.path())
             .env("HOME", self.home.path())
             .env("CACTUP_HOME", self.home.path().join("cactup"))
             .env("NO_PROXY", "*")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("XDG_CONFIG_HOME")
+            // cargo sets both for what it runs.
+            .env_remove("SSL_CERT_FILE")
+            .env_remove("SSL_CERT_DIR")
+            .stdin(Stdio::null());
+        command
     }
 
     /// `args` fails on the certificate, and nothing is asked of the server.
@@ -251,8 +268,72 @@ fn a_thornlist_is_installed_and_refetched() {
     assert_eq!(read("README"), "newer");
 }
 
+/// A private repository: the server asks who is there, and git's stored
+/// password is given.
+#[test]
+fn a_repository_behind_a_password() {
+    let w = World::new();
+    let manifest = repo(w.root.path(), "private/m.git", "master", &[("einsteintoolkit.th", "!CRL_VERSION = 1.0\n")]);
+    git(&manifest, &["tag", "ET_2026_05_v0"]);
+    let host = w.server.url.strip_prefix("https://").unwrap();
+    std::fs::write(w.home.path().join("creds"), format!("https://me:{PASSWORD}@{host}\n")).unwrap();
+    let helper = format!("[credential]\n\thelper = store --file={}\n", w.home.path().join("creds").display());
+    std::fs::write(w.home.path().join(".gitconfig"), helper).unwrap();
+    let url = format!("{}/private/m.git", w.server.url);
+    let (_, said) = w.accepts(&["--manifest-url", &url, "releases", "--all"]);
+    assert!(said.contains("ET_2026_05_v0"), "{said}");
+}
+
+/// A redirect to a page that is no repository fails at once, as without the
+/// flag: asking again cannot help.
+#[test]
+fn a_redirect_to_a_login_page_is_not_retried() {
+    let w = World::new();
+    std::fs::write(w.root.path().join("signin"), "<html>").unwrap();
+    let url = format!("{}/login/m.git", w.server.url);
+    let out = w.cactup(&[FLAG, "--manifest-url", &url, "releases"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("is not a git repository"), "{err}");
+    assert_eq!(w.server.asked().len(), 2, "the request and its redirect: {err}");
+}
+
+/// Both clients that speak to Cactarium.
+#[test]
+fn cactarium_is_asked() {
+    let w = World::new();
+    let knob = format!("cactarium-url={}", w.server.url);
+    for args in [["-K", &knob, "install", "o/s", "--silent"].as_slice(), &["-K", &knob, "import", "o/n"]] {
+        let out = w.cactup(args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains("certificate"), "{err}");
+        assert_eq!(w.server.asked(), Vec::<String>::new());
+        // No Cactarium lives there, so it fails either way; but it was asked.
+        let out = w.cactup(&[&[FLAG], args].concat());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!w.server.asked().is_empty() && !err.contains("certificate"), "{err}");
+    }
+}
+
+/// `SSL_CERT_FILE` naming nothing is an error that says so, not a panic, and
+/// no matter with the flag.
+#[test]
+fn no_ca_certificates() {
+    let w = World::new();
+    let knob = format!("cactarium-url={}", w.server.url);
+    let run = |args: &[&str]| {
+        let out = w.command(args).env("SSL_CERT_FILE", "/nonexistent").output().unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let err = run(&["-K", &knob, "install", "o/s", "--silent"]);
+    assert!(err.contains("No CA certificates found.\nCheck SSL_CERT_FILE") && !err.contains("panicked"), "{err}");
+    run(&[FLAG, "-K", &knob, "install", "o/s", "--silent"]);
+    assert!(!w.server.asked().is_empty());
+}
+
 /// Nothing in cactup opens a connection around `src/tls.rs`, which is what
-/// makes the flag cover everything.
+/// makes the flag cover everything: elsewhere, the ways to make a client or
+/// to connect a gix remote are not to be named at all, and each gix clone is
+/// configured.
 #[test]
 fn every_client_honors_the_flag() {
     fn walk(dir: &Path, found: &mut Vec<String>) {
@@ -260,22 +341,33 @@ fn every_client_honors_the_flag() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 walk(&path, found);
-            } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("src/tls.rs") {
-                let text = std::fs::read_to_string(&path).unwrap();
-                // Not the tests' own, at the end of a file.
-                let code: Vec<&str> = text.lines().take_while(|l| l.trim() != "mod tests {").collect();
-                for (i, line) in code.iter().enumerate().filter(|(_, l)| !l.trim_start().starts_with("//")) {
-                    let direct = ["Client::builder()", "Client::new()", "reqwest::blocking::get(", ".connect(Direction", ".connect(gix"]
-                        .iter()
-                        .any(|s| line.contains(s))
-                        && !line.contains("Client::new(&");
-                    // The call follows within the statement.
-                    let clone = line.contains("gix::prepare_clone(")
-                        && !code[i..code.len().min(i + 12)].iter().any(|l| l.contains("tls::configure_clone"));
-                    if direct || clone {
-                        found.push(format!("{}:{}: {}", path.display(), i + 1, line.trim()));
-                    }
+                continue;
+            }
+            let test = path.file_name().is_some_and(|n| n.to_string_lossy().contains("tests"));
+            if path.extension().is_none_or(|e| e != "rs") || test || path.ends_with("src/tls.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            // Not the tests' own, at the end of a file.
+            let code: Vec<&str> = (text.lines())
+                .take_while(|l| !l.trim().ends_with("mod tests {"))
+                .map(|l| l.split("//").next().unwrap())
+                .collect();
+            let (mut clones, mut configured) = (0, 0);
+            for (i, line) in code.iter().enumerate() {
+                let makes = ["ClientBuilder::", "Client::builder", "reqwest::Client", "blocking::Client::new", "blocking::get", "PrepareFetch"];
+                let named = makes.iter().any(|s| line.contains(s))
+                    || line.contains(".connect(")
+                    || line.contains("to_connection")
+                    || line.contains("use reqwest::blocking");
+                if named {
+                    found.push(format!("{}:{}: {}", path.display(), i + 1, line.trim()));
                 }
+                clones += line.matches("prepare_clone").count();
+                configured += line.matches(".configure_connection(crate::tls::configure_clone)").count();
+            }
+            if clones != configured {
+                found.push(format!("{}: {clones} clones, {configured} configured", path.display()));
             }
         }
     }

@@ -111,7 +111,8 @@ fn hash_download(url: &str) -> Res<(String, u64)> {
     let owned = url.to_owned();
     std::thread::spawn(move || {
         let mut hashing = Hashing(aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256));
-        let got = crate::fetch::download::download_to(crate::fetch::download::client(), &owned, &mut hashing, &mut line)
+        let got = crate::fetch::download::client()
+            .and_then(|client| crate::fetch::download::download_to(client, &owned, &mut hashing, &mut line))
             .map_err(|e| anyhow!(crate::fetch::git::scrub(&format!("{e:#}"), &owned)));
         let hex: String = hashing.0.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
         let _ = send.send((got.map(|size| (hex, size)), line));

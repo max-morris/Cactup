@@ -142,15 +142,13 @@ fn redirect_policy() -> reqwest::redirect::Policy {
 /// the component downloads' one, which follows redirects as reqwest does by
 /// default (thornlists may name plain-http mirrors). A failure to build it
 /// means the process cannot speak HTTPS at all, as for that one.
-fn download_client() -> &'static reqwest::blocking::Client {
-    static CLIENT: std::sync::LazyLock<reqwest::blocking::Client> = std::sync::LazyLock::new(|| {
-        crate::tls::client_builder()
-            .user_agent(build_info::USER_AGENT)
-            .redirect(redirect_policy())
-            .build()
-            .expect("failed to build the HTTP client")
+fn download_client() -> Res<&'static reqwest::blocking::Client> {
+    static CLIENT: crate::tls::Shared = crate::tls::Shared::new(|| {
+        crate::tls::build(
+            crate::tls::client_builder().user_agent(build_info::USER_AGENT).redirect(redirect_policy()),
+        )
     });
-    &CLIENT
+    crate::tls::shared(&CLIENT)
 }
 
 /// Knob validator (§5): `mdb-url` is anything git can fetch from (an
@@ -515,7 +513,7 @@ fn apply_with(
     line.phase(format!("downloading {}", latest.build));
     let url = format!("{base}/{}", entry.path);
     let size = match crate::fetch::download::download_to(
-        download_client(),
+        download_client()?,
         &url,
         download.as_file_mut(),
         line,

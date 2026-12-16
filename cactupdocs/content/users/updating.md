@@ -287,7 +287,8 @@ cactup --no-validate-certs install
 This works like `curl -k`, with every command, and covers everything that the
 command fetches: git repositories, downloads, Cactarium, the machine database
 and updates of cactup itself. **Anyone between you and the server can then
-replace the code that you build and run, and read your Cactarium token.**
+replace the code that you build and run, and read your Cactarium token and the
+passwords that git has stored for you.**
 Checksums and commits recorded in a simulation or stack are still checked.
 Subversion needs version 1.9 or later for this, and darcs components are
 still validated, since darcs has no such option.
