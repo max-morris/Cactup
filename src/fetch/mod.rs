@@ -654,6 +654,17 @@ fn left_as_it_was(item: &GitRepoPlan, unasked: &Unasked, label: &str, fetched: O
 /// before everything is done, links and libraries included, fails it with
 /// [`Interrupted`], never an `Ok`.
 pub fn execute(plan: &Plan, install_root: &Path) -> Res<ExecReport> {
+    execute_from(plan, install_root, None)
+}
+
+/// [`execute`], taking each pinned commit and download held by `bundle` from
+/// it instead of the network. What it does not hold is fetched as ever.
+pub fn execute_from(
+    plan: &Plan,
+    install_root: &Path,
+    bundle: Option<&crate::bundle::Bundle>,
+) -> Res<ExecReport> {
+    let packs = |commit: gix::ObjectId| bundle.map_or(&[][..], |b| b.packs(&commit.to_string()));
     enum Work<'p> {
         Git(&'p GitRepoPlan),
         Download(&'p Component),
@@ -781,10 +792,10 @@ pub fn execute(plan: &Plan, install_root: &Path) -> Res<ExecReport> {
                         let outcome = match (&item.action, item.branch.as_deref(), item.commit) {
                             _ if untried => Err(anyhow::anyhow!("not tried: its remote did not answer")),
                             (GitAction::Clone, branch, Some(commit)) => {
-                                git::clone_pinned(&item.url, branch, commit, &item.dir, &mut line)
+                                git::clone_pinned(&item.url, branch, commit, &item.dir, packs(commit), &mut line)
                             }
                             (GitAction::Pin, branch, Some(commit)) => {
-                                git::pin(&item.dir, branch, commit, force, &mut line)
+                                git::pin(&item.dir, branch, commit, force, packs(commit), &mut line)
                             }
                             (GitAction::Pin, _, None) => {
                                 Err(anyhow::anyhow!("No commit to pin to (a bug in the fetch plan)"))
@@ -903,8 +914,9 @@ pub fn execute(plan: &Plan, install_root: &Path) -> Res<ExecReport> {
                             &c.checkout,
                             layout.clone(),
                         );
-                        line.phase("downloading");
-                        let outcome = download::download_component(install_root, c, &mut line, &cow);
+                        let bundled = bundle.and_then(|b| b.download(&download::component_url(c)?));
+                        line.phase(if bundled.is_some() { "copying" } else { "downloading" });
+                        let outcome = download::download_component(install_root, c, bundled, &mut line, &cow);
                         let mut report = report.lock().expect("fetch report poisoned");
                         match outcome {
                             // Kept as it was: nothing happened, so the line leaves nothing.
@@ -919,10 +931,11 @@ pub fn execute(plan: &Plan, install_root: &Path) -> Res<ExecReport> {
                                 // The line is already named for the
                                 // checkout; name the file only when the two
                                 // differ (a `!NAME`, or a `.`-checkout).
+                                let how = if bundled.is_some() { "copied" } else { "downloaded" };
                                 line.succeeded(if *name == *c.checkout {
-                                    format!("downloaded {size}")
+                                    format!("{how} {size}")
                                 } else {
-                                    format!("downloaded {size} as {name}")
+                                    format!("{how} {size} as {name}")
                                 });
                                 report.downloads.push(path)
                             }
@@ -2424,7 +2437,7 @@ pub(crate) mod tests {
 
         // A detached HEAD the user made, forced: a branch resolved all the same.
         let mut progress = prodash::tree::Root::new().add_child("test checkout");
-        git::pin(&repo_dir, None, c1, false, &mut progress).unwrap();
+        git::pin(&repo_dir, None, c1, false, &[], &mut progress).unwrap();
         let mut skipped = planned(&list(false));
         assert!(skipped.git.is_empty(), "the user's detached HEAD is skipped");
         skipped.force().unwrap();
@@ -2939,7 +2952,7 @@ pub(crate) mod tests {
         assert!(clone.join(".git/shallow.lock").exists());
 
         let pinned = dir.join("pinned");
-        let e = git::clone_pinned(&url, Some(&branch), tip, &pinned, &mut progress).unwrap_err();
+        let e = git::clone_pinned(&url, Some(&branch), tip, &pinned, &[], &mut progress).unwrap_err();
         let said = format!("{e:#}");
         assert!(said.contains("did not answer within 1 s") && !said.contains("lock"), "{said}");
         crate::remove_leftover_tempfiles();
@@ -3017,7 +3030,7 @@ pub(crate) mod tests {
         assert!(config.contains("[branch \"develop\"]") && config.contains("merge = refs/heads/develop"), "{config}");
 
         let mut progress = prodash::tree::Root::new().add_child("test checkout");
-        git::pin(&repo_dir, None, c1, false, &mut progress).unwrap();
+        git::pin(&repo_dir, None, c1, false, &[], &mut progress).unwrap();
         let mut skipped = planned(&list(&url, None));
         assert!(skipped.git.is_empty(), "the user's detached HEAD is skipped");
         skipped.force().unwrap();
@@ -3192,7 +3205,7 @@ pub(crate) mod tests {
         // A detached HEAD the user made is theirs: skipped, never moved. (A
         // clean checkout of c1 that cactup's fetch record does not hold.)
         let mut progress = prodash::tree::Root::new().add_child("test checkout");
-        git::pin(&repo_dir, None, c1, false, &mut progress).unwrap();
+        git::pin(&repo_dir, None, c1, false, &[], &mut progress).unwrap();
         let tip = RepoRecord { url: url.clone(), branch: Some(branch.clone()), head: c3.to_string(), commit: None };
         FetchState::record(&root, &FetchRecords { repos: vec![("R".to_owned(), tip)], downloads: Vec::new() }).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("test plan");

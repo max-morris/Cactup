@@ -532,6 +532,7 @@ of a server or update site.
 | `cactup-config.toml` | S at build finish; L on build, the up-to-date refresh and the thornlist retarget | (a) S at `execute` start | Sticky and put-back. The 1 → 2 bump predates down-steps and is grandfathered (`down_floor` 2): §7.4's accepted narrow window. | Chain `[1 → 2]`. |
 | `<sim>/.cactup/cfg/cactup-config.toml` | `sim create`, once, by `replace` | login readers (`sim export`) | Written once, at the oldest version that holds it. | The config chain. |
 | `.sim` | `cactup export` | (c) every cactup import, the server | Written at the oldest generation that holds the content (`SimFile::required_format`), so a file needing nothing new stays readable by older cactups. | Reads generations 1 to `SIM_FORMAT`; a newer one is refused with an upgrade message, and a file claiming a generation older than its content needs is refused as invalid. |
+| `bundle.toml` in a bundle (§8.13) | `cactup bundle` | (c) the cactup on another machine | Written once, whole. A newer one is refused with "upgrade". | Chain. |
 | `cactarium.toml`, `cactarium-stack.toml`, `cactarium-sim.toml` | authors | the server | Read 1..=`MANIFEST_FORMAT` forever: tags are immutable. | n/a |
 | Stack release (API JSON, `FrozenStack`) | the server | (c) all clients | Gated by the `api-generation` header, and cactup checks the release's `format` against the shared crate's `STACK_FORMAT` before the typed parse, so a newer one says to upgrade rather than failing on an unknown key. The server should keep answering older-generation clients in their generation beside the new one until a deliberate cutoff (a rule for the Cactarium repository). | n/a |
 | `latest.json` | CI (`ci/assemble-site.sh`) | (c) every deployed binary and the installer | **Never versioned and never broken**: a refusal would leave old binaries unable to update themselves. It carries no version key; **the path is the version**. Keys may only be added (it is read leniently), and a change that cannot be additive is published at a new path beside the old one. | n/a |
@@ -566,6 +567,7 @@ written older).
 | `.cactup-builds/NNNN/build.toml` | `build::attempt::BUILD` (`legacy`: `variant` → `flavor`) | `schema` | 1 | yes |
 | `configs/<c>/cactup-config.toml` (and the sim's frozen copy) | `build::CONFIG` (chain `[1 → 2]`, `down_floor` 2) | `schema` | 2 | yes |
 | `.sim` | shared crate, `SimFile` (`SIM_FORMAT`) | `format` | 4 | n/a |
+| `bundle.toml` in a bundle (§8.13) | `bundle::BUNDLE` | `format` | 1 | no |
 | `cactarium.toml`, `cactarium-stack.toml`, `cactarium-sim.toml` | shared crate (`MANIFEST_FORMAT`) | `format` | 2 | n/a |
 | Stack release JSON | shared crate (`STACK_FORMAT`) | `format` | 1 | n/a |
 | `latest.json` | none: the path is the version | n/a | n/a | n/a |
@@ -6117,6 +6119,67 @@ in DIR and calls `publish_stack` as `<owner>/<name>@V`.
 - An override redirects every checkout of a base repo; `compose` drops only the
   checkouts that a package claims, so `stack init` overrides only when the package
   takes all of them.
+
+### 8.13 Bundles: importing without internet access
+
+`cactup bundle import <what import takes> [-o FILE]` downloads what `cactup
+import` of the same argument would and writes one file, `<name>.sim.gz`, which
+`cactup import` on another machine reads in place of the network. The command
+is the one that cannot run over there with `bundle` before it; a bundle of
+another command is another subcommand. cactup makes bundles, not Cactarium:
+the downloads are hundreds of megabytes from other hosts, and a local `.sim`
+needs one too.
+
+**The file** (`src/bundle.rs`) is a gzipped tar archive. `bundle.toml` comes
+first and names every other member:
+
+- the `.sim`, unchanged;
+- each input with a `url`, as the server sends it. An archive stays packed: its
+  fixups write the place where it is unpacked into its files;
+- each http(s) download of the thornlist, by the URL fetched
+  (`download::effective_url`);
+- each commit, by its id, as the packs brought by a depth-1 fetch: those of the
+  thornlist's repositories, and that of the simulation's own repository when it
+  has `repo-file` inputs, with the URL and commit that Cactarium resolved.
+
+**Making it.** The sources are fetched by `fetch::plan` and `fetch::execute`
+into a scratch directory beside the output, so what an install refuses is
+refused here. A repository without a pinned commit, and a source that is
+neither git nor http(s), are refused before any download; `--no-sources`
+leaves all sources out. The repository of `repo-file` inputs is resolved
+before any download too. An existing file needs `-f`.
+
+**Using it.** `import` knows a bundle by gzip's magic bytes, not by its name,
+and unpacks it with the extraction used for archive inputs (§8.9) into a
+temporary directory in the inputs directory, removed once the sources are in
+place. Every step after that is the ordinary one:
+
+- A bundle replaces a transfer, never a check. `inputs::fetch`,
+  `download::download_component` and `git::pin` take the bundle's copy where
+  they would have downloaded one, then hash, unpack, check out and record as
+  ever. `origin` is the real URL, and the fetch record is the same.
+- **A bundle is not trusted.** It holds packs without their indexes, and
+  `git::take_packs` indexes them on arrival, which computes each object's id from
+  its content. So a bundle cannot pass other code off as a pinned commit. The
+  shallow boundary is computed too (commits whose parents are absent), not read
+  from the bundle. The packs are indexed in a scratch repository, and moved
+  into the real one only once the commit's whole tree is known to be there.
+- What no recorded hash or commit covers is taken from the bundle as it is: an
+  input without `sha256`, the `.sim` itself, and the commit of `repo-file`
+  inputs, which an online import asks Cactarium for. The docs say so.
+- The whole gzip stream is read, so its checksum covers such files against
+  damage in transit.
+- `bundle.toml` records the `size` of the other members. Past what an archive may
+  unpack to (§8.9), `import` asks, or needs `-y`; past `size`, it stops.
+- `[release]` records that Cactarium called the sim unreviewed or yanked when
+  the bundle was made, and `import` repeats that warning.
+- The `.sim` is kept at `~/.cactup/simfiles/.bundles/<hash>/<name>.sim`, since
+  the installation records its path. It never goes where a published sim is
+  cached, which an offline import by name reads.
+- Anything that the bundle lacks is downloaded.
+
+`sim create`, `submit` and `run`, `install --simfile` and `sim unpack` refuse a
+bundle and name `cactup import`.
 
 ---
 

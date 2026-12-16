@@ -1,6 +1,7 @@
 mod args;
 mod build;
 mod build_info;
+mod bundle;
 mod cactarium;
 mod closure;
 mod commands;
@@ -223,6 +224,7 @@ fn run() -> Res<()> {
         Commands::Use { alias } => commands::use_cmd::dispatch(&ctx, alias),
         Commands::Install(install) => commands::install::dispatch(&ctx, install),
         Commands::Import(import) => commands::import::dispatch(&ctx, import),
+        Commands::Bundle(args::BundleCommand::Import(args)) => commands::bundle::import(&ctx, &args),
         Commands::Refresh { target } => commands::import::refresh(&ctx, &target),
         Commands::Login { token } => commands::import::login(&ctx, token),
         Commands::Download(args::DownloadCommand::Submit { url, note }) => commands::download::submit(&ctx, &url, note),

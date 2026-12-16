@@ -5,6 +5,7 @@
 pub mod add;
 pub(crate) mod resolution;
 pub mod build;
+pub mod bundle;
 pub mod cache;
 pub mod claims;
 pub mod config;

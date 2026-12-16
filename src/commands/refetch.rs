@@ -294,7 +294,7 @@ pub fn dispatch(ctx: &Ctx, args: RefetchArgs) -> Res<()> {
     }
     // Ctrl-C stops the fetch with what it did get done: that is recorded all
     // the same (below), and the refetch fails.
-    let (report, interrupted) = match fetch::execute(&plan, &inst.root) {
+    let (report, interrupted) = match fetch::execute_from(&plan, &inst.root, args.bundle.as_deref()) {
         Ok(report) => (report, false),
         Err(e) => match e.downcast::<fetch::Interrupted>() {
             Ok(fetch::Interrupted(report)) => (report, true),

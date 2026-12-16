@@ -39,6 +39,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         symlink_prefix,
         symlink_name,
         inputs_settled,
+        bundle,
     } = args;
 
     // `owner/stack[@…]` names a Cactarium stack, never a manifest release
@@ -344,7 +345,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
             install_dir.display()
         )
     };
-    let report = match crate::fetch::execute(&plan, &install_dir) {
+    let report = match crate::fetch::execute_from(&plan, &install_dir, bundle.as_deref()) {
         Ok(report) => report,
         // Its per-component failures are all just "interrupted".
         Err(e) if crate::fetch::Interrupted::report_of(&e).is_some() => return Err(interrupted()),
@@ -564,6 +565,7 @@ fn stack_install_source(ctx: &Ctx, req: &str) -> Res<InstallSource<'static>> {
 fn sim_install_source(path: &Path) -> Res<InstallSource<'static>> {
     use cactup_ecosystem_common::sim::SimFile;
     let expanded = PathBuf::from(shell::expand_path(&p2s(path.to_owned())?));
+    crate::bundle::refuse(&expanded)?;
     let text = fs::read_to_string(&expanded).with_context(|| format!("Failed to read '{}'", expanded.display()))?;
     let sim = SimFile::from_toml(&text).map_err(|e| anyhow!("'{}': {e}", expanded.display()))?;
     let (content, unchecked) = pinned_thornlist(&sim, &expanded)?;

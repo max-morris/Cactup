@@ -761,6 +761,157 @@ fn has_commit(repo: &gix::Repository, commit: ObjectId) -> bool {
     repo.find_commit(commit).ok().and_then(|c| c.tree_id().ok()).is_some_and(|tree| repo.has_object(tree))
 }
 
+/// The packs of the repo whose git directory is `git_dir`: everything that a
+/// fetch into it brought (gix keeps what it fetches as packs, never loose).
+pub fn packs_of(git_dir: &Path) -> Res<Vec<std::path::PathBuf>> {
+    let dir = git_dir.join("objects/pack");
+    let mut packs = Vec::new();
+    for entry in std::fs::read_dir(&dir).with_context(|| format!("Failed to read '{}'", dir.display()))? {
+        let path = entry.with_context(|| format!("Failed to read '{}'", dir.display()))?.path();
+        if path.extension().is_some_and(|e| e == "pack") {
+            packs.push(path);
+        }
+    }
+    packs.sort();
+    Ok(packs)
+}
+
+/// Add the objects of `packs` (a bundle's, see [`crate::bundle`]) to `repo`
+/// so that it holds `commit` ([`index_packs`]), and return the repo reopened.
+/// History that the packs do not reach is recorded as a shallow boundary, as
+/// a depth-1 fetch records it.
+fn take_packs(
+    repo: &gix::Repository,
+    packs: &[std::path::PathBuf],
+    commit: ObjectId,
+    progress: &mut impl crate::progress::Handoff,
+) -> Res<gix::Repository> {
+    let repo = index_packs(repo, packs, commit, progress).context("The repository in the bundle is damaged")?;
+    record_shallow(&repo, commit)?;
+    let path = repo.path();
+    gix::open(path).with_context(|| format!("Failed to open '{}'", path.display()))
+}
+
+/// Add the objects of `packs`, which come from anyone, to `repo`, and return
+/// it reopened. Each pack is indexed here: that computes every object's id
+/// from its content, so what `commit` names is what it names everywhere. They
+/// go into `repo` only once all of `commit`'s files are known to be there: a
+/// repo with the commit but not its files is never fetched into again
+/// ([`has_commit`]), so it would stay broken.
+fn index_packs(
+    repo: &gix::Repository,
+    packs: &[std::path::PathBuf],
+    commit: ObjectId,
+    progress: &mut impl crate::progress::Handoff,
+) -> Res<gix::Repository> {
+    use gix::odb::pack;
+    let objects = repo.objects.store_ref().path();
+    let objects = std::fs::canonicalize(objects).with_context(|| format!("Failed to read '{}'", objects.display()))?;
+    // A repo of its own that sees the objects of `repo` too.
+    let staged = tempfile::Builder::new()
+        .prefix("tmp-packs-")
+        .tempdir_in(repo.path())
+        .with_context(|| format!("Failed to create a directory in '{}'", repo.path().display()))?;
+    gix::init_bare(staged.path()).context("Failed to create a scratch repository")?;
+    let staged_objects = staged.path().join("objects");
+    let pack_dir = staged_objects.join("pack");
+    for dir in [&pack_dir, &staged_objects.join("info")] {
+        std::fs::create_dir_all(dir).with_context(|| format!("Failed to create '{}'", dir.display()))?;
+    }
+    let alternates = staged_objects.join("info/alternates");
+    std::fs::write(&alternates, [objects.as_os_str().as_encoded_bytes(), b"\n"].concat())
+        .with_context(|| format!("Failed to write '{}'", alternates.display()))?;
+
+    let mut indexed = Vec::new();
+    for path in packs {
+        let file = std::fs::File::open(path).with_context(|| format!("Failed to open '{}'", path.display()))?;
+        let written = pack::Bundle::write_to_directory(
+            &mut std::io::BufReader::new(file),
+            Some(&pack_dir),
+            progress,
+            &gix::interrupt::IS_INTERRUPTED,
+            None::<gix::objs::find::Never>,
+            pack::bundle::write::Options {
+                thread_limit: None,
+                iteration_mode: pack::data::input::Mode::Verify,
+                index_version: pack::index::Version::V2,
+                object_hash: repo.object_hash(),
+            },
+        );
+        if gix::interrupt::is_triggered() {
+            bail!("Interrupted");
+        }
+        let written = written.with_context(|| format!("Failed to index '{}'", path.display()))?;
+        // The index last: it is what makes git see the pack.
+        indexed.extend(written.data_path.into_iter().chain(written.index_path));
+    }
+    let scratch = gix::open(staged.path()).context("Failed to open the scratch repository")?;
+    check_complete(&scratch, commit)?;
+    drop(scratch);
+
+    let dest = objects.join("pack");
+    std::fs::create_dir_all(&dest).with_context(|| format!("Failed to create '{}'", dest.display()))?;
+    for path in indexed {
+        let to = dest.join(path.file_name().expect("a pack has a name"));
+        std::fs::rename(&path, &to).with_context(|| format!("Failed to move '{}' into place", to.display()))?;
+    }
+    let path = repo.path();
+    gix::open(path).with_context(|| format!("Failed to open '{}'", path.display()))
+}
+
+/// Fails unless `repo` has `commit` with every directory and file of it.
+fn check_complete(repo: &gix::Repository, commit: ObjectId) -> Res<()> {
+    let Ok(found) = repo.find_commit(commit) else { bail!("Commit {commit} is missing") };
+    let files = found
+        .tree()
+        .map_err(anyhow::Error::from)
+        .and_then(|tree| Ok(tree.traverse().breadthfirst.files()?))
+        .with_context(|| format!("Part of commit {commit} is missing"))?;
+    for file in files {
+        if gix::interrupt::is_triggered() {
+            bail!("Interrupted");
+        }
+        // A submodule's commit is in another repository.
+        if !file.mode.is_commit() && !repo.has_object(file.oid) {
+            bail!("Part of commit {commit} is missing: {}", file.filepath);
+        }
+    }
+    Ok(())
+}
+
+/// Add to `repo`'s shallow file every commit, from `tip` back, that has a
+/// parent missing from the object database.
+fn record_shallow(repo: &gix::Repository, tip: ObjectId) -> Res<()> {
+    let file = repo.shallow_file();
+    let known = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("Failed to read '{}'", file.display())),
+    };
+    let mut boundary: std::collections::BTreeSet<String> = known.lines().map(str::to_owned).collect();
+    let before = boundary.len();
+    let mut seen = std::collections::HashSet::from([tip]);
+    let mut queue = vec![tip];
+    while let Some(id) = queue.pop() {
+        if gix::interrupt::is_triggered() {
+            bail!("Interrupted");
+        }
+        let commit = repo.find_commit(id).with_context(|| format!("Failed to read commit {id}"))?;
+        for parent in commit.parent_ids().map(|p| p.detach()) {
+            if !repo.has_object(parent) {
+                boundary.insert(id.to_string());
+            } else if !boundary.contains(&id.to_string()) && seen.insert(parent) {
+                queue.push(parent);
+            }
+        }
+    }
+    if boundary.len() == before {
+        return Ok(());
+    }
+    let text: String = boundary.iter().map(|id| format!("{id}\n")).collect();
+    crate::format::write_atomic(&file, &text)
+}
+
 /// Fetch `refspec` from `origin` with the given depth, [`watched`].
 fn fetch_refspec(
     repo: &gix::Repository,
@@ -898,13 +1049,15 @@ fn delete_pin_ref(repo: &gix::Repository) {
 /// network — which is what keeps a refetch from ever moving a pinned repo,
 /// and keeps it offline. `git_ref` is the branch or tag the pin was taken
 /// from, used only to find the commit when the server will not hand it out
-/// by id. As with [`align`], only what changed is written unless
-/// `force_overwrite`.
+/// by id. With `packs`, a bundle's (see [`take_packs`]), a commit that the
+/// repo lacks comes from them and nothing is fetched. As with [`align`], only
+/// what changed is written unless `force_overwrite`.
 pub fn pin(
     repo_dir: &Path,
     git_ref: Option<&str>,
     commit: ObjectId,
     force_overwrite: bool,
+    packs: &[std::path::PathBuf],
     progress: &mut impl crate::progress::Handoff,
 ) -> Res<ObjectId> {
     let _span = crate::timing::span("git pin");
@@ -917,7 +1070,10 @@ pub fn pin(
         clear_align_marker(&repo);
         return Ok(commit);
     }
-    if !has_commit(&repo, commit) {
+    if !has_commit(&repo, commit) && !packs.is_empty() {
+        repo = take_packs(&repo, packs, commit, progress)?;
+        let _ = repo.committer_or_set_generic_fallback();
+    } else if !has_commit(&repo, commit) {
         let fetched = fetch_commit(&repo, git_ref, commit, progress);
         if fetched.is_err() {
             delete_pin_ref(&repo);
@@ -937,7 +1093,8 @@ pub fn pin(
 /// Create `dest` as a repo pinned at `commit`: an empty repo whose `origin`
 /// is `url`, then [`pin`] — the clone a `!REPO_COMMIT` component gets, since
 /// a branch clone would fetch a tip that may not be the pin (or, for a tag,
-/// no branch at all). Like [`clone`], one made in a directory that was empty
+/// no branch at all). With `packs` (a bundle's), the commit comes from them
+/// and `url` is only recorded. Like [`clone`], one made in a directory that was empty
 /// or absent leaves nothing behind when it fails, interrupted mid-checkout
 /// included; a directory that held anything is never deleted.
 pub fn clone_pinned(
@@ -945,6 +1102,7 @@ pub fn clone_pinned(
     git_ref: Option<&str>,
     commit: ObjectId,
     dest: &Path,
+    packs: &[std::path::PathBuf],
     progress: &mut impl crate::progress::Handoff,
 ) -> Res<ObjectId> {
     let _span = crate::timing::span("git clone");
@@ -955,7 +1113,7 @@ pub fn clone_pinned(
     let pinned = gix::init(dest)
         .with_context(|| format!("Failed to create a repository in '{}'", dest.display()))
         .and_then(|repo| set_origin(&repo, url))
-        .and_then(|()| pin(dest, git_ref, commit, false, progress));
+        .and_then(|()| pin(dest, git_ref, commit, false, packs, progress));
     let Err(e) = pinned else { return pinned };
     if fresh {
         let _ = std::fs::remove_dir_all(dest);
@@ -2195,22 +2353,61 @@ pub fn origin_url(repo_dir: &Path) -> Option<String> {
 /// `dest` (atomically): the commit is fetched by its id at depth 1 into a
 /// scratch repository (a server must grant the want; GitHub and
 /// Cactarium's hosts do), its tree walked to `path`, which must be a
-/// regular file. Interrupt-aware; reports on `progress`.
+/// regular file. With `packs` (a bundle's), the commit comes from them and
+/// nothing is fetched. Interrupt-aware; reports on `progress`.
 pub fn file_at_commit(
     url: &str,
     commit: &str,
     path: &str,
+    packs: &[std::path::PathBuf],
     dest: &Path,
     progress: &mut impl crate::progress::Handoff,
 ) -> Res<()> {
-    let shown = redacted(url);
     let id = ObjectId::from_hex(commit.as_bytes()).with_context(|| format!("\"{commit}\" is not a commit id"))?;
     let scratch = tempfile::tempdir().context("Failed to create a scratch directory")?;
-    let repo = gix::init_bare(scratch.path()).context("Failed to create a scratch repository")?;
+    let repo = match packs {
+        [] => fetch_to_scratch(scratch.path(), url, id, progress)?,
+        _ => {
+            let repo = gix::init_bare(scratch.path()).context("Failed to create a scratch repository")?;
+            take_packs(&repo, packs, id, progress)?
+        }
+    };
+    let data = file_of(&repo, &redacted(url), id, path)?;
+    let dir = dest.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).with_context(|| format!("Failed to create '{}'", dir.display()))?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).with_context(|| format!("Failed to write '{}'", dest.display()))?;
+    std::io::Write::write_all(&mut temp, &data).with_context(|| format!("Failed to write '{}'", dest.display()))?;
+    temp.persist(dest).with_context(|| format!("Failed to write '{}'", dest.display()))?;
+    Ok(())
+}
+
+/// Fetch `commit` of the repository at `url` at depth 1 into a new bare
+/// repository at `dir`, checking that each of `files` is a regular file of
+/// it: what a bundle holds for a simulation's `repo-file` inputs.
+pub fn fetch_bare(
+    dir: &Path,
+    url: &str,
+    commit: &str,
+    files: &[&str],
+    progress: &mut impl crate::progress::Handoff,
+) -> Res<()> {
+    let id = ObjectId::from_hex(commit.as_bytes()).with_context(|| format!("\"{commit}\" is not a commit id"))?;
+    let repo = fetch_to_scratch(dir, url, id, progress)?;
+    files.iter().try_for_each(|file| file_of(&repo, &redacted(url), id, file).map(drop))
+}
+
+/// A new bare repository at `dir` holding `id`, fetched from `url` at depth 1.
+fn fetch_to_scratch(
+    dir: &Path,
+    url: &str,
+    id: ObjectId,
+    progress: &mut impl crate::progress::Handoff,
+) -> Res<gix::Repository> {
+    let repo = gix::init_bare(dir).context("Failed to create a scratch repository")?;
     let spec = format!("+{id}:{PIN_REF}");
-    let (owned_url, owned_commit) = (url.to_owned(), commit.to_owned());
+    let owned_url = url.to_owned();
     let repo = watched(url, progress, move |progress, cancel| {
-        let (url, commit) = (owned_url.as_str(), owned_commit.as_str());
+        let url = owned_url.as_str();
         let shown = redacted(url);
         repo.remote_at(url)
             .with_context(|| format!("Invalid remote URL {shown}"))?
@@ -2222,7 +2419,7 @@ pub fn file_at_commit(
             .with_context(|| format!("Failed to prepare a fetch from {shown}"))?
             .with_shallow(depth_one())
             .receive(&mut *progress, cancel)
-            .with_context(|| format!("Failed to fetch commit {commit} from {shown}"))?;
+            .with_context(|| format!("Failed to fetch commit {id} from {shown}"))?;
         Ok(repo)
     })
     // Its words with the URL's credentials hidden (not retried: nothing
@@ -2231,25 +2428,26 @@ pub fn file_at_commit(
     if gix::interrupt::is_triggered() {
         bail!("Interrupted");
     }
+    Ok(repo)
+}
+
+/// The content of regular file `path` of commit `id` in `repo`, whose remote
+/// is `shown`.
+fn file_of(repo: &gix::Repository, shown: &str, id: ObjectId, path: &str) -> Res<Vec<u8>> {
     let tree = repo
         .find_commit(id)
-        .with_context(|| format!("{shown} did not send commit {commit}"))?
+        .with_context(|| format!("{shown} did not send commit {id}"))?
         .tree()
-        .with_context(|| format!("Commit {commit} has no tree"))?;
+        .with_context(|| format!("Commit {id} has no tree"))?;
     let entry = tree
         .lookup_entry_by_path(path)
-        .with_context(|| format!("Failed to look up {path} in commit {commit}"))?
-        .ok_or_else(|| anyhow!("Commit {commit} of {shown} has no {path}"))?;
+        .with_context(|| format!("Failed to look up {path} in commit {id}"))?
+        .ok_or_else(|| anyhow!("Commit {id} of {shown} has no {path}"))?;
     if !entry.mode().is_blob() {
-        bail!("{path} in commit {commit} of {shown} is not a regular file");
+        bail!("{path} in commit {id} of {shown} is not a regular file");
     }
-    let blob = entry.object().with_context(|| format!("Failed to read {path} from commit {commit}"))?;
-    let dir = dest.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir).with_context(|| format!("Failed to create '{}'", dir.display()))?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir).with_context(|| format!("Failed to write '{}'", dest.display()))?;
-    std::io::Write::write_all(&mut temp, &blob.data).with_context(|| format!("Failed to write '{}'", dest.display()))?;
-    temp.persist(dest).with_context(|| format!("Failed to write '{}'", dest.display()))?;
-    Ok(())
+    let mut blob = entry.object().with_context(|| format!("Failed to read {path} from commit {id}"))?;
+    Ok(std::mem::take(&mut blob.data))
 }
 
 /// What [`head_of`] names the branch of a detached HEAD.
@@ -2628,7 +2826,7 @@ mod source_state_tests {
         let two = testrepo::commit_tree(&a, &[("keep.cc", "same\n", false), ("thorn.cc", "int b;\n", false)]);
         let three = testrepo::commit_tree(&a, &[("keep.cc", "same\n", false), ("thorn.cc", "int c;\n", false)]);
         let mut progress = prodash::tree::Root::new().add_child("test checkout");
-        pin(&a, None, two, false, &mut progress).unwrap();
+        pin(&a, None, two, false, &[], &mut progress).unwrap();
         // As a fetch leaves it: what the index says is known to be on disk.
         assert!(matches!(settle_index(&a).unwrap(), Settled::Rewritten | Settled::Clean));
         let stop = std::sync::atomic::AtomicBool::new(false);
@@ -2637,7 +2835,7 @@ mod source_state_tests {
             .unwrap();
         let is_link = |p: &Path| std::fs::symlink_metadata(p).unwrap().file_type().is_symlink();
 
-        pin(&b, None, three, false, &mut progress).unwrap();
+        pin(&b, None, three, false, &[], &mut progress).unwrap();
         assert_eq!(head_of(&b).unwrap().1, three);
         assert!(!is_link(&b.join("thorn.cc")));
         assert_eq!(std::fs::read_to_string(b.join("thorn.cc")).unwrap(), "int c;\n");
@@ -2697,7 +2895,7 @@ mod align_tests {
 
         gix::interrupt::IS_INTERRUPTED.store(false, Ordering::SeqCst);
         let pinned = tmp.path().join("pinned");
-        let err = clone_pinned(&url, None, commit, &pinned, &mut progress).unwrap_err();
+        let err = clone_pinned(&url, None, commit, &pinned, &[], &mut progress).unwrap_err();
         assert!(format!("{err:#}").contains("Interrupted"), "{err:#}");
         assert!(!pinned.exists(), "a pinned clone it made goes");
 
@@ -2708,7 +2906,7 @@ mod align_tests {
             std::fs::write(old.join("mine"), "x").unwrap();
             let failed = match clone_it {
                 true => clone(&url, Some(&branch), &old, &mut progress).is_err(),
-                false => clone_pinned(&url, None, commit, &old, &mut progress).is_err(),
+                false => clone_pinned(&url, None, commit, &old, &[], &mut progress).is_err(),
             };
             assert!(failed);
             assert_eq!(std::fs::read_to_string(old.join("mine")).unwrap(), "x", "a directory with anything in it stays");
@@ -2768,7 +2966,7 @@ mod align_tests {
         let by_id = fetch_refspec(&gix::open(&clone_dir).unwrap(), &format!("+{old}:{PIN_REF}"), depth_one(), &mut progress);
         assert!(by_id.is_err(), "fixture: the server must refuse the commit by id, or the fallback is not exercised");
 
-        assert_eq!(pin(&clone_dir, Some("mp/v1.0.0"), old, false, &mut progress).unwrap(), old);
+        assert_eq!(pin(&clone_dir, Some("mp/v1.0.0"), old, false, &[], &mut progress).unwrap(), old);
         assert_eq!(head_of(&clone_dir).unwrap(), (DETACHED.to_owned(), old));
         assert_eq!(std::fs::read_to_string(clone_dir.join("v")).unwrap(), "1\n");
         let repo = gix::open(&clone_dir).unwrap();
@@ -2788,17 +2986,17 @@ mod align_tests {
         let mut progress = prodash::tree::Root::new().add_child("test clone");
 
         let dest = tmp.path().join("pinned-bogus");
-        let err = format!("{:#}", clone_pinned(&url, Some("mp/v1.0.0"), bogus, &dest, &mut progress).unwrap_err());
+        let err = format!("{:#}", clone_pinned(&url, Some("mp/v1.0.0"), bogus, &dest, &[], &mut progress).unwrap_err());
         assert!(err.contains("is not in the history of mp/v1.0.0"), "{err}");
         assert!(!dest.exists(), "a failed pinned clone leaves nothing behind");
 
-        let err = format!("{:#}", clone_pinned(&url, None, bogus, &dest, &mut progress).unwrap_err());
+        let err = format!("{:#}", clone_pinned(&url, None, bogus, &dest, &[], &mut progress).unwrap_err());
         assert!(err.contains("no !REPO_BRANCH"), "{err}");
         assert!(!dest.exists());
 
         // And the real tagged commit clones, detached, with origin set up.
         let dest = tmp.path().join("pinned");
-        assert_eq!(clone_pinned(&url, Some("mp/v1.0.0"), old, &dest, &mut progress).unwrap(), old);
+        assert_eq!(clone_pinned(&url, Some("mp/v1.0.0"), old, &dest, &[], &mut progress).unwrap(), old);
         assert_eq!(head_of(&dest).unwrap(), (DETACHED.to_owned(), old));
         assert!(matches!(probe(&dest, &url, "").state, RepoState::Detached { head } if head == old));
     }
@@ -3235,7 +3433,7 @@ mod unshallow_tests {
         let on_branch = tmp.path().join("on-branch");
         clone(&url, Some(&branch), &on_branch, &mut progress).unwrap();
         let pinned = tmp.path().join("pinned");
-        clone_pinned(&url, None, c2, &pinned, &mut progress).unwrap();
+        clone_pinned(&url, None, c2, &pinned, &[], &mut progress).unwrap();
         for (dir, at, older) in [(&on_branch, (branch.clone(), c3), c1), (&pinned, (DETACHED.to_owned(), c2), c1)] {
             let repo = gix::open(dir).unwrap();
             assert!(repo.is_shallow() && !repo.has_object(older), "{}", dir.display());

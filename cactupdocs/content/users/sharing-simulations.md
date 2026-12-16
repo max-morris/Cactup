@@ -404,6 +404,51 @@ changed since (a version re-read after its tag was moved), cactup says so
 and imports the new one. Naming one sim of several needs a server that knows
 such entries; an older one is refused with a message saying so.
 
+### Importing where there is no internet access
+
+`cactup import` downloads a simulation's sources and input files. For a cluster
+that cannot reach them, put everything in one file, a **bundle**, on a machine
+that can:
+
+```sh
+cactup bundle import someone/bbh@1.2.0     # writes bbh-1.2.0.sim.gz
+rsync -P bbh-1.2.0.sim.gz cluster:
+```
+
+and import the bundle on the cluster, in place of the `.sim` or the name:
+
+```sh
+cactup import bbh-1.2.0.sim.gz --submit
+```
+
+`bundle import` takes what `import` takes: a Cactarium sim or a `.sim` file. It
+installs nothing. `-o FILE` names the file to write.
+
+Everything else about the import is the same: it takes the same options, checks
+every recorded SHA-256 and commit, and makes the same installation, config and
+simulation. The bundle can be deleted once the import is done.
+
+**Import only bundles made by you or by someone that you trust.** An input with
+no recorded SHA-256, and the commit that inputs in the simulation's repository
+are read at, come from the bundle as they are.
+
+- A bundle holds the files of inputs that have a URL or are in the simulation's
+  repository. For any other input, `import` still asks, or takes
+  `--input KNOB=VALUE`. `bundle import` names these.
+- `--no-sources` leaves the sources out. The bundle is then smaller, for a
+  cluster that has an installation with the same code.
+- What a bundle does not hold is downloaded by the import.
+- The import unpacks the bundle in your inputs directory first, so it needs room
+  there for the inputs twice. A bundle that unpacks to far more than its own size
+  is confirmed first, or taken with `-y`.
+- Only git repositories pinned to a commit and http(s) downloads can be
+  bundled. Other sources are refused, unless `--no-sources` leaves them out.
+- `sim submit`, `sim run` and `install --simfile` take the `.sim` file, not a
+  bundle.
+
+cactup itself and the machine database must be on the cluster already; see
+[Offline hosts and firewalls](updating.html#offline-hosts-and-firewalls).
+
 ### Installing a stack
 
 A stack is a published, versioned thornlist. Install one like a release:

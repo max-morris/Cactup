@@ -458,6 +458,12 @@ fn render_over<T: Serialize + DeserializeOwned, D: Document>(
     with_version_first(doc, f.key, version).render()
 }
 
+/// `value` as the text of a new file of format `f`, for a record that goes
+/// into something else (a bundle's archive) rather than to a path of its own.
+pub fn render<T: Serialize + DeserializeOwned, D: Document>(value: &T, f: &Format<D>) -> Res<String> {
+    render_over(Path::new(""), value, f, &OnDisk { state: DiskState::Absent }, &[])
+}
+
 /// Atomic write (temp file in the same directory + fsync + rename), so a
 /// reader sees the old file or the new one, never a torn one. The file
 /// keeps the mode it had, and a new one gets the mode a plain write would
