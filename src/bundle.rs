@@ -37,9 +37,15 @@ pub struct Contents {
     /// The cactup that made it. Only ever read by people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_by: Option<String>,
+    /// The bytes that the other members unpack to; set by [`write`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     /// The `.sim` file's member name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simfile: Option<String>,
+    /// What Cactarium said of the simulation's release, for the import to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<Release>,
     /// The repository of the simulation's `repo-file` inputs, and the commit
     /// to read them at; its packs are in `repo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,6 +56,18 @@ pub struct Contents {
     pub downloads: Vec<Download>,
     #[serde(default, rename = "input", skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<Download>,
+}
+
+/// A published release with something to warn about.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Release {
+    pub slug: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreviewed: bool,
+    /// Why it was yanked, when it was; the reason may be empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yanked: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,10 +108,11 @@ pub static BUNDLE: Format<Toml> = Format {
     replace_whole: &[],
 };
 
-/// Whether `file` is gzipped, as a bundle is and a `.sim` (TOML) never is.
+/// Whether `file` is gzipped, as a bundle is and a `.sim` (TOML) never is. A
+/// pipe is not one: what is read from it here would be gone.
 pub fn is_bundle(file: &Path) -> bool {
     let mut magic = [0; 2];
-    std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && magic == [0x1f, 0x8b]
+    file.is_file() && std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && magic == [0x1f, 0x8b]
 }
 
 /// Fails when `file`, given where a `.sim` is read, is a bundle.
@@ -114,21 +133,45 @@ pub struct Bundle {
     inputs: BTreeMap<String, PathBuf>,
 }
 
+/// The most read of a bundle for its `bundle.toml`.
+const MAX_CONTENTS: u64 = 16 << 20;
+
+/// `file`'s `bundle.toml`, its first member; `None` when it has none.
+fn read_contents(file: &Path) -> Res<Option<Contents>> {
+    let gzipped = std::fs::File::open(file).with_context(|| format!("Failed to open '{}'", file.display()))?;
+    let data = flate2::read::GzDecoder::new(std::io::BufReader::new(gzipped)).take(MAX_CONTENTS);
+    let mut tar = tar::Archive::new(data);
+    // What does not begin as a tar archive is a gzipped something else.
+    let Some(Ok(mut first)) = tar.entries().ok().and_then(|mut entries| entries.next()) else { return Ok(None) };
+    if !first.path().is_ok_and(|name| name == Path::new(CONTENTS)) {
+        return Ok(None);
+    }
+    let mut text = String::new();
+    first.read_to_string(&mut text).with_context(|| format!("'{}' is damaged", file.display()))?;
+    format::parse(&text, file, &BUNDLE).map(Some)
+}
+
 impl Bundle {
     /// Unpack the bundle `file` in a temporary directory in `parent` (the
     /// inputs directory: a bundle is as big as its inputs).
-    pub fn open(file: &Path, parent: &Path) -> Res<Bundle> {
+    pub fn open(file: &Path, parent: &Path, policy: &crate::inputs::SizePolicy) -> Res<Bundle> {
+        let Some(contents) = read_contents(file)? else {
+            bail!("'{}' is not a bundle made by `cactup bundle`", file.display());
+        };
+        // They become part of paths and of messages.
+        for commit in contents.repos.iter().map(|r| &r.commit).chain(contents.sim_repo.iter().map(|r| &r.commit)) {
+            gix::ObjectId::from_hex(commit.as_bytes())
+                .with_context(|| format!("'{}' is damaged: \"{}\" is not a commit id", file.display(), commit.escape_debug()))?;
+        }
         std::fs::create_dir_all(parent).with_context(|| format!("Failed to create '{}'", parent.display()))?;
         // The prefix that `cache inputs` lists as left by an interruption.
         let dir = tempfile::Builder::new()
             .prefix(".tmp-bundle-")
             .tempdir_in(parent)
             .with_context(|| format!("Failed to create a directory in '{}'", parent.display()))?;
-        crate::inputs::unpack_bundle(file, dir.path())?;
-        let contents: Option<Contents> = format::read(&dir.path().join(CONTENTS), &BUNDLE)?;
-        let Some(contents) = contents else {
-            bail!("'{}' is not a bundle made by `cactup bundle`", file.display());
-        };
+        // `size` leaves out bundle.toml itself.
+        let size = contents.size.map(|s| s.saturating_add(MAX_CONTENTS));
+        crate::inputs::unpack_bundle(file, dir.path(), size, policy)?;
         // A member named by `bundle.toml`: a file inside the directory,
         // reached through no link.
         let member = |name: &str| -> Res<PathBuf> {
@@ -166,6 +209,18 @@ impl Bundle {
             format::write_atomic(&kept, &text)?;
         }
         Ok(kept)
+    }
+
+    /// Say what there is to warn about the simulation's release, as importing
+    /// it by name does.
+    pub fn warn(&self) {
+        let Some(release) = &self.contents.release else { return };
+        if let Some(why) = &release.yanked {
+            crate::cactarium::warn_yanked(&release.slug, why);
+        }
+        if release.unreviewed {
+            crate::cactarium::warn_unreviewed(&release.slug);
+        }
     }
 
     /// The packs that hold `commit` (a full id); none when it is not here.
@@ -236,7 +291,8 @@ pub fn write(file: &Path, contents: &Contents, members: &[(String, PathBuf)], ov
             header.set_mtime(mtime);
             header
         };
-        let text = format::render(contents, &BUNDLE)?;
+        let contents = Contents { size: Some(sizes.iter().sum()), ..contents.clone() };
+        let text = format::render(&contents, &BUNDLE)?;
         tar.append_data(&mut header(text.len() as u64), CONTENTS, text.as_bytes()).with_context(failed)?;
         for ((name, path), size) in members.iter().zip(&sizes) {
             let source = std::fs::File::open(path).with_context(|| format!("Failed to open '{}'", path.display()))?;
@@ -289,7 +345,9 @@ mod tests {
         let download = |url: &str, file: &str| Download { url: url.into(), file: file.into() };
         Contents {
             made_by: Some("0.1.0".into()),
+            size: Some(123_456),
             simfile: Some("bbh-1.2.0.sim".into()),
+            release: Some(Release { slug: "someone/bbh@1.2.0".into(), unreviewed: true, yanked: Some("wrong masses".into()) }),
             sim_repo: Some(SimRepo { url: "https://example.org/sims.git".into(), commit: "a".repeat(40) }),
             repos: vec![Repo {
                 url: "https://example.org/sims.git".into(),
@@ -322,7 +380,106 @@ mod tests {
         let file = tmp.join("t.sim.gz");
         write(&file, contents, &on_disk, true)?;
         assert!(is_bundle(&file));
-        Bundle::open(&file, &tmp.join("inputs"))
+        open(&file, &tmp.join("inputs"))
+    }
+
+    /// [`Bundle::open`], asking nothing.
+    fn open(file: &Path, parent: &Path) -> Res<Bundle> {
+        Bundle::open(file, parent, &crate::inputs::SizePolicy::new(false, false))
+    }
+
+    /// `n` bytes that do not compress.
+    fn noise(n: u32) -> Vec<u8> {
+        (0..n / 4).flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()).collect()
+    }
+
+    /// Data that compresses to nearly nothing is unpacked like any other: at
+    /// the start of a member, where a whole buffer comes at once, and after
+    /// data that does not.
+    #[test]
+    fn members_that_compress_well_unpack() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grid = "0.000000000000e+00 ".repeat(400_000);
+        let mixed = [noise(3_000_000), vec![0; 5_000_000]].concat();
+        let contents = Contents {
+            inputs: vec![
+                Download { url: "https://example.org/grid".into(), file: "inputs/0/grid".into() },
+                Download { url: "https://example.org/mixed".into(), file: "inputs/1/mixed".into() },
+            ],
+            ..Default::default()
+        };
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        std::fs::write(&a, &grid).unwrap();
+        std::fs::write(&b, &mixed).unwrap();
+        let file = tmp.path().join("t.sim.gz");
+        write(&file, &contents, &[("inputs/0/grid".into(), a), ("inputs/1/mixed".into(), b)], false).unwrap();
+        let bundle = open(&file, &tmp.path().join("inputs")).unwrap();
+        assert!(std::fs::read(bundle.input("https://example.org/grid").unwrap()).unwrap() == grid.as_bytes());
+        assert!(std::fs::read(bundle.input("https://example.org/mixed").unwrap()).unwrap() == mixed);
+    }
+
+    /// More than an archive may unpack to is taken when the bundle says so and
+    /// the user agrees, and never more than it says.
+    #[test]
+    fn a_bundle_unpacks_to_what_it_says() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("t.sim.gz");
+        let data = tmp.path().join("data");
+        std::fs::write(&data, vec![0; 1 << 20]).unwrap();
+        write(&file, &Contents::default(), &[("x".into(), data)], false).unwrap();
+        let (no, yes) = (crate::inputs::SizePolicy::new(false, false), crate::inputs::SizePolicy::new(false, true));
+        let unpack = |size: u64, policy: &crate::inputs::SizePolicy| {
+            let dest = tempfile::tempdir().unwrap();
+            crate::inputs::unpack_bundle(&file, dest.path(), Some(size), policy).map_err(|e| format!("{e:#}"))
+        };
+        assert_eq!(unpack(2 << 20, &no), Ok(()));
+        let err = unpack(5 << 30, &no).unwrap_err();
+        assert!(err.contains("unpacks to 5.0 GiB; pass -y"), "{err}");
+        assert_eq!(unpack(5 << 30, &yes), Ok(()));
+        assert_eq!(read_contents(&file).unwrap().unwrap().size, Some(1 << 20));
+    }
+
+    /// A bit that flipped in transit is noticed, also in a file that has no
+    /// hash of its own.
+    #[test]
+    fn a_damaged_bundle_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("t.sim.gz");
+        let data = tmp.path().join("data");
+        std::fs::write(&data, noise(400_000)).unwrap();
+        write(&file, &Contents::default(), &[("x".into(), data)], false).unwrap();
+        let mut bytes = std::fs::read(&file).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        std::fs::write(&file, &bytes).unwrap();
+        let err = open(&file, &tmp.path().join("inputs")).unwrap_err();
+        assert!(format!("{err:#}").contains("Failed to unpack t.sim.gz"), "{err:#}");
+    }
+
+    /// Anything after a commit id would end up in a path.
+    #[test]
+    fn a_commit_is_an_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let contents = Contents {
+            sim_repo: Some(SimRepo { url: "https://example.org/x".into(), commit: "../../..".into() }),
+            ..Default::default()
+        };
+        let err = round_trip(tmp.path(), &contents, &[]).unwrap_err();
+        assert!(format!("{err:#}").contains("\"../../..\" is not a commit id"), "{err:#}");
+    }
+
+    /// Looking at a pipe would take from it what its reader is to read.
+    #[test]
+    fn a_pipe_is_left_alone() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        let (mut from, mut to) = std::io::pipe().unwrap();
+        to.write_all(b"\x1f\x8bthe rest").unwrap();
+        drop(to);
+        assert!(!is_bundle(Path::new(&format!("/proc/self/fd/{}", from.as_raw_fd()))));
+        let mut read = Vec::new();
+        from.read_to_end(&mut read).unwrap();
+        assert_eq!(read, b"\x1f\x8bthe rest");
     }
 
     #[test]
@@ -382,18 +539,23 @@ mod tests {
         header.set_mode(0o644);
         tar.append_data(&mut header, "x", &b"y"[..]).unwrap();
         tar.into_inner().unwrap().finish().unwrap();
-        let err = Bundle::open(&gz, &tmp.path().join("inputs")).unwrap_err();
+        let err = open(&gz, &tmp.path().join("inputs")).unwrap_err();
+        assert!(format!("{err:#}").contains("is not a bundle made by"), "{err:#}");
+        // A `.sim` run through gzip.
+        let mut plain = flate2::write::GzEncoder::new(std::fs::File::create(&gz).unwrap(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut plain, &b"format = 1\n".repeat(100)).unwrap();
+        plain.finish().unwrap();
+        let err = open(&gz, &tmp.path().join("inputs")).unwrap_err();
         assert!(format!("{err:#}").contains("is not a bundle made by"), "{err:#}");
         // One cut short in transit.
         let contents = exhaustive_sample();
         let file = tmp.path().join("cut.sim.gz");
         let big = tmp.path().join("big");
-        let noise: Vec<u8> = (0..200_000u32).flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
-        std::fs::write(&big, noise).unwrap();
+        std::fs::write(&big, noise(800_000)).unwrap();
         write(&file, &contents, &[("inputs/0/id.tar.gz".into(), big)], false).unwrap();
         let bytes = std::fs::read(&file).unwrap();
         std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
-        let err = Bundle::open(&file, &tmp.path().join("inputs")).unwrap_err();
+        let err = open(&file, &tmp.path().join("inputs")).unwrap_err();
         assert!(format!("{err:#}").contains("Failed to unpack cut.sim.gz"), "{err:#}");
         assert!(!is_bundle(&tmp.path().join("missing")));
     }

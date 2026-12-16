@@ -199,15 +199,33 @@ pub fn download_for_bundle(dest: &Path, input: &Input, url: &str, policy: &SizeP
 }
 
 /// Unpack the bundle `file` into the empty directory `dest`, as an input's
-/// archive is unpacked: nothing of it can land outside.
-pub fn unpack_bundle(file: &Path, dest: &Path) -> Res<()> {
+/// archive is unpacked: nothing of it can land outside. `size` is what it says
+/// that it unpacks to: it may hold data that compresses far better than an
+/// archive is allowed to ([`unpacked_cap`]), so past that `policy` decides,
+/// and past `size` it is refused.
+pub fn unpack_bundle(file: &Path, dest: &Path, size: Option<u64>, policy: &SizePolicy) -> Res<()> {
+    let usual = unpacked_cap(std::fs::metadata(file).with_context(|| format!("Failed to read '{}'", file.display()))?.len());
+    let cap = match size {
+        Some(size) if size > usual => {
+            let shown = format!("'{}' unpacks to {}", file.display(), crate::progress::bytes(size as usize));
+            if policy.interactive && !policy.yes {
+                if !crate::commands::confirm(&format!("{shown}. Unpack it? [y/N] "))? {
+                    bail!("Not unpacking '{}'", file.display());
+                }
+            } else if !policy.yes {
+                bail!("{shown}; pass -y to unpack it without asking");
+            }
+            size
+        }
+        _ => usual,
+    };
     let name = file_name(&file.to_string_lossy());
     let (progress, renderer) =
         crate::manifest::setup_prodash_with(Some(crate::manifest::progress_level_filter(1)), true);
     let layout = crate::progress::Layout::for_names([name.as_str()]);
     let mut line = crate::progress::Line::counting(progress.add_child(name.clone()), &name, layout);
     line.phase("unpacking");
-    let unpacked = unpack(file, ArchiveKind::TarGz, dest, &name, &mut line);
+    let unpacked = unpack_within(file, Packed::Bundle, dest, &name, &mut line, cap);
     drop(line);
     renderer.shutdown_and_wait();
     unpacked.map(drop)
@@ -483,8 +501,35 @@ fn confirm_size(url: &str, policy: &SizePolicy) -> Res<Option<u64>> {
 /// entry made. Returns the number of entries. Progress is the share of the
 /// archive read; the interrupt flag is polled per entry and per chunk.
 fn unpack(archive: &Path, kind: ArchiveKind, dest: &Path, name: &str, progress: &mut impl prodash::Progress) -> Res<u64> {
+    let cap = unpacked_cap(std::fs::metadata(archive)?.len());
+    unpack_within(archive, Packed::Archive(kind), dest, name, progress, cap)
+}
+
+/// The most that an archive of `len` bytes may unpack to.
+fn unpacked_cap(len: u64) -> u64 {
+    MIN_UNPACKED_CAP.max(len.saturating_mul(UNPACKED_RATIO))
+}
+
+/// What [`unpack_within`] unpacks.
+enum Packed {
+    Archive(ArchiveKind),
+    /// A gzipped tar archive written by cactup, read to its last byte: gzip's
+    /// checksum comes after the data, and a file with no hash of its own has
+    /// no other check.
+    Bundle,
+}
+
+/// [`unpack`], to at most `cap` bytes.
+fn unpack_within(
+    archive: &Path,
+    kind: Packed,
+    dest: &Path,
+    name: &str,
+    progress: &mut impl prodash::Progress,
+    cap: u64,
+) -> Res<u64> {
     let len = std::fs::metadata(archive)?.len();
-    let mut budget = Budget { bytes: MIN_UNPACKED_CAP.max(len.saturating_mul(UNPACKED_RATIO)), entries: MAX_ENTRIES };
+    let mut budget = Budget { bytes: cap, entries: MAX_ENTRIES };
     let file = std::fs::File::open(archive).with_context(|| format!("Failed to open '{}'", archive.display()))?;
     progress.init(
         Some(len as usize),
@@ -492,10 +537,22 @@ fn unpack(archive: &Path, kind: ArchiveKind, dest: &Path, name: &str, progress: 
     );
     let reader = Counting { inner: file, progress };
     let result = match kind {
-        ArchiveKind::Tar => unpack_tar(reader, dest, &mut budget),
-        ArchiveKind::TarGz => unpack_tar(flate2::read::MultiGzDecoder::new(reader), dest, &mut budget),
-        ArchiveKind::TarXz => unpack_tar(lzma_rust2::XzReader::new_mem_limit(reader, true, XZ_MEM_LIMIT_KIB), dest, &mut budget),
-        ArchiveKind::Zip => unpack_zip(reader, dest, &mut budget),
+        Packed::Archive(ArchiveKind::Tar) => unpack_tar(reader, dest, &mut budget),
+        Packed::Archive(ArchiveKind::TarGz) => unpack_tar(flate2::read::MultiGzDecoder::new(reader), dest, &mut budget),
+        Packed::Archive(ArchiveKind::TarXz) => {
+            unpack_tar(lzma_rust2::XzReader::new_mem_limit(reader, true, XZ_MEM_LIMIT_KIB), dest, &mut budget)
+        }
+        Packed::Archive(ArchiveKind::Zip) => unpack_zip(reader, dest, &mut budget),
+        Packed::Bundle => {
+            let mut data = flate2::read::GzDecoder::new(reader);
+            unpack_tar(&mut data, dest, &mut budget).and_then(|unpacked| {
+                let rest = std::io::copy(&mut data.take(MAX_TAR_HEADER_BYTES), &mut std::io::sink()).context("The archive is damaged")?;
+                if rest == MAX_TAR_HEADER_BYTES {
+                    bail!("The archive is damaged");
+                }
+                Ok(unpacked)
+            })
+        }
     };
     let (n, links) = result.with_context(|| format!("Failed to unpack {name}"))?;
     make_links(dest, links, progress).with_context(|| format!("Failed to unpack {name}"))?;
@@ -785,7 +842,9 @@ impl<R: Read> Read for HeaderGuard<R> {
     }
 }
 
-/// An entry's data, read through [`HeaderGuard`]: each read resets its count.
+/// An entry's data, read through [`HeaderGuard`]: each read starts its count
+/// anew, so that a whole buffer filled at once (data that compresses well) is
+/// not taken for a header, and leaves it at zero.
 struct DataRead<'a, R> {
     inner: R,
     since_data: &'a std::cell::Cell<u64>,
@@ -793,7 +852,9 @@ struct DataRead<'a, R> {
 
 impl<R: Read> Read for DataRead<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.inner.read(buf)?;
+        self.since_data.set(0);
+        let most = buf.len().min(MAX_TAR_HEADER_BYTES as usize);
+        let n = self.inner.read(&mut buf[..most])?;
         self.since_data.set(0);
         Ok(n)
     }

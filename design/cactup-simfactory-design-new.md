@@ -6146,7 +6146,8 @@ first and names every other member:
 into a scratch directory beside the output, so what an install refuses is
 refused here. A repository without a pinned commit, and a source that is
 neither git nor http(s), are refused before any download; `--no-sources`
-leaves all sources out. An existing file needs `-f`.
+leaves all sources out. The repository of `repo-file` inputs is resolved
+before any download too. An existing file needs `-f`.
 
 **Using it.** `import` knows a bundle by gzip's magic bytes, not by its name,
 and unpacks it with the extraction used for archive inputs (§8.9) into a
@@ -6161,7 +6162,17 @@ place. Every step after that is the ordinary one:
   `git::take_packs` indexes them on arrival, which computes each object's id from
   its content. So a bundle cannot pass other code off as a pinned commit. The
   shallow boundary is computed too (commits whose parents are absent), not read
-  from the bundle.
+  from the bundle. The packs are indexed in a scratch repository, and moved
+  into the real one only once the commit's whole tree is known to be there.
+- What no recorded hash or commit covers is taken from the bundle as it is: an
+  input without `sha256`, the `.sim` itself, and the commit of `repo-file`
+  inputs, which an online import asks Cactarium for. The docs say so.
+- The whole gzip stream is read, so its checksum covers such files against
+  damage in transit.
+- `bundle.toml` records the `size` of the other members. Past what an archive may
+  unpack to (§8.9), `import` asks, or needs `-y`; past `size`, it stops.
+- `[release]` records that Cactarium called the sim unreviewed or yanked when
+  the bundle was made, and `import` repeats that warning.
 - The `.sim` is kept at `~/.cactup/simfiles/.bundles/<hash>/<name>.sim`, since
   the installation records its path. It never goes where a published sim is
   cached, which an offline import by name reads.

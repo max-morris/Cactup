@@ -936,9 +936,14 @@ pub enum EntryKind {
 /// never refused — yanked means "not by default", not "gone".
 pub fn warn_if_yanked(slug: &str, version: &VersionInfo) {
     if version.yanked {
-        let why = version.yank_reason.as_deref().filter(|r| !r.is_empty()).map(|r| format!(": {r}")).unwrap_or_default();
-        println!("{}", format!("{slug} is yanked{why}. Using it as requested.").yellow());
+        warn_yanked(slug, version.yank_reason.as_deref().unwrap_or_default());
     }
+}
+
+/// [`warn_if_yanked`] of a release known to be, for `reason` (may be empty).
+pub fn warn_yanked(slug: &str, reason: &str) {
+    let why = if reason.is_empty() { String::new() } else { format!(": {reason}") };
+    println!("{}", format!("{slug} is yanked{why}. Using it as requested.").yellow());
 }
 
 /// One stack response: the release, whether the server marked it unpinned

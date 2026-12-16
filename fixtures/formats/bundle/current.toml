@@ -1,6 +1,12 @@
 format = 1
 made-by = "0.1.0"
+size = 123456
 simfile = "bbh-1.2.0.sim"
+
+[release]
+slug = "someone/bbh@1.2.0"
+unreviewed = true
+yanked = "wrong masses"
 
 [sim-repo]
 url = "https://example.org/sims.git"
