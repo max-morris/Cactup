@@ -9,10 +9,10 @@
 //! what was frozen.
 
 use super::Ctx;
-use crate::args::{Args, Commands, ImportArgs, InstallArgs, SimCommand};
+use crate::args::{Args, BuildStartArgs, Commands, ImportArgs, InstallArgs, SimCommand, UniverseFlags};
 use crate::bundle::Bundle;
 #[cfg(test)]
-use crate::args::{StartFlags, TopologyFlags, UniverseFlags};
+use crate::args::{StartFlags, TopologyFlags};
 use crate::installation::Installation;
 use crate::Res;
 use anyhow::{anyhow, bail, Context};
@@ -250,10 +250,7 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
         Ok(crate::build::ConfigMeta::load(&cactus_root, &config)?.map(|c| c.build_id))
     };
     let before = build_id()?;
-    let Commands::Build { start, .. } = parse(&build_command(args, &config))? else {
-        unreachable!("parsed as build")
-    };
-    super::build::build_to_completion(&ctx, *start)?;
+    super::build::build_to_completion(&ctx, build_command(args, &config)?)?;
     match build_id()? {
         Some(after) if before.as_deref() == Some(after.as_str()) => {
             summary.did("config", format!("{} already built", config.bold()))
@@ -1269,17 +1266,17 @@ fn settle_inputs(
     Ok(knobs)
 }
 
-/// The `cactup build` command line the import runs: its config, with the
-/// flavor and make jobs given to import.
-fn build_command(args: &ImportArgs, config: &str) -> Vec<String> {
-    let mut build = vec!["build".to_owned(), config.to_owned()];
-    if let Some(flavor) = &args.flavor {
-        build.extend(["--flavor".to_owned(), flavor.clone()]);
-    }
-    if let Some(jobs) = args.make_jobs {
-        build.extend(["--make-jobs".to_owned(), jobs.to_string()]);
-    }
-    build
+/// The build that the import runs: that of `cactup build <config>`, with
+/// every build flag given to import.
+fn build_command(args: &ImportArgs, config: &str) -> Res<BuildStartArgs> {
+    let Commands::Build { start, .. } = parse(&["build".to_owned(), config.to_owned()])? else {
+        unreachable!("parsed as build")
+    };
+    let mut start = *start;
+    start.opts.flags = args.build_flags.clone();
+    start.opts.ignore_machine = args.start_flags.ignore_machine;
+    start.opts.universe = UniverseFlags { universe: args.build_universe.clone(), no_universe: args.no_build_universe };
+    Ok(start)
 }
 
 /// The flags for `sim submit`/`run`: every start, universe and TOPOLOGY flag
@@ -1817,7 +1814,8 @@ pub(crate) mod tests {
 
     /// `import` takes everything `sim submit` and `sim run` take, but for
     /// what only names or creates a simulation there (`sim` and `config` are
-    /// import's own `--sim`/`--config`, naming what it creates). A flag added to
+    /// import's own `--sim`/`--config`, naming what it creates). Its
+    /// `--force` and `--debug` are the build's, not theirs. A flag added to
     /// `sim submit`/`sim run` outside the shared groups fails here.
     #[test]
     fn import_accepts_what_sim_submit_and_run_accept() {
@@ -1833,10 +1831,10 @@ pub(crate) mod tests {
             let ids = sub.get_arguments().map(|a| a.get_id().to_string());
             ids.filter(|id| !has.contains(id.as_str())).collect()
         };
-        let own = ["parfile", "force", "overwrite", "no_sim_check", "silent"];
+        let own = ["parfile", "overwrite", "no_sim_check", "silent"];
         assert_eq!(missing("submit"), own);
         let mut run_own = own.to_vec();
-        run_own.extend(["debug", "restart_id", "sim_dir"]);
+        run_own.extend(["restart_id", "sim_dir"]);
         assert_eq!(missing("run"), run_own);
         // Only the allocation's short form is dropped, and only here.
         let short = |c: &clap::Command| {
@@ -1853,16 +1851,42 @@ pub(crate) mod tests {
         use crate::args::MakeJobs;
         let jobs_of = |words: &[&str]| {
             let args = ImportArgs::try_parse_from_args(words);
-            match parse(&build_command(&args, "c")).unwrap() {
-                Commands::Build { start, .. } => (start.opts.make_jobs, args.topology.job_name),
-                _ => unreachable!(),
-            }
+            (build_command(&args, "c").unwrap().opts.flags.make_jobs, args.topology.job_name)
         };
         assert_eq!(jobs_of(&["s.sim", "--submit", "-j", "8"]), (Some(MakeJobs::Count(8)), None));
         assert_eq!(jobs_of(&["s.sim", "--run", "--make-jobs", "max"]), (Some(MakeJobs::Max), None));
         assert_eq!(jobs_of(&["s.sim", "-j", "2"]), (Some(MakeJobs::Count(2)), None));
         assert_eq!(jobs_of(&["s.sim", "--submit", "-J", "x"]), (None, Some("x".to_owned())));
         assert_eq!(jobs_of(&["s.sim"]), (None, None));
+    }
+
+    /// Every flag of `cactup build` that says what to build, or how, is one
+    /// of import's and reaches its build.
+    #[test]
+    fn every_build_flag_reaches_the_build_of_an_import() {
+        use clap::CommandFactory;
+        let start = |words: &[&str]| build_command(&ImportArgs::try_parse_from_args(words), "c").unwrap();
+        let all = start(&[
+            "s.sim", "-f", "--flavor", "cpu", "--debug", "--optimize", "--unsafe", "--profile", "--reconfig", "--clean",
+            "-j", "4", "--virtual-executable", "exe", "--ignore-machine", "--build-universe", "u", "--universe", "v",
+        ]);
+        assert_eq!(all.name.as_deref(), Some("c"));
+        assert_eq!(all.opts.flags.flavor.as_deref(), Some("cpu"));
+        let f = &all.opts.flags;
+        assert!(f.force && f.debug && f.optimize && f.unsafe_build && f.profile && f.reconfig && f.clean);
+        assert!(f.make_jobs.is_some() && f.virtual_executable.is_some() && all.opts.ignore_machine);
+        assert_eq!(all.opts.universe.universe.as_deref(), Some("u"));
+        assert!(start(&["s.sim", "--optionlist", "o.cfg"]).opts.flags.optionlist.is_some());
+        assert!(start(&["s.sim", "--no-build-universe"]).opts.universe.no_universe);
+
+        let command = Args::command();
+        let flags = |name: &str| -> std::collections::BTreeSet<String> {
+            let command = command.find_subcommand(name).unwrap();
+            command.get_arguments().filter_map(|a| a.get_long().map(str::to_owned)).collect()
+        };
+        let missing: Vec<String> = flags("build").difference(&flags("import")).cloned().collect();
+        // The thornlist is the file's; the rest is of one build attempt.
+        assert_eq!(missing, ["attempt-id", "block", "config-dir", "thornlist"]);
     }
 
     impl ImportArgs {

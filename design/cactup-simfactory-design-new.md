@@ -3004,7 +3004,10 @@ cactup config delta [<name>]       # divergence from the last build (§3.3)
   Build flags (`--debug`, `--optimize`, `--unsafe`, `--profile`, `--reconfig`,
   `--clean`, `--make-jobs`, …) carry over from simfactory's `GetConfigValue`
   precedence (`simfactory-docs.txt` §6.3, §16); their effective precedence is
-  CLI > stored config metadata > default.
+  CLI > stored config metadata > default. `cactup import` takes the same flags
+  (`BuildFlagArgs`, shared), but for `--thornlist`, and passes them to its
+  build; its `--universe` is the simulation's, the build's is
+  `--build-universe` / `--no-build-universe`.
 - `show` (no arg): list configs with `[built <date>]` / `[incomplete]` status
   (port of `list-configurations`).
 - `show <name>`: print stored metadata (flavor, where the binary runs,
@@ -3526,7 +3529,19 @@ optionlist comparison and its comments — which TOML drops on parse — are
 irrelevant, since nothing diffs it. This collapses simfactory's finer "VERSION →
 realclean vs. other change → reconfigure-only" distinction into "any change →
 full rebuild": simpler and always safe, at the cost of a from-scratch rebuild on
-every optionlist edit.
+every optionlist edit. So does a difference between the effective build flags
+(`--debug` and the like, §7.6) and the recorded ones.
+
+**Leftovers of an unfinished build.** All of these compare with the record of
+the last build that *finished*. A build that failed or was stopped records
+nothing in the config, yet leaves objects that `make` takes for up to date: a
+`cuda` build stopped part way, then a `cpu` one, linked both. So the newest
+attempt whose configure step succeeded (its `configured` stamp) is looked at
+too. When it did not finish, and its optionlist, build flags, universe or
+build environment differ from this build's, the build is a full one
+(`leftovers_differ`). When they agree, the build goes on from the objects. A
+full build of a config that is not configured (its configure step was stopped)
+has no `make` rules to run realclean with, and removes the same files itself.
 
 A thornlist difference triggers a **reconfigure + `make`, without the
 realclean**. Unlike an optionlist edit it does not invalidate already-compiled

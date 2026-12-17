@@ -148,6 +148,9 @@ cactup build myconfig --profile    # PROFILE=yes — profiling support
 cactup build myconfig --unsafe     # UNSAFE=yes — unsafe optimizations; use with care
 ```
 
+Giving one of these to a config that was built without it rebuilds the config
+from scratch. The config keeps the flag for later builds.
+
 ### Parallel builds
 
 Control how many parallel `make` jobs to use:
@@ -179,6 +182,10 @@ cactup build myconfig -f           # rebuild from scratch
 If cactup changes its mind about what is needed (the optionlist changed, say),
 `--reconfig` doesn't stop it: you get at least what a plain `cactup build`
 would have done.
+
+A build that failed or that you stopped leaves compiled files behind. The same
+build goes on from them. A build with another flavor, optionlist, build flag,
+universe or environment setup removes them first and starts from scratch.
 
 ### Thornlist
 

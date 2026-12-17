@@ -205,7 +205,7 @@ fn build_to_completion_with(
 /// differs — drop the flag, drop `--virtual-executable`, say `build submit`
 /// explicitly, or fix the machine.
 fn no_queue_to_block_on(machine: &Machine, opts: &BuildOpts) -> anyhow::Error {
-    let why = if opts.virtual_executable.is_some() {
+    let why = if opts.flags.virtual_executable.is_some() {
         "--virtual-executable builds are never queued".to_owned()
     } else if machine.meta.build.default_action == Some(BuildAction::Run) {
         format!("machine \"{}\" sets [build].default-action = \"run\"", machine.name)
@@ -236,7 +236,7 @@ fn no_queue_to_block_on(machine: &Machine, opts: &BuildOpts) -> anyhow::Error {
 /// machine would otherwise pick, so the auto path routes around the table
 /// entirely rather than picking "submit" and then failing.
 fn choose_submit(machine: &Machine, opts: &BuildOpts) -> Res<bool> {
-    if opts.virtual_executable.is_some() {
+    if opts.flags.virtual_executable.is_some() {
         return Ok(false);
     }
     match machine.meta.build.default_action {
@@ -457,7 +457,7 @@ fn run_with(machine: &Machine, installation: &Installation, args: BuildStartArgs
     // flight refuses a second one, foreground included.
     let config_dir = installation.cactus_root()?.join("configs").join(&name);
     let sched = Scheduler::for_machine(machine);
-    guard_no_live_attempt(&config_dir, &name, &sched, args.opts.force)?;
+    guard_no_live_attempt(&config_dir, &name, &sched, args.opts.flags.force)?;
 
     let outcome = build::build(installation, machine, &name, &args.opts)?;
     // First build becomes active; later builds keep the pointer (§7.1).
@@ -525,7 +525,7 @@ fn submit_impl(
     require_can_submit_builds(machine)?;
     // §7.7: a virtual-executable build copies a prebuilt binary and runs no
     // `make` — queueing it would just burn a scheduler slot to run `cp`.
-    if args.opts.virtual_executable.is_some() {
+    if args.opts.flags.virtual_executable.is_some() {
         bail!(
             "`cactup build submit` does not take --virtual-executable\nUse `cactup build run \
              --virtual-executable`."
@@ -536,7 +536,7 @@ fn submit_impl(
     let cactus_root = inst.cactus_root()?;
     let config_dir = cactus_root.join("configs").join(&name);
     let sched = Scheduler::for_machine(machine);
-    guard_no_live_attempt(&config_dir, &name, &sched, args.opts.force)?;
+    guard_no_live_attempt(&config_dir, &name, &sched, args.opts.flags.force)?;
 
     // §2: [build] defaults + the MAKEJOBS/CPUS_PER_TASK coupling, resolved
     // BEFORE the queue is picked — a build must never reserve fewer cores
@@ -564,7 +564,7 @@ fn submit_impl(
         }
     }
     build::apply_build_defaults(&mut flags, machine);
-    let make_jobs = build::reconcile_make_jobs(&mut flags, args.opts.make_jobs, machine);
+    let make_jobs = build::reconcile_make_jobs(&mut flags, args.opts.flags.make_jobs, machine);
     let topo = resolve_topology(&flags, machine, db, None, false, Placement::submit(machine))?;
     if let Some(knob) = skipped_knob {
         eprintln!(
@@ -2294,7 +2294,7 @@ mod tests {
         let mut topology = bare_topology();
         topology.queue = queue.map(str::to_owned);
         let mut args = submit_args("sim", topology);
-        args.opts.flavor = Some(flavor.to_owned());
+        args.opts.flags.flavor = Some(flavor.to_owned());
         submit_impl(&inst, &machine, &Database::new(), &args, Some("subhost"))?;
         let attempt = BuildAttempt::open(&cactus.join("configs/sim"), 0).unwrap();
         Ok(fs::read_to_string(attempt.submit_script_path()).unwrap())
@@ -2318,7 +2318,7 @@ mod tests {
                 db.set_knob(k, (*v).to_owned());
             }
             let mut args = submit_args("sim", bare_topology());
-            args.opts.flavor = Some("cpu".to_owned());
+            args.opts.flags.flavor = Some("cpu".to_owned());
             submit_impl(&inst, &machine, &db, &args, Some("subhost")).unwrap();
             let attempt = BuildAttempt::open(&cactus.join("configs/sim"), 0).unwrap();
             fs::read_to_string(attempt.submit_script_path()).unwrap()
@@ -2532,7 +2532,7 @@ mod tests {
 
         // 1. A virtual-executable build is never queued (§7.7).
         let mut opts = BuildOpts::default_for_tests();
-        opts.virtual_executable = Some(PathBuf::from("/bin/true"));
+        opts.flags.virtual_executable = Some(PathBuf::from("/bin/true"));
         let msg = format!("{:#}", no_queue_to_block_on(&machine, &opts));
         assert!(msg.contains("--virtual-executable"), "{msg}");
 
@@ -2628,7 +2628,7 @@ mod tests {
         let inst = Installation::new("et", tmp.path().join("inst"));
         let db = Database::new();
         let mut args = submit_args("sim", bare_topology());
-        args.opts.virtual_executable = Some(PathBuf::from("/bin/true"));
+        args.opts.flags.virtual_executable = Some(PathBuf::from("/bin/true"));
 
         let err = submit_impl(&inst, &machine, &db, &args, Some("h")).unwrap_err();
         assert!(format!("{err:#}").contains("--virtual-executable"), "{err:#}");
@@ -2669,7 +2669,7 @@ mod tests {
         // -f stops the old job (our fake `stop` always succeeds) and a fresh
         // submit proceeds, minting attempt 0001.
         let mut forced = submit_args("sim", bare_topology());
-        forced.opts.force = true;
+        forced.opts.flags.force = true;
         submit_impl(&inst, &machine, &db, &forced, Some("h")).unwrap();
         assert_eq!(BuildAttempt::latest_id(&cactus.join("configs/sim")).unwrap(), Some(1));
     }
@@ -2700,7 +2700,7 @@ mod tests {
         let foreground = |force: bool| {
             let mut args = start_args(None, None);
             args.name = Some("sim".to_owned());
-            args.opts.force = force;
+            args.opts.flags.force = force;
             run_with(&machine, &inst, args)
         };
 
@@ -2805,7 +2805,7 @@ mod tests {
 
         // A virtual-executable build always runs, regardless of the table.
         let mut virt_opts = BuildOpts::default_for_tests();
-        virt_opts.virtual_executable = Some(PathBuf::from("/bin/true"));
+        virt_opts.flags.virtual_executable = Some(PathBuf::from("/bin/true"));
         assert!(!choose_submit(&submit_forced, &virt_opts).unwrap());
     }
 
