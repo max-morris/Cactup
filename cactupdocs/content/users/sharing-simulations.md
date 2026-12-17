@@ -194,15 +194,23 @@ cactup import bbh.sim --input my-initial-data=/data/id.h5 --submit
 ```
 
 `import` installs the file's sources at their pinned commits, builds them,
-creates the simulation, and with `--submit` (or `--run`) starts it. `-j N`
-(or `-j max`) sets the build's parallel make jobs, as for `cactup build`.
+creates the simulation, and with `--submit` (or `--run`) starts it.
+
+The build takes the options of `cactup build`: `--flavor`, `--optionlist`,
+`-j`, `--debug`, `--profile`, `--unsafe`, `-f` (rebuild from scratch),
+`--reconfig`, `--clean` and `--virtual-executable`. Only `--thornlist` is
+missing, since the file has its own. `--universe` is the simulation's, so the
+build's is `--build-universe`. For a build in the queue,
+`-K build-queue=QUEUE` chooses the queue.
+
 `import` also takes every option that `sim submit` and `sim run` take (`-q`, `-n`, `-T`, `-c`, `-w`,
 `--universe`, `--force-queue`, `--checkpt-buffer` and the rest) and passes
 them on; the file's suggested tasks, CPUs and GPUs per task and wall time fill
 in whatever you don't give. One difference: `-a` is `--alias` here, so give
 the account to charge as `--allocation`. The file suggests no node count: a
 submitted job gets as many nodes as its tasks need on your machine, unless
-you give `-n`; `--run` from a login node runs on that one machine. Without
+you give `-n`. `-f` and `--debug` are the build's, not those of `sim submit`
+and `sim run`. `--run` from a login node runs on that one machine. Without
 either flag it stops after creating the simulation and prints the submit
 command.
 
