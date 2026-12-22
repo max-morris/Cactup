@@ -1750,6 +1750,124 @@ pub fn reconcile_make_jobs(flags: &mut TopologyFlags, make_jobs: Option<MakeJobs
     }
 }
 
+/// How many jobs a build's `make` runs with (§7.6), read off the resolved
+/// make command itself: a machine whose `[build].make` has a `-j` of its own,
+/// or none, does not run with `--make-jobs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MakeParallelism {
+    /// Known now: a count, `unlimited`, or the command that sets it.
+    Known(String),
+    /// A shell expression, `-j max`'s above all: only the shell that builds
+    /// can tell, on the node and in the universe that it runs in.
+    Counted(String),
+    /// No `-j`: one job, unless the environment's `MAKEFLAGS` says otherwise.
+    NotGiven,
+}
+
+impl MakeParallelism {
+    pub fn of(make: &str) -> MakeParallelism {
+        let words = shell_words(make);
+        let mut found = None;
+        for (i, word) in words.iter().enumerate() {
+            let value = match word.strip_prefix("--jobs") {
+                Some("") => "",
+                Some(rest) => match rest.strip_prefix('=') {
+                    Some(value) => value,
+                    None => continue,
+                },
+                // Alone or after make's short flags that take no value.
+                None => match word
+                    .strip_prefix('-')
+                    .and_then(|w| w.trim_start_matches(|c| "bBdeikLmnpqrRsStvw".contains(c)).strip_prefix('j'))
+                {
+                    Some(value) => value,
+                    None => continue,
+                },
+            };
+            // `-j 4`: make takes the next word when it is a number.
+            let next = words.get(i + 1).filter(|w| w.starts_with(|c: char| c.is_ascii_digit() || c == '$'));
+            let value = match (value, next) {
+                ("", Some(next)) => next,
+                _ => value,
+            };
+            let balanced = |open, close| value.matches(open).count() == value.matches(close).count();
+            found = if value.is_empty() {
+                Some(MakeParallelism::Known("unlimited".to_owned()))
+            } else if value.chars().all(|c| c.is_ascii_digit()) {
+                Some(MakeParallelism::Known(value.to_owned()))
+            } else if value.starts_with('$')
+                && !value.contains(['\'', '"', '`', '\\', '\n'])
+                && balanced('(', ')')
+                && balanced('{', '}')
+            {
+                Some(MakeParallelism::Counted(value.to_owned()))
+            } else {
+                None
+            };
+        }
+        match found {
+            Some(found) => found,
+            // A `-j` that is there but not read, as in `sh -c 'make -j4'`.
+            None if make
+                .split(|c: char| c.is_whitespace() || c == '\'' || c == '"')
+                .any(|w| w.starts_with("-j") || w.starts_with("--jobs")) =>
+            {
+                MakeParallelism::Known(format!("as set by `{make}`"))
+            }
+            None => MakeParallelism::NotGiven,
+        }
+    }
+
+    /// The line that `build submit` prints: what is known before the job runs.
+    pub fn at_submit(&self) -> String {
+        match self {
+            MakeParallelism::Known(jobs) => format!("Make jobs: {jobs}"),
+            MakeParallelism::Counted(_) => "Make jobs: counted when the build starts".to_owned(),
+            MakeParallelism::NotGiven => "Make jobs: 1".to_owned(),
+        }
+    }
+
+    /// The build script's step that prints the line of the build itself,
+    /// evaluated where `make` is about to run. It never stops a build.
+    fn step(&self) -> String {
+        match self {
+            MakeParallelism::Known(_) => format!("echo {} || true", sh_quote(Path::new(&self.at_submit()))),
+            MakeParallelism::Counted(value) => {
+                format!("( jobs={value} || true; echo \"Make jobs: ${{jobs:-unlimited}}\" ) || true")
+            }
+            MakeParallelism::NotGiven => {
+                "echo \"Make jobs: 1${MAKEFLAGS:+ (MAKEFLAGS=$MAKEFLAGS)}\" || true".to_owned()
+            }
+        }
+    }
+}
+
+/// The words of a shell command line, unexpanded: split at blanks and
+/// operators outside quotes, `$(…)` and `${…}`.
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let (mut depth, mut quote) = (0usize, None);
+    for c in line.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None => match c {
+                '\'' | '"' | '`' => quote = Some(c),
+                '(' | '{' => depth += 1,
+                ')' | '}' => depth = depth.saturating_sub(1),
+                _ if depth == 0 && (c.is_whitespace() || ";|&<>".contains(c)) => {
+                    words.push(String::new());
+                    continue;
+                }
+                _ => {}
+            },
+        }
+        words.last_mut().expect("never empty").push(c);
+    }
+    words.retain(|w| !w.is_empty());
+    words
+}
+
 /// Everything `build submit` resolves before `prepare` runs and must freeze
 /// into the attempt exactly as decided: the scheduler reservation, and the
 /// `MAKEJOBS` value `reconcile_make_jobs` derives alongside it. The
@@ -2468,7 +2586,9 @@ fn prepare_with_cache(
             None
         });
 
-        let mut steps: Vec<String> = Vec::new();
+        // Said by the script, so that it is the value that `make` gets, and
+        // stands in the build's own output wherever that goes (§7.9).
+        let mut steps: Vec<String> = vec![MakeParallelism::of(make).step()];
         if matches!(decision, RebuildDecision::Full(_)) {
             if is_configured(&cactus_root, name) {
                 steps.push(format!("{make} {name}-realclean"));
@@ -3429,6 +3549,57 @@ mod tests {
             vars.substitute(DEFAULT_MAKE, Syntax::Shell).unwrap(),
             "make -j$(nproc 2>/dev/null || echo 1)"
         );
+    }
+
+    /// The parallelism is read off the make command, the last `-j` winning,
+    /// and never made up: a value that is not understood is shown as given.
+    #[test]
+    fn the_parallelism_of_a_make_command() {
+        use MakeParallelism::{Counted, Known, NotGiven};
+        let known = |s: &str| Known(s.to_owned());
+        for (make, want) in [
+            ("make -j4", known("4")),
+            ("nice make -j 12 VERBOSE=yes", known("12")),
+            ("gmake --jobs=3", known("3")),
+            ("make --jobs 3", known("3")),
+            ("make -kj2", known("2")),
+            ("make -j2 -j8", known("8")),
+            ("make -j", known("unlimited")),
+            ("make -j VERBOSE=yes", known("unlimited")),
+            ("make", NotGiven),
+            ("srun -J job --job-name x nice make", NotGiven),
+            (&format!("make -j{MAX_MAKEJOBS}"), Counted(MAX_MAKEJOBS.to_owned())),
+            (&format!("make -j {MAX_MAKEJOBS} -s"), Counted(MAX_MAKEJOBS.to_owned())),
+            ("make -j${N:-a b}", Counted("${N:-a b}".to_owned())),
+            ("make -j`nproc`", known("as set by `make -j`nproc``")),
+            ("make -j$(echo \")\")", known("as set by `make -j$(echo \")\")`")),
+            ("sh -c 'make -j4 $0'", known("as set by `sh -c 'make -j4 $0'`")),
+        ] {
+            assert_eq!(MakeParallelism::of(make), want, "{make}");
+        }
+    }
+
+    /// The build script's line is one that a shell prints whatever the make
+    /// command, and never one that stops the script.
+    #[test]
+    fn the_build_scripts_parallelism_line() {
+        let says = |make: &str, env: &[(&str, &str)]| {
+            let script = format!("set -e\n{}\necho on", MakeParallelism::of(make).step());
+            let mut sh = std::process::Command::new("sh");
+            sh.args(["-c", &script]).env_remove("MAKEFLAGS").env_remove("N").envs(env.iter().copied());
+            let out = sh.output().unwrap();
+            assert!(out.status.success() && out.stderr.is_empty(), "{script}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().strip_suffix("\non\n").unwrap().to_owned()
+        };
+        assert_eq!(says("make -j4", &[]), "Make jobs: 4");
+        assert_eq!(says("make -j$(echo 6)", &[]), "Make jobs: 6");
+        assert_eq!(says("make -j$N", &[("N", "5")]), "Make jobs: 5");
+        // What make then gets is a bare `-j`.
+        assert_eq!(says("make -j$N", &[]), "Make jobs: unlimited");
+        assert_eq!(says("make -j$(false)", &[]), "Make jobs: unlimited");
+        assert_eq!(says("sh -c 'make -j4'", &[]), "Make jobs: as set by `sh -c 'make -j4'`");
+        assert_eq!(says("nice make", &[]), "Make jobs: 1");
+        assert_eq!(says("nice make", &[("MAKEFLAGS", "-j9")]), "Make jobs: 1 (MAKEFLAGS=-j9)");
     }
 
     #[test]

@@ -3344,6 +3344,21 @@ degenerating into a bare `make -j` (unbounded parallelism). It only takes effect
 where `@MAKEJOBS@` is referenced (the default make command and any machine that
 templates it).
 
+**Every build says its parallelism, once.** The first step of the build script
+prints `Make jobs: N`, so the line comes from the shell that runs `make`: on
+the terminal and in `build.out` for a foreground build, in the job's log for a
+queued one. The value is read off the resolved make command
+(`build::MakeParallelism`), not off `--make-jobs`, since a machine whose
+`[build].make` has a `-j` of its own, or none, does not run with
+`--make-jobs`. `-j max`, or any other shell expression, is evaluated there. No
+`-j` is 1, shown with the environment's `MAKEFLAGS` when there is one; a bare
+`-j` is `unlimited`; a `-j` that cactup cannot read is shown as the machine
+gives it. `build submit` prints the same line when the job is submitted: a
+number is known then (`-j`, else `-c`, else `[build].make-jobs`), and an
+expression is "counted when the build starts". With `--follow` it leaves the
+line to the log that it streams. A build that runs no `make` (the config is up
+to date, `--virtual-executable`) prints none.
+
 ### 7.7 Virtual / prebuilt executables
 
 **ASSUMPTION:** keep `--virtual`/`--virtual-executable` (copy a prebuilt
@@ -3694,7 +3709,8 @@ by polling the attempt until it reports an outcome — reusing the exact loop
 without the output streaming. Neither route is silent (§2.4): from the moment
 it is known the build is queued, one progress line names the job, the state
 the scheduler last gave and the time waited (`--follow` draws it until the
-output starts), and the native route says before it submits that the command
+output starts), the polling `--block` also prints the `build log` command that
+shows the build's output, and the native route says before it submits that the command
 holds until the job ends, since `sbatch --wait` may report the job id only at
 the end. Ctrl-C detaches without
 touching the queued job, exactly as `--follow` does. Both routes derive the
@@ -5185,10 +5201,14 @@ kind of install-time provenance, `simfile`, beside `release` and `thornlist`;
 `cactup import <file.sim>` reproduces a `.sim` in one step: `install
 --simfile` under the file's name (or `--alias`), `cactup build` of a config of
 that name — in the foreground, or, on a machine that queues builds, submitted
-with the plain `submit` and followed (`build submit --follow`, §7.9), with
-`--flavor` and `-j`/`--make-jobs` passed to it: the job is named at once, a
-line shows its state and the time waited until the build's output starts,
-and the output then streams as a foreground build's does. Never through
+with the plain `submit` and waited for, as the polling `build submit --block`
+waits (§7.9): the job is named at once, with the command that shows its log,
+and a line shows its state and the time waited. The output of a queued build
+is not shown, as `sim submit` shows none of the simulation's: on this terminal
+it would read as a build on the login node. A build in the foreground shows
+its output, as `sim run` does. The import has to wait, since the simulation is
+made from the finished build (`sim create` refuses a config whose build is
+queued or running). Never through
 `blocking-submit`, which can hold back even the job id until the job ends,
 leaving an import silent for the whole queue wait. Ctrl-C detaches, leaving
 the job running, and the import fails "interrupted"; running the same
