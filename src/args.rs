@@ -931,11 +931,8 @@ impl TopologyFlags {
 /// Build flags for `cactup build`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct BuildOpts {
-    /// Rebuild from scratch, even if up to date
-    ///
-    /// Runs `make <config>-realclean` first. Implies --ignore-machine.
-    #[clap(short, long)]
-    pub force: bool,
+    #[clap(flatten)]
+    pub flags: BuildFlagArgs,
     // §7.4
     /// Rebuild a config that was built for another machine, at your own risk.
     #[clap(long)]
@@ -945,6 +942,21 @@ pub(crate) struct BuildOpts {
     /// A config never built uses <Cactus root>/thornlists/installation-default.th.
     #[clap(long, value_name = "PATH")]
     pub thornlist: Option<PathBuf>,
+    #[clap(flatten)]
+    pub universe: UniverseFlags,
+}
+
+// §7.6, §8.9
+/// What to build and how: the flags that `cactup build` and `cactup import`
+/// share. A new build flag goes here, unless it makes no sense for an import
+/// (the thornlist is the .sim's).
+#[derive(clap::Args, Debug, Clone, Default)]
+pub(crate) struct BuildFlagArgs {
+    /// Rebuild from scratch, even if up to date
+    ///
+    /// Runs `make <config>-realclean` first. Implies --ignore-machine.
+    #[clap(short, long)]
+    pub force: bool,
     // §4.4
     /// Build flavor (required if the machine has several and no default).
     #[clap(long, value_name = "FLAVOR")]
@@ -956,8 +968,6 @@ pub(crate) struct BuildOpts {
     /// or a native Cactus .cfg.
     #[clap(long, value_name = "PATH", conflicts_with = "flavor")]
     pub optionlist: Option<PathBuf>,
-    #[clap(flatten)]
-    pub universe: UniverseFlags,
     /// Debug build.
     #[clap(long)]
     pub debug: bool,
@@ -996,20 +1006,10 @@ impl BuildOpts {
     /// An all-defaults instance for unit tests (clap normally builds these).
     pub(crate) fn default_for_tests() -> BuildOpts {
         BuildOpts {
-            force: false,
+            flags: BuildFlagArgs::default(),
             ignore_machine: false,
             thornlist: None,
-            flavor: None,
-            optionlist: None,
             universe: UniverseFlags { universe: None, no_universe: false },
-            debug: false,
-            optimize: false,
-            unsafe_build: false,
-            profile: false,
-            reconfig: false,
-            clean: false,
-            make_jobs: None,
-            virtual_executable: None,
         }
     }
 }
@@ -1564,15 +1564,6 @@ pub(crate) struct ImportArgs {
     /// Name of the simulation (default: the .sim's name).
     #[clap(long, value_name = "NAME")]
     pub sim: Option<String>,
-    /// Build flavor (required if the machine has several and no default).
-    #[clap(long, value_name = "FLAVOR")]
-    pub flavor: Option<String>,
-    // §7.6: passed to the import's build, which runs with or without --submit/--run.
-    /// Parallel make jobs (default: the machine's make-jobs, else 1)
-    ///
-    /// A number, or `max` for all threads available in the build context.
-    #[clap(long, short = 'j', value_name = "N|max", value_parser = parse_make_jobs)]
-    pub make_jobs: Option<MakeJobs>,
     /// Set a parfile knob input (repeatable)
     ///
     /// Stored with the simulation, never as a global knob.
@@ -1598,6 +1589,15 @@ pub(crate) struct ImportArgs {
     /// Take every default without asking.
     #[clap(short, long)]
     pub yes: bool,
+    #[clap(flatten, next_help_heading = "Build options")]
+    pub build_flags: BuildFlagArgs,
+    // `--universe` is the simulation's.
+    /// Build inside the named universe, overriding any default.
+    #[clap(long, value_name = "UNIVERSE", conflicts_with = "no_build_universe", help_heading = "Build options")]
+    pub build_universe: Option<String>,
+    /// Build in the host context, overriding any default universe.
+    #[clap(long, help_heading = "Build options")]
+    pub no_build_universe: bool,
     // §8.9: what `sim submit`/`sim run` take, passed through to the one
     // started; the .sim's run hints fill in tasks, CPUs and GPUs per task
     // and wall time where these give none. `-a` is `--alias` here, so the
@@ -2388,9 +2388,9 @@ mod tests {
         match args.command {
             Commands::Build { start, command: None } => {
                 assert_eq!(start.name.as_deref(), Some("sim"));
-                assert_eq!(start.opts.flavor.as_deref(), Some("cuda"));
-                assert!(start.opts.unsafe_build);
-                assert_eq!(start.opts.make_jobs, Some(MakeJobs::Count(8)));
+                assert_eq!(start.opts.flags.flavor.as_deref(), Some("cuda"));
+                assert!(start.opts.flags.unsafe_build);
+                assert_eq!(start.opts.flags.make_jobs, Some(MakeJobs::Count(8)));
             }
             other => panic!("expected a bare build command, got {other:?}"),
         }
@@ -2514,7 +2514,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("failed to parse: {e}"));
         match args.command {
             Commands::Build { start, command: None } => {
-                assert_eq!(start.opts.optionlist.as_deref(), Some(Path::new("/tmp/my.cfg")));
+                assert_eq!(start.opts.flags.optionlist.as_deref(), Some(Path::new("/tmp/my.cfg")));
             }
             other => panic!("expected a bare build command, got {other:?}"),
         }

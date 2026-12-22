@@ -713,10 +713,10 @@ pub fn inject_build_flags(rendered: &str, flags: BuildFlags) -> String {
 pub fn effective_flags(opts: &BuildOpts, stored: Option<BuildFlags>) -> BuildFlags {
     let base = stored.unwrap_or_default();
     BuildFlags {
-        debug: opts.debug || base.debug,
-        optimize: opts.optimize || base.optimize,
-        unsafe_build: opts.unsafe_build || base.unsafe_build,
-        profile: opts.profile || base.profile,
+        debug: opts.flags.debug || base.debug,
+        optimize: opts.flags.optimize || base.optimize,
+        unsafe_build: opts.flags.unsafe_build || base.unsafe_build,
+        profile: opts.flags.profile || base.profile,
     }
 }
 
@@ -1362,6 +1362,57 @@ pub fn rebuild_decision(
     }
 }
 
+/// The build flags (`--debug` and the like) are not those of the last build.
+const FLAGS_CHANGED: &str = "the build flags changed";
+
+/// Why an unfinished build's objects cannot be used ([`leftovers_differ`]).
+const LEFTOVERS_DIFFER: [&str; 4] = [
+    "the last build did not finish and used another optionlist",
+    "the last build did not finish and used other build flags",
+    "the last build did not finish and used another universe",
+    "the last build did not finish and used another environment",
+];
+
+/// Whether the objects in the config directory are those of a build that was
+/// stopped or failed, made otherwise than this one would make them: `make`
+/// takes them for its own, and the config record, written only by a build that
+/// finishes, says nothing of them. They are from the last attempt whose
+/// configure step succeeded.
+fn leftovers_differ(
+    config_dir: &Path,
+    options: &str,
+    flags: BuildFlags,
+    universe: Option<&str>,
+    build_env: &str,
+) -> Res<Option<&'static str>> {
+    for id in BuildAttempt::scan(config_dir)?.into_iter().rev() {
+        // One that cannot be read (a newer cactup's) is passed over.
+        let Ok(last) = BuildAttempt::open(config_dir, id) else { continue };
+        if !last.configured_stamp_path().is_file() {
+            continue;
+        }
+        if last.meta.outcome.as_ref().is_some_and(|o| o.complete) {
+            return Ok(None);
+        }
+        let [optionlist, other_flags, other_universe, environment] = LEFTOVERS_DIFFER;
+        let used = fs::read_to_string(last.optionlist_snapshot_path())
+            .ok()
+            .and_then(|text| crate::mdb::optionlist::build_relevant(&text).ok());
+        return Ok(if used.as_deref() != Some(options) {
+            Some(optionlist)
+        } else if last.meta.config_meta.flags != flags {
+            Some(other_flags)
+        } else if last.meta.config_meta.universe.as_deref() != universe {
+            Some(other_universe)
+        } else if last.meta.build_env != build_env {
+            Some(environment)
+        } else {
+            None
+        });
+    }
+    Ok(None)
+}
+
 /// What a short-circuited build did with thorn stamps (see `thorn_shapes`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StampReading {
@@ -1525,7 +1576,7 @@ pub fn resolve_optionlist(
     stored: Option<&ConfigMeta>,
     opts: &BuildOpts,
 ) -> Res<ResolvedOptionlist> {
-    if let Some(path) = &opts.optionlist {
+    if let Some(path) = &opts.flags.optionlist {
         let optionlist = Optionlist::load_any(path)?;
         // Canonicalize what we record: a relative path would resolve against
         // whatever directory a later rebuild happened to run from.
@@ -1541,7 +1592,7 @@ pub fn resolve_optionlist(
     // all of it — that flag IS how a config is deliberately moved onto the
     // machine's own flavors, whether from another flavor or from a
     // `--optionlist` file. It displaces, exactly as `--optionlist` above did.
-    if opts.flavor.is_none()
+    if opts.flags.flavor.is_none()
         && let Some(stored) = stored
     {
         match &stored.optionlist_source {
@@ -1610,7 +1661,7 @@ pub fn resolve_optionlist(
         }
     }
 
-    let flavor = machine.select_optionlist(opts.flavor.as_deref())?;
+    let flavor = machine.select_optionlist(opts.flags.flavor.as_deref())?;
     let optionlist = Optionlist::load(&machine.optionlist_path(&flavor))?;
     Ok(ResolvedOptionlist {
         source: OptionlistSource::Flavor(flavor),
@@ -1639,7 +1690,7 @@ fn check_config_machine(machine: &Machine, stored: &ConfigMeta, opts: &BuildOpts
         machine,
         &stored.machine,
         &format!("config \"{}\"", stored.name),
-        opts.ignore_machine || opts.force,
+        opts.ignore_machine || opts.flags.force,
     )
 }
 
@@ -2039,14 +2090,22 @@ fn prepare_with_cache(
     if stamp_rebuild {
         decision = RebuildDecision::Incremental("thorn sources were edited");
     }
-    if opts.force {
+    if !matches!(decision, RebuildDecision::Full(_)) && opts.flags.virtual_executable.is_none() {
+        let env = machine.meta.effective_env(universe_name.as_deref(), Phase::Build);
+        if stored_meta.as_ref().is_some_and(|m| m.flags != flags) {
+            decision = RebuildDecision::Full(FLAGS_CHANGED);
+        } else if let Some(why) = leftovers_differ(&config_dir, &fresh_options, flags, universe_name.as_deref(), &env)? {
+            decision = RebuildDecision::Full(why);
+        }
+    }
+    if opts.flags.force {
         decision = RebuildDecision::Full("-f given");
     } else if stored_meta.as_ref().is_some_and(|m| m.machine != machine.name) {
         // Only reachable with --ignore-machine (the check above refused
         // otherwise): nothing built for the other machine may be reused,
         // and the metadata written below re-records this one.
         decision = RebuildDecision::Full("the machine changed");
-    } else if opts.reconfig && decision == RebuildDecision::UpToDate {
+    } else if opts.flags.reconfig && decision == RebuildDecision::UpToDate {
         // `--reconfig` is the incremental counterpart of `-f`: rebuild now,
         // whatever the diffs say, but reconfigure + `make` only. It is the
         // only way to ask for that when the diffs cannot see a change — most
@@ -2174,6 +2233,11 @@ fn prepare_with_cache(
     if decision == RebuildDecision::Full(FLESH_NOT_AS_BUILT) {
         println!("Rebuilding config {name} from scratch: the Cactus flesh changed.");
     }
+    if let RebuildDecision::Full(why) = decision
+        && (why == FLAGS_CHANGED || LEFTOVERS_DIFFER.contains(&why))
+    {
+        println!("Rebuilding config {name} from scratch: {why}.");
+    }
     // Name the repos, so a source-driven rebuild is actionable rather than
     // mysterious — especially the edited ones, which are the user's own work.
     if decision != RebuildDecision::UpToDate {
@@ -2223,7 +2287,7 @@ fn prepare_with_cache(
         "MAKEJOBS",
         match submit {
             Some(s) => s.make_jobs.clone(),
-            None => make_jobs_var(opts.make_jobs, machine.meta.build.make_jobs),
+            None => make_jobs_var(opts.flags.make_jobs, machine.meta.build.make_jobs),
         },
     );
     vars.set("USER", crate::mdb::whoami());
@@ -2274,7 +2338,7 @@ fn prepare_with_cache(
     // would resolve against whatever directory `execute` happens to run
     // from, possibly hours later and possibly not this one).
     let virtual_executable =
-        opts.virtual_executable.as_ref().map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
+        opts.flags.virtual_executable.as_ref().map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
 
     // The machine's resolved `make` invocation and build-phase env-setup —
     // both MDB-derived (`machine.meta`), so both are frozen into `BuildMeta`
@@ -2405,8 +2469,18 @@ fn prepare_with_cache(
         });
 
         let mut steps: Vec<String> = Vec::new();
-        if matches!(decision, RebuildDecision::Full(_)) && is_configured(&cactus_root, name) {
-            steps.push(format!("{make} {name}-realclean"));
+        if matches!(decision, RebuildDecision::Full(_)) {
+            if is_configured(&cactus_root, name) {
+                steps.push(format!("{make} {name}-realclean"));
+            } else {
+                // A configure step that failed or was stopped: objects of an
+                // earlier build may be there, but `make` may not read what it
+                // left. What realclean does, then.
+                steps.push(format!(
+                    "( cd {} && rm -rf piraha build bindings config-data/make.thornlist lib scratch datestamp.o && mkdir build lib scratch )",
+                    sh_quote(&config_dir)
+                ));
+            }
         }
         steps.push(format!(
             "echo yes | {make} {name}-config options={} THORNLIST={}",
@@ -2418,7 +2492,7 @@ fn prepare_with_cache(
         // the step runs again (CLAUDE.md, locking).
         // (Never what stops a build: `cache doctor` then says it cannot tell.)
         steps.push(format!("echo > {} || true", sh_quote(&attempt.configured_stamp_path())));
-        if opts.clean {
+        if opts.flags.clean {
             steps.push(format!("{make} {name}-clean"));
         }
         // After the configure step, which writes the rules the probe reads,
@@ -3873,7 +3947,7 @@ mod tests {
         // A native Cactus .cfg: unquoted RHS, no [cactup] header at all.
         let user_optionlist = root.join("my.cfg");
         fs::write(&user_optionlist, "VERSION = 9\nCC = clang\n").unwrap();
-        opts.optionlist = Some(user_optionlist.clone());
+        opts.flags.optionlist = Some(user_optionlist.clone());
 
         let outcome = build(&inst, &machine, "sim", &opts).unwrap();
         assert!(outcome.rebuilt);
@@ -3926,7 +4000,7 @@ mod tests {
         assert_eq!(outcome.meta.optionlist_source, OptionlistSource::Optionlist(recorded.clone()));
 
         // The flag is NOT repeated from here on.
-        first.optionlist = None;
+        first.flags.optionlist = None;
 
         // Nothing changed: the sticky path resolves to the same bytes, so the
         // build short-circuits instead of erroring on a flavor mismatch.
@@ -3965,8 +4039,8 @@ mod tests {
         // --flavor is the deliberate way back onto the machine's own, and it
         // must clear the recorded path rather than leave it lying around.
         let mut back = opts_with_optionlist(&opts, &user_optionlist);
-        back.optionlist = None;
-        back.flavor = Some("default".to_owned());
+        back.flags.optionlist = None;
+        back.flags.flavor = Some("default".to_owned());
         let reverted = build(&inst, &machine, "sim", &back).unwrap();
         assert_eq!(
             reverted.meta.optionlist_source,
@@ -4001,14 +4075,14 @@ mod tests {
 
         let mut sticky = opts_with_optionlist(&opts, &user_optionlist);
         assert!(build(&inst, &machine, "sim", &sticky).unwrap().rebuilt);
-        sticky.optionlist = None;
+        sticky.flags.optionlist = None;
 
         // The file the config was built from disappears.
         fs::remove_file(&user_optionlist).unwrap();
 
         // Force a rebuild so the snapshot actually has to be parsed and
         // rendered, not just diffed.
-        sticky.force = true;
+        sticky.flags.force = true;
         let outcome = build(&inst, &machine, "sim", &sticky).unwrap();
         assert!(outcome.rebuilt);
         // Still on record as coming from that path, and still building the
@@ -4061,7 +4135,7 @@ mod tests {
         let machine = mdb.load("fake").unwrap();
 
         let mut opts = BuildOpts::default_for_tests();
-        opts.flavor = Some("cuda".to_owned());
+        opts.flags.flavor = Some("cuda".to_owned());
         let outcome = build(&inst, &machine, "sim", &opts).unwrap();
         assert_eq!(outcome.meta.optionlist_source, OptionlistSource::Flavor("cuda".to_owned()));
 
@@ -4087,7 +4161,7 @@ mod tests {
 
         // --flavor is still how you deliberately switch flavors.
         let mut to_default = BuildOpts::default_for_tests();
-        to_default.flavor = Some("default".to_owned());
+        to_default.flags.flavor = Some("default".to_owned());
         assert_eq!(
             build(&inst, &machine, "sim", &to_default).unwrap().meta.optionlist_source,
             OptionlistSource::Flavor("default".to_owned())
@@ -4121,6 +4195,85 @@ mod tests {
         );
         let rendered = fs::read_to_string(cactus.join("configs/sim/cactup-optionlist.cfg")).unwrap();
         assert!(rendered.contains("CC = clang"), "{rendered}");
+    }
+
+    /// A build stopped part way leaves objects that `make` would take for
+    /// the next build's. One that compiles otherwise (another flavor, other
+    /// flags) starts from scratch; the same one goes on where it stopped.
+    #[test]
+    fn leftovers_of_an_unfinished_build_of_another_flavor_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let c = root.join("inst/Cactus");
+        let c = c.display();
+        // `sim` compiles one object, unless it is there, then stops if told to.
+        let (mdb, _machine, inst, _opts) = fake_tree(
+            root,
+            &format!(
+                "sim-realclean) rm -rf {c}/configs/sim/build; mkdir {c}/configs/sim/build ;;\n\
+                 sim-config) [ ! -e {c}/no-configure ] || exit 1; touch {c}/configs/sim/config-data/cctk_Config.h ;;\n\
+                 sim) [ -e {c}/configs/sim/build/a.o ] || echo x >> {c}/compiled; touch {c}/configs/sim/build/a.o; \
+                 [ ! -e {c}/stop ] || exit 1; mkdir -p {c}/exe && touch {c}/exe/cactus_sim ;;"
+            ),
+        );
+        let cactus = inst.cactus_root().unwrap();
+        for (flavor, cc) in [("default", "gcc"), ("cuda", "nvcc")] {
+            fs::write(
+                root.join(format!("mdb/fake/optionlists/{flavor}.toml")),
+                format!("[cactup.runs-on]\nqueues = [\"local\"]\ngpu = false\n[options]\nVERSION = \"1\"\nCC = \"{cc}\"\n"),
+            )
+            .unwrap();
+        }
+        let machine = mdb.load("fake").unwrap();
+        let compiles = || fs::read_to_string(cactus.join("compiled")).unwrap_or_default().lines().count();
+        let decision = || {
+            let config = cactus.join("configs/sim");
+            let id = BuildAttempt::latest_id(&config).unwrap().unwrap();
+            BuildAttempt::open(&config, id).unwrap().meta.decision
+        };
+        let opts = |flavor: &str, debug: bool| {
+            let mut opts = BuildOpts::default_for_tests();
+            opts.flags.flavor = Some(flavor.to_owned());
+            opts.flags.debug = debug;
+            opts
+        };
+        let build = |flavor: &str, debug: bool| build(&inst, &machine, "sim", &opts(flavor, debug));
+        let stop = cactus.join("stop");
+
+        // cuda, stopped; cuda again goes on; cpu does not.
+        fs::write(&stop, "").unwrap();
+        build("cuda", false).err().expect("stopped");
+        build("cuda", false).err().expect("stopped");
+        assert_eq!((compiles(), decision().as_str()), (1, "no existing build"));
+        build("default", false).err().expect("stopped");
+        assert_eq!((compiles(), decision().as_str()), (2, LEFTOVERS_DIFFER[0]));
+        // Other flags.
+        build("default", true).err().expect("stopped");
+        assert_eq!((compiles(), decision().as_str()), (3, LEFTOVERS_DIFFER[1]));
+        // Stopped before the configure step was over: still cuda's objects,
+        // and nothing for `make` to read.
+        build("cuda", false).err().expect("stopped");
+        assert_eq!(compiles(), 4);
+        fs::write(cactus.join("no-configure"), "").unwrap();
+        fs::remove_file(cactus.join("configs/sim/config-data/cctk_Config.h")).unwrap();
+        build("cuda", false).err().expect("not configured");
+        fs::remove_file(cactus.join("no-configure")).unwrap();
+        fs::remove_file(&stop).unwrap();
+        assert!(build("default", false).unwrap().rebuilt);
+        assert_eq!(compiles(), 5);
+        assert!(!build("default", false).unwrap().rebuilt);
+
+        // A finished config, another flavor tried and stopped, then back.
+        fs::write(&stop, "").unwrap();
+        build("cuda", false).err().expect("stopped");
+        fs::remove_file(&stop).unwrap();
+        assert!(build("default", false).unwrap().rebuilt, "its objects are cuda's");
+        assert_eq!(compiles(), 7);
+        // Flags given to a finished config are not ignored.
+        assert!(build("default", true).unwrap().rebuilt);
+        assert_eq!((compiles(), decision().as_str()), (8, FLAGS_CHANGED));
+        assert!(!build("default", true).unwrap().rebuilt);
+        assert!(!build("default", false).unwrap().rebuilt, "flags stick");
     }
 
     /// A recorded flavor the mdb no longer has is the one case stickiness
@@ -4157,7 +4310,7 @@ mod tests {
         .unwrap();
 
         let mut opts = BuildOpts::default_for_tests();
-        opts.flavor = Some("cuda".to_owned());
+        opts.flags.flavor = Some("cuda".to_owned());
         assert!(build(&inst, &mdb.load("fake").unwrap(), "sim", &opts).unwrap().rebuilt);
 
         // The machine drops the flavor this config was built with.
@@ -4175,7 +4328,7 @@ mod tests {
 
         // Naming a surviving flavor is the way forward.
         let mut to_default = BuildOpts::default_for_tests();
-        to_default.flavor = Some("default".to_owned());
+        to_default.flags.flavor = Some("default".to_owned());
         assert_eq!(
             build(&inst, &machine, "sim", &to_default).unwrap().meta.optionlist_source,
             OptionlistSource::Flavor("default".to_owned())
@@ -4186,8 +4339,8 @@ mod tests {
     /// tests that need several variations build them from `default_for_tests`.
     fn opts_with_optionlist(base: &BuildOpts, path: &Path) -> BuildOpts {
         let mut opts = BuildOpts::default_for_tests();
-        opts.force = base.force;
-        opts.optionlist = Some(path.to_owned());
+        opts.flags.force = base.flags.force;
+        opts.flags.optionlist = Some(path.to_owned());
         opts
     }
 
@@ -4349,7 +4502,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let (_mdb, machine, inst, mut opts) = fake_tree(root, "sim-config) exit 1 ;;\nsim) exit 1 ;;");
-        opts.clean = clean;
+        opts.flags.clean = clean;
         let cache = Some((mode, "/opt/cactup/bin/cactup-abc1234"));
         let attempt = match prepare_with_cache(&inst, &machine, "sim", &opts, None, cache).unwrap() {
             Prepared::Ready(a, _) => a,
@@ -4549,13 +4702,13 @@ mod tests {
         let own = root.join("same.cfg");
         fs::write(&own, "VERSION = 1\nCC = gcc\n").unwrap();
         let mut from_file = BuildOpts::default_for_tests();
-        from_file.optionlist = Some(own.clone());
+        from_file.flags.optionlist = Some(own.clone());
         assert!(!build(&inst, &machine, "sim", &from_file).unwrap().rebuilt);
         let meta = ConfigMeta::load(&cactus, "sim").unwrap().unwrap();
         assert!(matches!(meta.optionlist_source, OptionlistSource::Optionlist(_)), "{:?}", meta.optionlist_source);
 
         let mut back = BuildOpts::default_for_tests();
-        back.flavor = Some("default".to_owned());
+        back.flags.flavor = Some("default".to_owned());
         fs::write(&optionlist, "[options]\nVERSION = \"1\"\nCC = \"clang\"\n").unwrap();
         let outcome = build(&inst, &machine, "sim", &back).unwrap();
         assert!(outcome.rebuilt, "an [options] edit still rebuilds");
@@ -4822,14 +4975,14 @@ mod tests {
 
         opts.ignore_machine = true;
         // `--reconfig` must not soften it: nothing built elsewhere is reused.
-        opts.reconfig = true;
+        opts.flags.reconfig = true;
         let mut attempt = match prepare(&inst, &machine, "sim", &opts, None).unwrap() {
             Prepared::Ready(a, _) => a,
             Prepared::UpToDate(_) => panic!("a foreign build must never read as up to date"),
         };
         assert_eq!(attempt.meta.decision, "the machine changed");
         assert!(attempt.meta.full_rebuild);
-        opts.reconfig = false;
+        opts.flags.reconfig = false;
         execute(&mut attempt, true, None).unwrap();
         assert_eq!(ConfigMeta::load(&cactus, "sim").unwrap().unwrap().machine, "fake");
         // Back on its own machine, the usual short-circuit applies again.
@@ -5030,14 +5183,14 @@ mod tests {
 
         clear_log();
         let mut reconfig = BuildOpts::default_for_tests();
-        reconfig.reconfig = true;
+        reconfig.flags.reconfig = true;
         assert!(build(&inst, &machine, "sim", &reconfig).unwrap().rebuilt, "--reconfig must rebuild");
         assert!(log().contains("sim-config"), "--reconfig must reconfigure: {}", log());
         assert!(!log().contains("realclean"), "--reconfig must not realclean: {}", log());
 
         clear_log();
         let mut forced = BuildOpts::default_for_tests();
-        forced.force = true;
+        forced.flags.force = true;
         assert!(build(&inst, &machine, "sim", &forced).unwrap().rebuilt, "-f must rebuild");
         assert!(log().contains("sim-realclean"), "-f rebuilds from scratch: {}", log());
 
@@ -5046,7 +5199,7 @@ mod tests {
         let optionlist = root.join("my.cfg");
         fs::write(&optionlist, "VERSION = 1\nCC = cc\n").unwrap();
         let mut own = BuildOpts::default_for_tests();
-        own.optionlist = Some(optionlist.clone());
+        own.flags.optionlist = Some(optionlist.clone());
         assert!(build(&inst, &machine, "sim", &own).unwrap().rebuilt);
         fs::write(&optionlist, "VERSION = 2\nCC = cc\n").unwrap();
         clear_log();
@@ -5148,7 +5301,7 @@ mod tests {
 
         let mut forced = BuildOpts::default_for_tests();
         forced.thornlist = Some(list.clone());
-        forced.force = true;
+        forced.flags.force = true;
         let first = build(&inst, &machine, "sim", &forced).unwrap();
         let recorded = first.meta.sources.clone().expect("a -f build from a plain list records a baseline");
         assert_eq!(recorded.keys().cloned().collect::<Vec<_>>(), ["cactusbase", "flesh"]);
@@ -5221,7 +5374,7 @@ mod tests {
         // original path.
         fs::remove_file(&custom).unwrap();
         let mut forced = BuildOpts::default_for_tests();
-        forced.force = true;
+        forced.flags.force = true;
         let orphaned = build(&inst, &machine, "sim", &forced).unwrap();
         assert!(orphaned.rebuilt);
         assert_eq!(orphaned.meta.thornlist, canonical);
