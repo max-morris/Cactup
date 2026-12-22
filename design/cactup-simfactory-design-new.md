@@ -606,12 +606,19 @@ self-update that it may lead to, the MDB sync, and the probe of a remote before 
 is published. It is per command; there is no knob, so nothing stays insecure
 by accident. `src/tls.rs` is the one place that knows of it: each HTTP client
 starts from its builder and each gix connection is opened or configured by it.
-gix 0.85 cannot turn validation off with reqwest, so under the flag (and only
-then) git speaks through a transport of cactup's own over the same client.
+gix 0.85 cannot turn validation off with reqwest, and drops the cause of a
+failed request, so git always speaks HTTP through a transport of cactup's own
+over the same client.
 svn gets `--trust-server-cert-failures`, hg `--insecure`; darcs has no option.
 `cactup-init.sh --no-validate-certs` does the same for the installer's
 downloads. Checksums and pinned commits are checked as ever. An update found
 this way has only the checksum served beside it.
+
+**Why a request failed** is said in a few words by `src/neterr.rs`, the same
+for git, downloads, Cactarium and the probe: `invalid certificate (expired)`,
+`connection refused`, `dns lookup failed`, `timed out`, `HTTP status 404 Not
+Found`. `fetch::retry` decides by the same value: a refused certificate is not
+asked again. A command that failed after one ends with a hint of one line.
 
 ---
 

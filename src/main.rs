@@ -16,6 +16,7 @@ mod installation;
 mod lock;
 mod manifest;
 mod mdb;
+mod neterr;
 mod objcache;
 mod par;
 mod progress;
@@ -84,6 +85,13 @@ fn compute_node_path(command: &Commands) -> bool {
 fn main() -> Res<()> {
     let result = run();
     remove_leftover_tempfiles();
+    if let Err(e) = &result
+        && let Some(hint) = neterr::take_hint()
+    {
+        // As Rust prints it, so that the hint comes last.
+        eprintln!("Error: {e:?}\n{hint}");
+        std::process::exit(1);
+    }
     result
 }
 
@@ -180,6 +188,8 @@ fn run() -> Res<()> {
         // this process's part of it is not reported.
         let span = timing::span("auto-update check");
         update::maybe_auto_update(&ctx);
+        // A check that fails says nothing, so neither does its hint.
+        neterr::take_hint();
         drop(span);
         if gix::interrupt::is_triggered() {
             timing::report();

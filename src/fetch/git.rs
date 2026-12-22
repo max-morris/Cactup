@@ -533,7 +533,7 @@ where
     let bounds = Bounds { stall: silence_timeout(url), total: None, wind_down: FETCH_WIND_DOWN };
     match abandonable(progress.handoff(), bounds, work) {
         Ok(value) => Ok(value),
-        Err(Stop::Failed(e)) => Err(e),
+        Err(Stop::Failed(e)) => Err(crate::neterr::of_git(e)),
         Err(Stop::Interrupted) => bail!("Interrupted"),
         Err(Stop::Stalled(after)) => Err(Unanswered { url: redacted(url), secs: after.as_secs().max(1) }.into()),
         Err(Stop::Overran(after)) => {
@@ -2332,7 +2332,7 @@ fn ask_remote<T: Send + 'static>(
         Ok(answer) => Ok(answer),
         // Its words with the URL's credentials hidden: an ask is never
         // retried, so nothing needs the typed chain.
-        Err(Stop::Failed(e)) => Err(anyhow!(scrub(&format!("{e:#}"), url))),
+        Err(Stop::Failed(e)) => Err(anyhow!(scrub(&format!("{:#}", crate::neterr::of_git(e)), url))),
         Err(Stop::Interrupted) => bail!("Interrupted"),
         // The window, not what was left of it: an ask begun a moment
         // into it would round its wait down ("within 29 s").

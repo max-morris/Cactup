@@ -162,7 +162,7 @@ pub(crate) fn client() -> crate::Res<&'static reqwest::blocking::Client> {
 /// bytes (with a percentage and throughput when the server sends
 /// `Content-Length`) and advanced per chunk. The interrupt flag is polled
 /// per chunk, failing with "interrupted". A non-success status is an error
-/// that carries the `reqwest::Error`, and so the status, in its chain.
+/// that carries [`crate::neterr::Failed`], and so the status, in its chain.
 pub(crate) fn download_to(
     client: &reqwest::blocking::Client,
     url: &str,
@@ -187,6 +187,7 @@ pub(crate) fn download_to_limited(
         .get(url)
         .send()
         .and_then(|r| r.error_for_status())
+        .map_err(crate::neterr::Failed::from)
         .with_context(|| format!("Failed to download {url}"))?;
     if let (Some(limit), Some(announced)) = (limit, response.content_length())
         && announced > limit
@@ -208,6 +209,7 @@ pub(crate) fn download_to_limited(
             bail!("Interrupted");
         }
         let n = std::io::Read::read(&mut response, &mut buf)
+            .map_err(crate::neterr::of_read)
             .with_context(|| format!("Failed to read the response body of {url}"))?;
         if n == 0 {
             break;
