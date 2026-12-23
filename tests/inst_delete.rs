@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 const CACTUP: &str = env!("CARGO_BIN_EXE_cactup");
 
@@ -33,15 +33,19 @@ impl Home {
         self.dir.path().join("empty.th")
     }
 
-    fn run(&self, args: &[&str]) -> String {
-        let out = Command::new(CACTUP)
+    fn output(&self, args: &[&str]) -> Output {
+        Command::new(CACTUP)
             .args(args)
             .current_dir(self.dir.path())
             .env("HOME", self.path())
             .env("CACTUP_HOME", self.cactup_home())
             .env("NO_COLOR", "1")
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let out = self.output(args);
         let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success(), "{args:?} failed:\nstdout: {stdout}\nstderr: {stderr}");
         stdout.into_owned()
@@ -81,4 +85,29 @@ fn deleting_the_installation_in_home_keeps_cactups_home() {
     home.install("et", Some(&home.path()));
     home.run(&["inst", "delete", "et", "--force"]);
     assert!(cactup_home.join("cacti/other/Cactus").is_dir());
+}
+
+/// A `.sim` is anyone's file, and its name becomes a config's and a
+/// simulation's directory.
+#[test]
+fn an_import_does_not_follow_the_name_in_its_file_out_of_the_tree() {
+    let home = Home::new();
+    let sim = |name: &str| {
+        format!(
+            "format = 1\n[sim]\nname = \"{name}\"\nroot = \"Cactus\"\n\
+             [thornlist]\nfilename = \"x.th\"\ntext = \"!CRL_VERSION = 1.0\\n!DEFINE ROOT = Cactus\\n\"\n\
+             [parfile]\nfilename = \"x.par\"\nkind = \"par\"\ntext = \"\"\n"
+        )
+    };
+    let file = home.dir.path().join("x.sim");
+    for (name, args, refused) in [
+        ("../../x", &[][..], "\"../../x\" cannot name a config"),
+        ("../../x", &["--config", "x"], "\"../../x\" cannot name a simulation"),
+        ("x", &["--sim", ".."], "\"..\" cannot name a simulation"),
+    ] {
+        fs::write(&file, sim(name)).unwrap();
+        let out = home.output(&[&["import", file.to_str().unwrap(), "-y"], args].concat());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains(refused), "{name} {args:?}: {stderr}");
+    }
 }

@@ -102,6 +102,13 @@ pub fn p2s(pb: PathBuf) -> Res<String> {
         .ok_or(anyhow!("Failed to convert path to string"))
 }
 
+/// Whether `name` is the name of a directory, and not a path: what a config
+/// or a simulation is named must be, since its directory is found (and
+/// deleted) by it.
+pub(crate) fn is_plain_name(name: &str) -> bool {
+    std::path::Path::new(name).file_name().is_some_and(|last| last == name)
+}
+
 /// `remove_dir_all`, but checking `stop` (Ctrl-C) before every entry, failing
 /// with "interrupted" when it is set, and calling `removed` after each entry
 /// it deletes (for a progress count). Symlinks are removed, never followed.

@@ -795,6 +795,13 @@ kept. Another installation's home inside the tree is refused, even with `-f`:
 delete that one first. A directory registered under two aliases stays until
 the last of them is deleted.
 
+**Names that become directories.** A config or a new simulation is named by
+one path component (`commands::is_plain_name`): never empty, `.`, `..`, or
+anything with a `/`. A config's name is checked as an argument, of every
+command that takes one; the names taken from a `.sim` file by `import`, and a
+new simulation's in `sim create`, where they are used. Existing ones are
+looked up whatever they are named.
+
 **Symbolic copies (`installation cp -s`).** A symbolic copy makes the same
 real directories as a copy, and in them, for every file of the Cactus tree
 and of `imports/`, an absolute symlink to the same file in the source (a

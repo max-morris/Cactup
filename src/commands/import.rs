@@ -132,6 +132,12 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
     let name = sim_file.sim.name.clone();
     let config = args.config.clone().unwrap_or_else(|| name.clone());
     let sim_name = args.sim.clone().unwrap_or_else(|| name.clone());
+    // The file's own name can be anything, and the file anyone's.
+    for (what, given, flag) in [("config", &config, "--config"), ("simulation", &sim_name, "--sim")] {
+        if !super::is_plain_name(given) {
+            bail!("\"{given}\" cannot name a {what}\nPass {flag} NAME.");
+        }
+    }
     summary.at("checking the installations");
     // An installation that already has exactly this code is used as it is,
     // rather than a second copy of the same tree. With --in-place, the
