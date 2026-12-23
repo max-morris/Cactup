@@ -88,8 +88,9 @@ pub const EXAMPLES: &[(&[&str], &[(&str, &str)])] = &[
 ];
 
 /// Options left out of the help of one command, though it takes them: they do
-/// nothing there, or only set a knob that is about a queued job (the run
-/// scripts of two machines read `allocation` all the same). By argument id.
+/// nothing there, or only set a knob or a variable that is about a queued job
+/// (the run scripts of two machines read `allocation` all the same, and a
+/// parfile may read `@JOB_NAME@`). By argument id.
 pub const HIDDEN: &[(&[&str], &[&str])] = &[
     (
         &["build", "run"],
@@ -112,31 +113,33 @@ pub const HIDDEN: &[(&[&str], &[&str])] = &[
             "block",
         ],
     ),
+    // Refused there, too.
+    (&["build", "submit"], &["virtual_executable"]),
     (&["sim", "run"], &["allocation", "mail", "mail_type", "job_name", "out", "err"]),
     (&["test", "run"], &["allocation", "mail", "mail_type", "job_name", "out", "err"]),
 ];
 
-/// The global options in the help of every command: each one reads knobs, and
-/// may run something.
-pub const EVERYWHERE: &[&str] = &["knob", "trace"];
+/// The global options in the help of every command: each one reads knobs.
+pub const EVERYWHERE: &[&str] = &["knob"];
 
 const RISKY: &str = "risky_allow_untrusted_artifacts";
 const CERTS: &str = "no_validate_certs";
-/// Finding out which machine this is.
-const HOST: &[&str] = &["verbose", "machine", "hostname", "mdb_path"];
+/// Finding out which machine this is, which may run a machine's `discover.py`.
+const HOST: &[&str] = &["verbose", "machine", "hostname", "mdb_path", "trace"];
 /// The machine and the installation.
-const HERE: &[&str] = &["verbose", "installation", "machine", "hostname", "mdb_path"];
+const HERE: &[&str] = &["verbose", "installation", "machine", "hostname", "mdb_path", "trace"];
 /// The same, and what a `.sim` file names on Cactarium.
-const START: &[&str] = &["verbose", "installation", "machine", "hostname", "mdb_path", RISKY, CERTS];
+const START: &[&str] = &["verbose", "installation", "machine", "hostname", "mdb_path", "trace", RISKY, CERTS];
 
 /// The global options read by each command that does something, by argument
 /// id, beside [`EVERYWHERE`]. Its help shows these; the others are accepted
 /// and do nothing. A command with subcommands shows what any of them shows.
 /// Left out as too rare to show: what only an installation without homes
 /// (`use`), `--input-url` (`sim export`, `sim pack`) or an update before the
-/// command reads.
+/// command reads (`--no-validate-certs` holds for every connection), and
+/// `update --mdb-path`, which leaves the machine database alone.
 pub const GLOBALS: &[(&[&str], &[&str])] = &[
-    (&["add"], &["installation", RISKY, CERTS]),
+    (&["add"], &["installation", "trace", RISKY, CERTS]),
     (&["build"], HERE),
     (&["build", "list"], HERE),
     (&["build", "log"], &["installation"]),
@@ -145,8 +148,8 @@ pub const GLOBALS: &[(&[&str], &[&str])] = &[
     (&["build", "show"], HERE),
     (&["build", "stop"], HERE),
     (&["build", "submit"], HERE),
-    (&["bundle", "import"], &[RISKY, CERTS]),
-    (&["bundle", "install"], &["manifest_url", RISKY, CERTS]),
+    (&["bundle", "import"], &["trace", RISKY, CERTS]),
+    (&["bundle", "install"], &["manifest_url", "trace", RISKY, CERTS]),
     (&["cache", "doctor"], HERE),
     (&["cache", "gc"], HOST),
     (&["cache", "inputs"], HOST),
@@ -171,16 +174,17 @@ pub const GLOBALS: &[(&[&str], &[&str])] = &[
     (&["inst", "delete"], &[]),
     (&["inst", "delta"], &["verbose", "installation"]),
     (&["inst", "list"], &["verbose"]),
-    (&["inst", "refetch"], &["verbose", "installation", "manifest_url", RISKY, CERTS]),
+    (&["inst", "refetch"], &["verbose", "installation", "manifest_url", "trace", RISKY, CERTS]),
     (&["inst", "reify"], &[]),
     (&["inst", "show"], &["installation", CERTS]),
     (&["inst", "use"], &[]),
-    (&["install"], &["verbose", "machine", "hostname", "mdb_path", "manifest_url", RISKY, CERTS]),
-    (&["knob"], &[]),
+    (&["install"], &["verbose", "machine", "hostname", "mdb_path", "manifest_url", "trace", RISKY, CERTS]),
+    // Without a `mail` knob, the address is asked of git.
+    (&["knob"], &["trace"]),
     (&["knob", "delete"], &[]),
     (&["list"], &["verbose"]),
     (&["login"], &[]),
-    (&["machine", "create"], &["hostname", "mdb_path"]),
+    (&["machine", "create"], &["hostname", "mdb_path", "trace"]),
     (&["machine", "delete"], &["mdb_path"]),
     (&["machine", "forget"], &[]),
     (&["machine", "list"], &["mdb_path"]),
@@ -188,7 +192,7 @@ pub const GLOBALS: &[(&[&str], &[&str])] = &[
     (&["package", "init"], &["installation", CERTS]),
     (&["refresh"], &[CERTS]),
     (&["releases"], &["manifest_url", CERTS]),
-    (&["remove"], &["installation", RISKY, CERTS]),
+    (&["remove"], &["installation", "trace", RISKY, CERTS]),
     (&["show"], &["installation", "machine", "mdb_path", CERTS]),
     (&["sim", "clean"], HERE),
     (&["sim", "create"], START),

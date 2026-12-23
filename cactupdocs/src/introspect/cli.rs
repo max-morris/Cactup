@@ -621,8 +621,8 @@ mod tests {
         assert!(arg("build submit", "nodes").is_some() && arg("build run", "nodes").is_none());
         assert!(arg("sim submit", "sim_dir").is_none() && arg("sim run", "sim_dir").is_none());
         assert!(arg("sim create", "sim_dir").is_some());
-        assert_eq!(command(&root, "releases").globals, ["knob", "manifest-url", "trace", "no-validate-certs"]);
-        assert_eq!(command(&root, "config").globals, ["verbose", "installation", "knob", "trace"]);
+        assert_eq!(command(&root, "releases").globals, ["knob", "manifest-url", "no-validate-certs"]);
+        assert_eq!(command(&root, "config").globals, ["verbose", "installation", "knob"]);
         // Flattened with `#[command(flatten)]`.
         assert!(arg("sim export", "describe").is_none() && arg("sim export", "summary").is_some());
         // Headings, and the `mut_arg` on `import`.

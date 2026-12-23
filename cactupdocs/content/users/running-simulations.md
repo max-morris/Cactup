@@ -122,7 +122,7 @@ A simulation that `sim submit` creates stays even when its submit fails, whether
 
 ## Topology and resource control
 
-Control how the simulation runs on compute nodes with topology flags. These apply to both `sim submit` and `sim run`. A `sim run` has no job of its own, so it ignores `-J`, `-o` and `-e` with a warning:
+Control how the simulation runs on compute nodes with topology flags. These apply to both `sim submit` and `sim run`. A `sim run` has no job of its own, so it ignores `-o` and `-e` with a warning. Its `-J` only sets the name read by a parfile or a run script as `@JOB_NAME@`:
 
 ### Nodes and tasks
 

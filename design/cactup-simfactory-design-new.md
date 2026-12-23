@@ -790,18 +790,21 @@ What parses is defined by `src/args.rs` alone.
 
 **Options where they act.** A command shows an option only where its own work
 reads it. `tables::GLOBALS` has a row for every command that does something,
-naming the global options read by it; `-K` and `--trace` are shown everywhere,
-a command with verbs shows what any of its verbs shows, and `cactup --help`
-shows all. A new command without a row shows none of the others, and a test
-asks for the row. A global option is accepted everywhere all the same, and
-ignored without a word where it does nothing: an alias may give it with every
-command. `tables::HIDDEN` names a command's own options that do nothing there:
-the job options and `--block` of `build run`, and `-a`, `-m`, `-M`, `-J`, `-o`
-and `-e` of `sim run` and `test run`. They still parse. `-a`, `-m` and `-M` set
-their knobs as ever (§5.1); a job option that a foreground command ignores gets
-one line, `Warning: ignored without a queue: --nodes, --queue` (§7.9, §8.5);
-`--block` is refused on `build run` (§7.9). The options that only a job script
-gives (`--config-dir`/`--attempt-id`, `--sim-dir`/`--restart-id` of `sim run`,
+naming the global options read by it; `-K` is shown everywhere, a command with
+verbs shows what any of its verbs shows, and `cactup --help` shows all. A new command without a row shows none of the others, and a test
+asks for the row. A global option is accepted everywhere all the same, without a
+word where it does nothing: an alias may give it with every command
+(`--no-validate-certs` holds for every connection of any command, updates
+included, shown or not). `tables::HIDDEN` names a command's own options that do
+nothing there, or next to nothing:
+the job options and `--block` of `build run`, `--virtual-executable` of `build
+submit`, and `-a`, `-m`, `-M`, `-J`, `-o` and `-e` of `sim run` and `test run`.
+They still parse. `-J` still sets `@JOB_NAME@` (§8.5), and `-a`, `-m` and `-M`
+their knobs (§5.1); a job option that a foreground command ignores gets
+one line, `Warning: ignored in the foreground: --queue, --nodes` (§7.9, §8.5);
+`--block` is refused on `build run`, `--virtual-executable` on `build submit`
+(§7.9). The options that only a job script gives
+(`--config-dir`/`--attempt-id`, `--sim-dir`/`--restart-id` of `sim run`,
 `--test-dir`/`--results-id`) are hidden with `hide = true`, and those runs
 print no warning.
 
@@ -4363,13 +4366,15 @@ proc-distribution math. Flags (those passed through to submit scripts marked *):
 
 **Without a queue.** A build in the foreground (`build run`, or a bare `build`
 that runs here) reads none of these flags but the knobs' shorthands, and warns
-about the ones given (`TopologyFlags::build_here`). `-J`, `-o` and `-e` describe
-a queued job. A `sim run` or `test run` in the foreground drops them before the
+about the ones given (`TopologyFlags::build_here`). `-o` and `-e` describe a
+queued job. A `sim run` or `test run` in the foreground drops them before the
 variables are frozen (`TopologyFlags::run_here`) and says so in one line,
-`Warning: ignored without a queue: --out, --err`. Its output goes to the
+`Warning: ignored in the foreground: --out, --err`. It keeps `-J`, since a
+parfile or a run script may read `@JOB_NAME@`. Its output goes to the
 terminal and to the default files, the ones that `STDOUT_FILE`/`STDERR_FILE` in
-the record then name, so `sim log` and `test log` find it. The compute-node
-forms (§8.3.1, §11.6) never get there.
+the record then name, so `sim log` and `test log` find it; for a foreground run
+recorded by an older cactup they read the default files too, whatever the record
+names. The compute-node forms (§8.3.1, §11.6) never get there.
 
 **`-J`, not `-j` (breaking change from earlier drafts of this spec).** This whole
 TOPOLOGY flag set is flattened into `cactup build`/`build submit` unchanged

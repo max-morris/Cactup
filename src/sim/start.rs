@@ -2197,6 +2197,7 @@ mod tests {
         run(&other, &|a| {
             (a.overwrite, a.no_sim_check) = (true, true);
             (a.topology.out, a.topology.err) = (Some(elsewhere.clone()), Some(elsewhere.clone()));
+            // A parfile or a run script may read it.
             a.topology.job_name = Some("mine".to_owned());
         })
         .unwrap();
@@ -2206,7 +2207,7 @@ mod tests {
             assert_eq!(r.meta.vars[var].as_str(), Some(&*file.display().to_string()));
             assert!(file.is_file(), "{}", file.display());
         }
-        assert_eq!(r.meta.vars["JOB_NAME"].as_str(), Some("bhns"));
+        assert_eq!(r.meta.vars["JOB_NAME"].as_str(), Some("mine"));
         assert_eq!(fs::read_to_string(r.dir.join("bhns.par")).unwrap(), "y\n", "a new simulation, from restart 0");
         assert!(r.meta.terminated);
 

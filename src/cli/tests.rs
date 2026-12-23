@@ -93,7 +93,7 @@ fn a_new_command_lists_itself() {
     // Nor does it show a global option that it may not read.
     for path in [&["brand-new", "-h"][..], &["sim", "brand-new", "-h"]] {
         let help = help(path);
-        assert_eq!(options(&help).1, ["--knob", "--trace"], "{help}");
+        assert_eq!(options(&help).1, ["--knob"], "{help}");
     }
 }
 
@@ -338,6 +338,7 @@ fn own_options_are_hidden_only_where_the_table_says() {
         }
     }
     by_scripts.sort();
+    // An option that does nothing in one command goes into tables::HIDDEN.
     assert_eq!(
         by_scripts,
         [
@@ -354,7 +355,8 @@ fn own_options_are_hidden_only_where_the_table_says() {
             "test submit --results-id",
             "test submit --test-dir",
             "update --mdb-from",
-        ]
+        ],
+        "`hide = true` is for what only a job script or the installer gives; tables::HIDDEN hides an option in one command"
     );
 }
 

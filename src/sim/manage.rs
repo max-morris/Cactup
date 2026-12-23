@@ -1240,7 +1240,8 @@ pub fn log_cmd(ctx: &Ctx, name: &str, mode: crate::tail::FollowMode) -> Res<()> 
         rdir.join(format!("{name}.out")),
         rdir.join(format!("{name}.err")),
     );
-    if let Ok(r) = Restart::load(&sim.dir, id) {
+    // A foreground run writes the default files, whatever an older cactup recorded.
+    if let Ok(r) = Restart::load(&sim.dir, id) && !r.meta.foreground {
         if let Some(toml::Value::String(s)) = r.meta.vars.get("STDOUT_FILE") {
             out = PathBuf::from(s);
         }

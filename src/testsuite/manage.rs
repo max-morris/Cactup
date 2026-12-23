@@ -201,10 +201,12 @@ pub fn log_cmd(ctx: &Ctx, name: &str, mode: crate::tail::FollowMode) -> Res<()> 
 
     let mut out = run.dir.join("test.out");
     let mut err = run.dir.join("test.err");
-    if let Some(toml::Value::String(s)) = run.meta.vars.get("STDOUT_FILE") {
+    // A foreground run writes the default files, whatever an older cactup recorded.
+    let submitted = run.meta.timestamps.submitted.is_some();
+    if submitted && let Some(toml::Value::String(s)) = run.meta.vars.get("STDOUT_FILE") {
         out = PathBuf::from(s);
     }
-    if let Some(toml::Value::String(s)) = run.meta.vars.get("STDERR_FILE") {
+    if submitted && let Some(toml::Value::String(s)) = run.meta.vars.get("STDERR_FILE") {
         err = PathBuf::from(s);
     }
 

@@ -343,7 +343,8 @@ pub(crate) struct GlobalOpts {
     /// review, and for entries awaiting their first review when your token
     /// (cactup login) is an admin's. Your token (CACTARIUM_TOKEN, else the
     /// one from cactup login) is sent by add, remove, claims, import,
-    /// install and inst refetch, to the Cactarium server named by
+    /// install, inst refetch and bundle, and by sim create, sim run and
+    /// sim submit with a .sim file, to the Cactarium server named by
     /// the cactarium-url knob, whatever it is. Without this option those
     /// commands send no token. Nobody has reviewed such code. It may fetch
     /// and build arbitrary code. The warning is still printed.
@@ -984,12 +985,13 @@ impl TopologyFlags {
     /// For a simulation or a test that runs here (§8.4): drop the flags that
     /// only a queued job has a use for, and return the warning to print when
     /// one was given. The output goes to the terminal and to the default
-    /// files, which are where `sim log` and `test log` look.
+    /// files, which are where `sim log` and `test log` look. The job name
+    /// stays: a parfile or a run script may read `@JOB_NAME@`.
     pub fn run_here(&mut self) -> Option<String> {
         let mut given = self.given();
         given.retain(|flag| QUEUE_ONLY.contains(flag));
-        (self.job_name, self.out, self.err) = (None, None, None);
-        ignored_without_a_queue(&given)
+        (self.out, self.err) = (None, None);
+        ignored_in_the_foreground(&given)
     }
 
     /// For a build that runs here (§7.9), which reads none of these flags: the
@@ -997,7 +999,7 @@ impl TopologyFlags {
     pub fn build_here(&self) -> Option<String> {
         let mut given = self.given();
         given.retain(|flag| !KNOB_FLAGS.contains(flag));
-        ignored_without_a_queue(&given)
+        ignored_in_the_foreground(&given)
     }
 }
 
@@ -1005,10 +1007,10 @@ impl TopologyFlags {
 const KNOB_FLAGS: [&str; 3] = ["--allocation", "--mail", "--mail-type"];
 
 /// The flags read by nothing in a simulation or a test that runs here.
-const QUEUE_ONLY: [&str; 3] = ["--job-name", "--out", "--err"];
+const QUEUE_ONLY: [&str; 2] = ["--out", "--err"];
 
-fn ignored_without_a_queue(flags: &[&str]) -> Option<String> {
-    (!flags.is_empty()).then(|| format!("Warning: ignored without a queue: {}", flags.join(", ")))
+fn ignored_in_the_foreground(flags: &[&str]) -> Option<String> {
+    (!flags.is_empty()).then(|| format!("Warning: ignored in the foreground: {}", flags.join(", ")))
 }
 
 // §7.1, §7.6, §7.7
@@ -2192,10 +2194,7 @@ mod tests {
             "cactup sim run bbh -a A -q Q -m M -M T -n 1 -T 2 -t 2 -c 1 -g -G 1 -J J -w 1:00:00 -o O -e E",
         );
         assert_eq!(all.given(), names);
-        assert_eq!(
-            all.run_here().unwrap(),
-            "Warning: ignored without a queue: --job-name, --out, --err"
-        );
+        assert_eq!(all.run_here().unwrap(), "Warning: ignored in the foreground: --out, --err");
         let left: Vec<&String> = names.iter().filter(|n| !QUEUE_ONLY.contains(&n.as_str())).collect();
         assert_eq!(all.given().iter().collect::<Vec<_>>(), left);
         assert_eq!(left.len() + QUEUE_ONLY.len(), names.len());
@@ -2205,7 +2204,7 @@ mod tests {
         assert_eq!(topology("cactup build run -a A -m M -M T").build_here(), None);
         assert_eq!(
             topology("cactup build run sim -q Q -n 4 -a A").build_here().unwrap(),
-            "Warning: ignored without a queue: --queue, --nodes"
+            "Warning: ignored in the foreground: --queue, --nodes"
         );
     }
 
