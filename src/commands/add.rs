@@ -11,6 +11,7 @@
 //! a hand edit, and a refetch of a new base re-applies every added package.
 
 use super::Ctx;
+use crate::fetch::Site;
 use crate::installation::{AddedLibrary, AddedPackage, AddedThorn, Installation};
 use crate::thornlist::{self, Component, ComponentType};
 use crate::Res;
@@ -515,10 +516,11 @@ fn restore_plan(
         return Ok(None);
     }
     let list = thornlist::parse(composed)?;
+    let site = inst.site()?;
     let (progress, renderer) = crate::manifest::setup_prodash();
     let mut classify = progress.add_child("classify repos");
     // Only the clones being restored: no other is looked at, nor its remote asked.
-    let fetch_plan = crate::fetch::plan_only(&list, &inst.root, &mut classify, Some(touched));
+    let fetch_plan = crate::fetch::plan_only(&list, &site, &mut classify, Some(touched));
     drop(classify);
     renderer.shutdown_and_wait();
     let mut fetch_plan = fetch_plan?;
@@ -646,7 +648,8 @@ fn fetch_plan_for(
     let repos: BTreeSet<String> = added.iter().flat_map(all_repos).collect();
     let repos: BTreeSet<&str> = repos.iter().map(String::as_str).collect();
     let list = thornlist::parse(composed)?;
-    check_library_dirs(&inst.root, list.root(), added)?;
+    let site = inst.site()?;
+    check_library_dirs(&site, list.root(), added)?;
     // More thorns of a base package: links into the base's clone, as it is.
     let linked: BTreeSet<&str> =
         added.iter().filter_map(|a| base_clone_of(a, base)).map(|c| c.repo.as_str()).collect();
@@ -654,7 +657,7 @@ fn fetch_plan_for(
     let mut classify = progress.add_child("classify repos");
     // Only the clones the packages touch: no other is looked at, nor its remote asked.
     let only: BTreeSet<&str> = repos.union(&linked).copied().collect();
-    let fetch_plan = crate::fetch::plan_only(&list, &inst.root, &mut classify, Some(&only));
+    let fetch_plan = crate::fetch::plan_only(&list, &site, &mut classify, Some(&only));
     drop(classify);
     renderer.shutdown_and_wait();
     let mut fetch_plan = fetch_plan?;
@@ -670,9 +673,9 @@ fn fetch_plan_for(
 /// (the last part of `into`). One already on disk must be a clone cactup
 /// fetched from that same repository (its fetch record says so), never a
 /// directory of the user's that a forced refetch would then retarget.
-fn check_library_dirs(install_root: &std::path::Path, root: &str, added: &[AddedPackage]) -> Res<()> {
-    let state = crate::fetch::FetchState::read(install_root)?;
-    let repos = install_root.join(root).join("repos");
+fn check_library_dirs(site: &Site, root: &str, added: &[AddedPackage]) -> Res<()> {
+    let state = crate::fetch::FetchState::read(site)?;
+    let repos = site.repos(root);
     for a in added {
         for l in &a.libraries {
             let name = l.clone_name();
@@ -897,7 +900,7 @@ fn unread_lines(unread: &[&super::resolution::Unread]) -> String {
 /// installation as the plan saw it.
 fn plan_add(
     client: &crate::cactarium::Client,
-    install_root: &std::path::Path,
+    site: &Site,
     base: &thornlist::Thornlist,
     meta: &crate::installation::InstallationMeta,
     local: Option<&super::resolution::LocalFacts>,
@@ -936,7 +939,7 @@ fn plan_add(
         no_base_reads: flags.no_deps,
         no_unreleased_reads: false,
     };
-    let set = match super::resolution::present(&mut reg, install_root, base, &meta.added, local, &options) {
+    let set = match super::resolution::present(&mut reg, site, base, &meta.added, local, &options) {
         Ok(set) => set,
         Err(e) if e.downcast_ref::<crate::cactarium::OldCactarium>().is_some() => {
             bail!("{e:#}.\nPass --no-deps to add only the packages named, without their dependencies.")
@@ -1106,7 +1109,7 @@ pub fn dispatch(ctx: &Ctx, specs: &[String], flags: &AddFlags) -> Res<()> {
     let live = thornlist::parse(&start.before)?;
     let local = super::resolution::local_facts(&live, &start.inst.cactus_root()?)?;
     let client = crate::cactarium::Client::for_command(ctx)?;
-    let (plan, present, heads) = plan_add(&client, &start.inst.root, &base, &start.meta, Some(&local), specs, flags)?;
+    let (plan, present, heads) = plan_add(&client, &start.inst.site()?, &base, &start.meta, Some(&local), specs, flags)?;
 
     let command = format!("cactup add {}", specs.join(" "));
     let how = super::resolution::Confirm {
@@ -1216,6 +1219,7 @@ pub fn dispatch(ctx: &Ctx, specs: &[String], flags: &AddFlags) -> Res<()> {
     keep_as_named(&mut meta, &promoted);
     debug_assert!(meta.added == entries, "the record changed after the plan was checked");
     let inst = &start.inst;
+    let site = inst.site()?;
     let repos: BTreeSet<String> = added.iter().flat_map(all_repos).collect();
     // After every refusal, just before the fetch: a placement the add drops
     // (its `into` changed, or the base took the library over) loses its link
@@ -1223,19 +1227,19 @@ pub fn dispatch(ctx: &Ctx, specs: &[String], flags: &AddFlags) -> Res<()> {
     // sections resolved through it. Until the new list and record are
     // written, any failure (the fetch, a `?` below) undoes that, and takes
     // away the placements this add newly made.
-    let mut undo = crate::fetch::library::PutBack::drop_placements(&inst.root, &start.before, &composed)?;
+    let mut undo = crate::fetch::library::PutBack::drop_placements(&site, &start.before, &composed)?;
     // A flesh in or out moves the links at the root; they move back unless
     // the new list is written (on an interrupted fetch too: the guard drops).
-    let root_links = RootLinks::save(&inst.root, &[&start.before, &composed])?;
-    let report = fetched(crate::fetch::execute(&fetch_plan, &inst.root), &fetch_plan, &mut undo, &inst.root)?;
+    let root_links = RootLinks::save(&site, &[&start.before, &composed])?;
+    let report = fetched(crate::fetch::execute(&fetch_plan, &site), &fetch_plan, &mut undo, &site)?;
     if !report.failures.is_empty() {
         // What did fetch is recorded all the same, so a later prune knows
         // cactup made it.
-        crate::fetch::FetchState::record(&inst.root, &report.records())?;
+        crate::fetch::FetchState::record(&site, &report.records())?;
         let why: Vec<String> = report.failures.iter().map(|f| format!("{}: {}", f.what, f.error)).collect();
         bail!("Failed to fetch {}:\n  {}", repos.iter().cloned().collect::<Vec<_>>().join(", "), why.join("\n  "));
     }
-    crate::fetch::FetchState::record(&inst.root, &report.records())?;
+    crate::fetch::FetchState::record(&site, &report.records())?;
 
     // Ctrl-C since the fetch: neither the list nor the record is written,
     // and the placements dropped are put back (`undo`), and the root's
@@ -1331,7 +1335,7 @@ fn fetched(
     result: Res<crate::fetch::ExecReport>,
     plan: &crate::fetch::Plan,
     undo: &mut crate::fetch::library::PutBack<'_>,
-    root: &std::path::Path,
+    site: &Site,
 ) -> Res<crate::fetch::ExecReport> {
     match result {
         Ok(report) => {
@@ -1341,7 +1345,7 @@ fn fetched(
         Err(e) => {
             if let Some(report) = crate::fetch::Interrupted::report_of(&e) {
                 undo.made(plan, report);
-                crate::fetch::FetchState::record(root, &report.records())?;
+                crate::fetch::FetchState::record(site, &report.records())?;
             }
             Err(e)
         }
@@ -1399,13 +1403,13 @@ struct RootLinks {
 impl RootLinks {
     /// The links (or nothing) at the root checkouts of the `lists`; a real
     /// file or directory there is no link moved by a fetch.
-    fn save(install_root: &std::path::Path, lists: &[&str]) -> Res<RootLinks> {
+    fn save(site: &Site, lists: &[&str]) -> Res<RootLinks> {
         let mut saved: Vec<(std::path::PathBuf, Option<std::path::PathBuf>)> = Vec::new();
         for text in lists {
             let list = thornlist::parse(text)?;
             let root = list.root().trim_end_matches('/');
             for c in list.components().iter().filter(|c| c.target.trim_end_matches('/') == root) {
-                let path = install_root.join(&c.target).join(&c.checkout);
+                let path = site.target(&c.target).join(&c.checkout);
                 if saved.iter().any(|(p, _)| *p == path) {
                     continue;
                 }
@@ -1733,8 +1737,8 @@ fn record_of_release(release: &crate::deps::Release, thorns: &[String], plan: &c
 
 /// The commit HEAD is at in clone `repo` of the installation, when it can be
 /// read.
-pub(crate) fn clone_head(install_root: &std::path::Path, root: &str, repo: &str) -> Option<String> {
-    let dir = install_root.join(root).join("repos").join(repo);
+pub(crate) fn clone_head(site: &Site, root: &str, repo: &str) -> Option<String> {
+    let dir = site.repos(root).join(repo);
     crate::fetch::git::head_of(&dir).ok().map(|(_, id)| id.to_string())
 }
 
@@ -1891,7 +1895,7 @@ fn plan_remove_with_deps(
             })
             .collect()
     };
-    let set = super::resolution::present(&mut reg, &start.inst.root, base, &start.meta.added, None, &options);
+    let set = super::resolution::present(&mut reg, &start.inst.site()?, base, &start.meta.added, None, &options);
     // A base package at a commit no version froze that cactup gave more
     // thorns: what those thorns claim decides what may go, so it is read
     // there, exactly.
@@ -1907,7 +1911,7 @@ fn plan_remove_with_deps(
         let added = start.meta.added.iter().filter_map(|a| PkgId::parse(&a.package).ok());
         let bringing = deps::may_bring_back(targets, &added_for, added);
         let returning =
-            super::resolution::returning_base(&mut reg, &start.inst.root, base, &start.meta.added, &bringing)?;
+            super::resolution::returning_base(&mut reg, &start.inst.site()?, base, &start.meta.added, &bringing)?;
         Ok((set, unread, returning))
     });
     reg.finish();
@@ -2050,21 +2054,22 @@ pub fn remove(ctx: &Ctx, packages: &[String], flags: &RemoveFlags) -> Res<()> {
     }
     meta.added.retain(|a| !gone.contains(&a.package));
     meta.added_for.retain(|name, _| !gone.contains(name));
+    let site = inst.site()?;
     // After every refusal: their libraries' links and exclude lines go with
     // them (only what placing made; whatever else is at those paths is left,
     // with a note). Until the new list and record are written, any failure
     // puts them back.
-    let mut undo = crate::fetch::library::PutBack::drop_placements(&inst.root, &start.before, &composed)?;
-    let root_links = RootLinks::save(&inst.root, &[&start.before, &composed])?;
+    let mut undo = crate::fetch::library::PutBack::drop_placements(&site, &start.before, &composed)?;
+    let root_links = RootLinks::save(&site, &[&start.before, &composed])?;
     let restored: Vec<String> = restore.as_ref().map(restored_lines).unwrap_or_default();
     if let Some(fetch_plan) = restore {
-        let report = fetched(crate::fetch::execute(&fetch_plan, &inst.root), &fetch_plan, &mut undo, &inst.root)?;
+        let report = fetched(crate::fetch::execute(&fetch_plan, &site), &fetch_plan, &mut undo, &site)?;
         if !report.failures.is_empty() {
             let why: Vec<String> = report.failures.iter().map(|f| format!("{}: {}", f.what, f.error)).collect();
             let replaced: Vec<&str> = touched.iter().copied().collect();
             bail!("Failed to restore {}:\n  {}", replaced.join(", "), why.join("\n  "));
         }
-        crate::fetch::FetchState::record(&inst.root, &report.records())?;
+        crate::fetch::FetchState::record(&site, &report.records())?;
     }
     // A base with no flesh (a refetch took it away) gets no flesh back: the
     // root's links into the removed flesh's clone go, so the root is the
@@ -2326,8 +2331,8 @@ mod tests {
         let list = thornlist::parse(&text).unwrap();
         let root = tmp.path().join("install");
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        let plan = crate::fetch::plan(&list, &root, &mut progress).unwrap();
-        let report = crate::fetch::execute(&plan, &root).unwrap();
+        let plan = crate::fetch::plan(&list, &Site::of_home(&root), &mut progress).unwrap();
+        let report = crate::fetch::execute(&plan, &Site::of_home(&root)).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         for (checkout, content) in
             [("ExternalLibraries/FakeLib", "fakelib\n"), ("Tools/Foo", "foo\n"), ("Tools/Bar", "bar\n"), ("Tools/Baz", "baz\n")]
@@ -2437,7 +2442,7 @@ mod tests {
         let list = thornlist::parse("!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n")?;
         let meta = crate::installation::InstallationMeta::default();
         let specs: Vec<String> = specs.iter().map(|s| (*s).to_owned()).collect();
-        let (plan, present, _) = plan_add(&client, tmp.path(), &list, &meta, None, &specs, flags)?;
+        let (plan, present, _) = plan_add(&client, &Site::of_home(tmp.path()), &list, &meta, None, &specs, flags)?;
         confirm_untrusted(&plan, false, false)?;
         let records = records_of(&plan, &present, &meta, &list)?;
         place(&list, &meta, records, &plan, &mut Vec::new(), &Default::default())
@@ -2628,7 +2633,7 @@ mod tests {
         let list = thornlist::parse(&compose(&base_text, &[package]).unwrap()).unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        crate::fetch::plan(&list, tmp.path(), &mut progress).unwrap_or_else(|e| panic!("{e:#}"));
+        crate::fetch::plan(&list, &Site::of_home(tmp.path()), &mut progress).unwrap_or_else(|e| panic!("{e:#}"));
 
         // Another commit: refused.
         let mut other = wanted("1.1.0", "v1.1.0", &"d".repeat(40));
@@ -2654,7 +2659,7 @@ mod tests {
         assert_eq!(arith.commit.as_deref(), Some(&*"5".repeat(40)));
         let tmp = tempfile::tempdir().unwrap();
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        assert!(crate::fetch::plan(&list, tmp.path(), &mut progress).is_err(), "two sources for one clone");
+        assert!(crate::fetch::plan(&list, &Site::of_home(tmp.path()), &mut progress).is_err(), "two sources for one clone");
         assert!(base_clone_of(&fork, &thornlist::parse(BASE).unwrap()).is_none());
     }
 
@@ -2903,9 +2908,9 @@ mod tests {
         let list = thornlist::parse(&text).unwrap();
         let root = tmp.path().join("install");
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        let plan = crate::fetch::plan(&list, &root, &mut progress).unwrap();
+        let plan = crate::fetch::plan(&list, &Site::of_home(&root), &mut progress).unwrap();
         assert_eq!(plan.libraries.len(), 1);
-        let report = crate::fetch::execute(&plan, &root).unwrap();
+        let report = crate::fetch::execute(&plan, &Site::of_home(&root)).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         let cmake = root.join("Cactus/repos/KadathThorn/src/fuka/Cmake/CMakeLists.txt");
         assert_eq!(std::fs::read_to_string(cmake).unwrap(), "fuka\n");
@@ -2958,18 +2963,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let repos = tmp.path().join("Cactus/repos");
         let package = kadath(vec![fuka("KadathThorn", "src/fuka")]);
-        check_library_dirs(tmp.path(), "Cactus", std::slice::from_ref(&package)).unwrap();
+        check_library_dirs(&Site::of_home(tmp.path()), "Cactus", std::slice::from_ref(&package)).unwrap();
         std::fs::create_dir_all(repos.join("fuka")).unwrap();
-        let err = format!("{:#}", check_library_dirs(tmp.path(), "Cactus", std::slice::from_ref(&package)).unwrap_err());
+        let err = format!("{:#}", check_library_dirs(&Site::of_home(tmp.path()), "Cactus", std::slice::from_ref(&package)).unwrap_err());
         assert!(err.contains("has no fetch record") && err.contains("Move it aside"), "{err}");
         let record = |url: &str| crate::fetch::FetchRecords {
             repos: vec![("fuka".into(), crate::fetch::RepoRecord { url: url.into(), branch: None, head: "b".repeat(40), commit: None })],
             downloads: Vec::new(),
         };
-        crate::fetch::FetchState::record(tmp.path(), &record("https://elsewhere/fuka")).unwrap();
-        assert!(check_library_dirs(tmp.path(), "Cactus", std::slice::from_ref(&package)).is_err(), "another repository's");
-        crate::fetch::FetchState::record(tmp.path(), &record("https://bitbucket.org/fukaws/fuka.git")).unwrap();
-        check_library_dirs(tmp.path(), "Cactus", std::slice::from_ref(&package)).unwrap();
+        crate::fetch::FetchState::record(&Site::of_home(tmp.path()), &record("https://elsewhere/fuka")).unwrap();
+        assert!(check_library_dirs(&Site::of_home(tmp.path()), "Cactus", std::slice::from_ref(&package)).is_err(), "another repository's");
+        crate::fetch::FetchState::record(&Site::of_home(tmp.path()), &record("https://bitbucket.org/fukaws/fuka.git")).unwrap();
+        check_library_dirs(&Site::of_home(tmp.path()), "Cactus", std::slice::from_ref(&package)).unwrap();
     }
 
     /// Review finding 9: a registry name that would start a clone's name
@@ -3083,10 +3088,10 @@ mod tests {
         fn fetch(&self, text: &str) {
             let list = thornlist::parse(text).unwrap();
             let mut progress = prodash::tree::Root::new().add_child("plan");
-            let plan = crate::fetch::plan(&list, &self.inst.root, &mut progress).unwrap();
-            let report = crate::fetch::execute(&plan, &self.inst.root).unwrap();
+            let plan = crate::fetch::plan(&list, &self.inst.site().unwrap(), &mut progress).unwrap();
+            let report = crate::fetch::execute(&plan, &self.inst.site().unwrap()).unwrap();
             assert!(report.failures.is_empty(), "{:?}", report.failures);
-            crate::fetch::FetchState::record(&self.inst.root, &report.records()).unwrap();
+            crate::fetch::FetchState::record(&self.inst.site().unwrap(), &report.records()).unwrap();
         }
 
         fn kadath_dir(&self) -> std::path::PathBuf {

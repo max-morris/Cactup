@@ -23,7 +23,7 @@
 //! Deliberate simplification vs. GetComponents' hg/darcs handling: this
 //! module fetches hg/darcs straight into `<target>/<name-or-checkout>`, the
 //! same destination svn/cvs use, rather than into a shared
-//! `<install_root>/<root>/repos/<repo>` mirror with an arrangement symlink
+//! `<root>/repos/<repo>` mirror with an arrangement symlink
 //! (what `handle_hg`/`handle_darcs` do in the Perl, mirroring `handle_git` —
 //! see `link.rs`, which still ports that shared-mirror indirection for git).
 //! The shared mirror only pays for itself when many checkouts share one
@@ -33,6 +33,7 @@
 //! `link.rs` (as `fetch/mod.rs`'s current `Plan.links` grouping suggests) is
 //! a decision for whoever writes the executor that calls this module.
 
+use super::Site;
 use crate::thornlist::{Component, ComponentType};
 use anyhow::{anyhow, bail, Context};
 use std::path::{Path, PathBuf};
@@ -40,23 +41,23 @@ use std::process::Command;
 
 /// Fetch one svn/cvs/hg/darcs component: a fresh checkout/clone if its
 /// destination doesn't exist yet, else an in-place update/pull.
-pub fn fetch_external(install_root: &Path, component: &Component) -> crate::Res<()> {
+pub fn fetch_external(site: &Site, component: &Component) -> crate::Res<()> {
     match component.ty {
-        ComponentType::Svn => fetch_svn(install_root, component),
-        ComponentType::Cvs => fetch_cvs(install_root, component),
-        ComponentType::Hg => fetch_hg(install_root, component),
-        ComponentType::Darcs => fetch_darcs(install_root, component),
+        ComponentType::Svn => fetch_svn(site, component),
+        ComponentType::Cvs => fetch_cvs(site, component),
+        ComponentType::Hg => fetch_hg(site, component),
+        ComponentType::Darcs => fetch_darcs(site, component),
         other => {
             unreachable!("fetch_external called with non-external component type {other:?} (caller bug)")
         }
     }
 }
 
-/// `<install_root>/<target>/<name-or-checkout>` — the destination every
+/// `<name-or-checkout>` in [`Site::target`] — the destination every
 /// handler here fetches into (see the module doc's note on hg/darcs).
-fn destination(install_root: &Path, component: &Component) -> PathBuf {
+fn destination(site: &Site, component: &Component) -> PathBuf {
     let dir_name = component.name.as_deref().unwrap_or(&component.checkout);
-    install_root.join(&component.target).join(dir_name)
+    site.target(&component.target).join(dir_name)
 }
 
 fn require_url(component: &Component) -> crate::Res<&str> {
@@ -80,14 +81,14 @@ fn svn_update_args() -> (&'static str, Vec<String>) {
     ("svn", vec!["update".into(), "--non-interactive".into()])
 }
 
-fn fetch_svn(install_root: &Path, component: &Component) -> crate::Res<()> {
-    let dest = destination(install_root, component);
+fn fetch_svn(site: &Site, component: &Component) -> crate::Res<()> {
+    let dest = destination(site, component);
     if dest.exists() {
         let (prog, args) = svn_update_args();
         run_tool(prog, &args, Some(&dest), component)
     } else {
         let url = svn_url(component)?.to_owned();
-        let target_dir = install_root.join(&component.target);
+        let target_dir = site.target(&component.target);
         std::fs::create_dir_all(&target_dir)
             .with_context(|| format!("Failed to create '{}'", target_dir.display()))?;
         let (prog, args) = svn_checkout_args(&url, &dest);
@@ -144,14 +145,14 @@ fn cvs_update_args(branch: Option<&str>) -> (&'static str, Vec<String>) {
     ("cvs", args)
 }
 
-fn fetch_cvs(install_root: &Path, component: &Component) -> crate::Res<()> {
-    let dest = destination(install_root, component);
+fn fetch_cvs(site: &Site, component: &Component) -> crate::Res<()> {
+    let dest = destination(site, component);
     if dest.exists() {
         let (prog, args) = cvs_update_args(component.branch.as_deref());
         run_tool(prog, &args, Some(&dest), component)
     } else {
         let url = cvs_url(component)?;
-        let target_dir = install_root.join(&component.target);
+        let target_dir = site.target(&component.target);
         std::fs::create_dir_all(&target_dir)
             .with_context(|| format!("Failed to create '{}'", target_dir.display()))?;
         let dir_name = component.name.as_deref().unwrap_or(&component.checkout);
@@ -190,14 +191,14 @@ fn hg_pull_args() -> (&'static str, Vec<String>) {
     ("hg", vec!["pull".into(), "-u".into()])
 }
 
-fn fetch_hg(install_root: &Path, component: &Component) -> crate::Res<()> {
-    let dest = destination(install_root, component);
+fn fetch_hg(site: &Site, component: &Component) -> crate::Res<()> {
+    let dest = destination(site, component);
     if dest.exists() {
         let (prog, args) = hg_pull_args();
         run_tool(prog, &args, Some(&dest), component)
     } else {
         let url = hg_url(component)?.to_owned();
-        let target_dir = install_root.join(&component.target);
+        let target_dir = site.target(&component.target);
         std::fs::create_dir_all(&target_dir)
             .with_context(|| format!("Failed to create '{}'", target_dir.display()))?;
         let (prog, args) = hg_clone_args(&url, component.branch.as_deref(), &dest);
@@ -241,14 +242,14 @@ fn darcs_pull_args(branch: Option<&str>) -> (&'static str, Vec<String>) {
     ("darcs", args)
 }
 
-fn fetch_darcs(install_root: &Path, component: &Component) -> crate::Res<()> {
-    let dest = destination(install_root, component);
+fn fetch_darcs(site: &Site, component: &Component) -> crate::Res<()> {
+    let dest = destination(site, component);
     if dest.exists() {
         let (prog, args) = darcs_pull_args(component.branch.as_deref());
         run_tool(prog, &args, Some(&dest), component)
     } else {
         let url = darcs_url(component)?.to_owned();
-        let target_dir = install_root.join(&component.target);
+        let target_dir = site.target(&component.target);
         std::fs::create_dir_all(&target_dir)
             .with_context(|| format!("Failed to create '{}'", target_dir.display()))?;
         let (prog, args) = darcs_clone_args(&url, component.branch.as_deref(), &dest);
@@ -433,7 +434,7 @@ mod tests {
     fn fetch_external_rejects_non_external_type() {
         let dir = tempfile::tempdir().unwrap();
         let c = component(ComponentType::Git, "x");
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch_external(dir.path(), &c)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch_external(&Site::of_home(dir.path()), &c)));
         assert!(result.is_err(), "expected fetch_external to panic on a non-external type");
     }
 }

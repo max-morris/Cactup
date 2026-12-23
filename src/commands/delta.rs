@@ -30,21 +30,21 @@ const PATHS_SHOWN: usize = 6;
 
 /// Per repo, the paths inside it (repo-relative) that the thornlist checks a
 /// *different* component out into: a component whose `!TARGET` directory,
-/// resolved on disk under `install_root`, lies inside `<root>/repos/<repo>/`.
+/// resolved on disk at `site`, lies inside `<root>/repos/<repo>/`.
 /// Resolved, not read lexically: such targets reach the repo through an
 /// arrangement link (`$ARR/Fuka/KadathThorn/src/fuka/../../../../repos/…`
 /// only lands in `repos/` once `KadathThorn` is followed). Each distinct
 /// target is resolved once.
 fn nested_checkouts(
     list: &crate::thornlist::Thornlist,
-    install_root: &std::path::Path,
+    site: &fetch::Site,
 ) -> std::collections::BTreeMap<String, Vec<String>> {
     let mut nested: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    let Ok(repos) = std::fs::canonicalize(install_root.join(list.root()).join("repos")) else { return nested };
+    let Ok(repos) = std::fs::canonicalize(site.repos(list.root())) else { return nested };
     let mut resolved: std::collections::BTreeMap<&str, Option<(String, String)>> = Default::default();
     for c in list.components() {
         let inside = resolved.entry(c.target.as_str()).or_insert_with(|| {
-            let dir = std::fs::canonicalize(install_root.join(&c.target)).ok()?;
+            let dir = std::fs::canonicalize(site.target(&c.target)).ok()?;
             let rest = dir.strip_prefix(&repos).ok()?;
             let mut parts = rest.components().map(|p| p.as_os_str().to_string_lossy().into_owned());
             let repo = parts.next()?;
@@ -91,18 +91,19 @@ pub fn installation_delta(ctx: &Ctx, alias: Option<String>) -> Res<()> {
     };
     let list = read_live_thornlist(&inst)?;
     let root = list.root().to_owned();
-    let repos_dir = inst.root.join(&root).join("repos");
+    let site = inst.site()?;
+    let repos_dir = site.repos(&root);
 
     // The baseline: what the last fetch left behind. Absent for an
     // installation created before the native fetcher, which is worth saying
     // out loud rather than rendering as "everything diverged".
-    let state = FetchState::read(&inst.root)?;
+    let state = FetchState::read(&site)?;
     println!("{}: divergence from the last fetch", inst.alias.bold());
     if state.is_none() {
         println!(
             "{} no fetch record at {}; commits are not compared.",
             "note:".yellow().bold(),
-            format!("'{}/.cactup/fetch-state.toml'", inst.root.display()).dimmed()
+            format!("'{}'", site.fetch_state_path().display()).dimmed()
         );
     }
     let recorded = state.map(|s| s.repos).unwrap_or_default();
@@ -148,7 +149,7 @@ pub fn installation_delta(ctx: &Ctx, alias: Option<String>) -> Res<()> {
     let checking = progress.add_child("probe thorn links");
     checking.init(Some(linked.len()), Some(prodash::unit::label("thorns")));
     let checking = std::sync::Mutex::new(checking);
-    let pass = fetch::link::LinkPass::new(&inst.root, &root);
+    let pass = fetch::link::LinkPass::new(&site, &root);
     let states: Res<Vec<Res<LinkState>>> = crate::par::parallel_map(&linked, |c| {
         let current =
             checking.lock().expect("delta progress poisoned").add_child(c.checkout.clone());
@@ -167,7 +168,7 @@ pub fn installation_delta(ctx: &Ctx, alias: Option<String>) -> Res<()> {
     // Paths inside one repo that the thornlist checks another component out
     // into (a `!TARGET` reaching into `repos/<repo>/…`, as pretty-bhns puts
     // FUKA inside KadathThorn): they are untracked there by design.
-    let nested = nested_checkouts(&list, &inst.root);
+    let nested = nested_checkouts(&list, &site);
 
     let mut clean = 0usize;
     let mut reported = 0usize;
@@ -352,9 +353,10 @@ pub fn config_delta(inst: &Installation, name: Option<String>, verbose: bool) ->
     // The same three readings `cactup build` decides on (§7.4): the repos'
     // state, and each thorn's provider, shape and stamp. Leaving the thorn
     // half out let this say "matches" about a tree the next build rebuilds.
-    let list = crate::thornlist::parse_config_list(&text, &inst.root, &cactus_root)?;
+    let site = inst.site()?;
+    let list = crate::thornlist::parse_config_list(&text, &site, &cactus_root)?;
     let live = match &list {
-        Ok(list) => fetch::source_heads_with_progress(&inst.root, list)?,
+        Ok(list) => fetch::source_heads_with_progress(&site, list)?,
         Err(why) => Err(fetch::NoSources::Unparseable(why.clone())),
     };
     let list = list.ok();
@@ -535,7 +537,7 @@ pub fn warn_if_sources_diverged(inst: &Installation, meta: &ConfigMeta, silent: 
     let processed =
         inst.cactus_root()?.join("configs").join(&meta.name).join(build::THORNLIST_PROCESSED);
     let Ok(text) = std::fs::read_to_string(&processed) else { return Ok(()) };
-    let Ok(live) = fetch::probe_sources(&inst.root, &inst.cactus_root()?, &text)? else { return Ok(()) };
+    let Ok(live) = fetch::probe_sources(&inst.site()?, &inst.cactus_root()?, &text)? else { return Ok(()) };
     let (delta, change) = build::source_delta(meta.sources.as_ref(), Some(&live));
     if matches!(delta, SourceDelta::Unknown | SourceDelta::Unchanged) {
         return Ok(());
@@ -701,7 +703,7 @@ mod tests {
              !TARGET = $ARR\n!TYPE = git\n!URL = https://x/KadathThorn.git\n!REPO_PATH = ../$2\n!CHECKOUT =\nFuka/KadathThorn\n",
         )
         .unwrap();
-        let nested = super::nested_checkouts(&list, tmp.path());
+        let nested = super::nested_checkouts(&list, &fetch::Site::of_home(tmp.path()));
         assert_eq!(nested["KadathThorn"], ["src/fuka/Cmake", "src/fuka/src"]);
         assert_eq!(nested.len(), 1, "the arrangement link itself is not nested: {nested:?}");
         assert!(super::is_owned_elsewhere("src/fuka/", &nested["KadathThorn"]));
@@ -722,7 +724,7 @@ mod tests {
              !TARGET = $ROOT/arrangements\n!TYPE = git\n!URL = https://x/KadathThorn.git\n!REPO_PATH = ../$2\n!CHECKOUT =\nFuka/KadathThorn\n",
         )
         .unwrap();
-        let nested = super::nested_checkouts(&list, tmp.path());
+        let nested = super::nested_checkouts(&list, &fetch::Site::of_home(tmp.path()));
         assert_eq!(nested["KadathThorn"], ["src/fuka"]);
         assert!(super::is_owned_elsewhere("src/fuka", &nested["KadathThorn"]));
     }

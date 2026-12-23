@@ -487,14 +487,7 @@ pub fn resolve_thornlist(
 /// un-migrated installation, exactly as `Installation::live_thornlist_to_read`
 /// does.
 pub fn default_thornlist(cactus_root: &Path) -> PathBuf {
-    let dir = cactus_root.join("thornlists");
-    let current = dir.join(crate::installation::LIVE_THORNLIST);
-    let legacy = dir.join(crate::installation::LEGACY_THORNLIST);
-    if current.exists() || !legacy.exists() {
-        current
-    } else {
-        legacy
-    }
+    crate::installation::live_thornlist_to_read_in(cactus_root)
 }
 
 /// `path` with the pre-rename thornlist name swapped for the current live one,
@@ -1999,8 +1992,8 @@ fn prepare_with_cache(
     // the rebuild decision exactly as it was before source/provenance
     // tracking. A build never fails over this (only an interrupt stops it,
     // §2.4), but it does say so: see `no_sources` below.
-    let parsed_list =
-        crate::thornlist::parse_config_list(&thornlist_processed, &installation.root, &cactus_root)?;
+    let site = installation.site()?;
+    let parsed_list = crate::thornlist::parse_config_list(&thornlist_processed, &site, &cactus_root)?;
     // When this whole reading was taken, for the [`SourceProbe`] handed back
     // below. Stamped BEFORE the walks, not after: the reading describes the
     // tree as it was when the first walk started, so aging it from then is
@@ -2016,7 +2009,7 @@ fn prepare_with_cache(
     // changing; that must be said on every build, or "up to date" reads as
     // "same sources" when cactup has not looked at them at all.
     let (fresh_sources, no_sources) = match &parsed_list {
-        Ok(l) => match crate::fetch::source_heads_with_progress(&installation.root, l)? {
+        Ok(l) => match crate::fetch::source_heads_with_progress(&site, l)? {
             Ok(heads) => (Some(heads), None),
             Err(why) => (None, Some(why)),
         },
@@ -2391,7 +2384,7 @@ fn prepare_with_cache(
         flags,
         sources: fresh_sources.as_ref().map(|s| s.heads.clone()),
         downloads: match parsed_list.as_ref() {
-            Some(list) => crate::fetch::download_hashes(&installation.root, list)?,
+            Some(list) => crate::fetch::download_hashes(&site, list)?,
             None => Default::default(),
         },
         thorn_providers: fresh_providers.clone(),
@@ -2413,7 +2406,7 @@ fn prepare_with_cache(
         alias: installation.alias.clone(),
         config_dir: config_dir.clone(),
         cactus_root: cactus_root.clone(),
-        install_root: installation.root.clone(),
+        install_root: installation.frozen_install_root(),
         submitted: false,
         job_id: NO_JOB_ID.to_owned(),
         job_host: None,
@@ -2595,7 +2588,7 @@ fn prepare_with_cache(
 pub fn execute(attempt: &mut BuildAttempt, tee: bool, probe: Option<SourceProbe>) -> Res<ConfigMeta> {
     let config_dir = attempt.meta.config_dir.clone();
     let cactus_root = attempt.meta.cactus_root.clone();
-    let install_root = attempt.meta.install_root.clone();
+    let site = crate::installation::frozen_site(&attempt.meta.install_root, &cactus_root);
     let name = attempt.meta.config.clone();
 
     // D11/queued-build safety: `configs/<name>/` and this attempt's own
@@ -2663,13 +2656,13 @@ pub fn execute(attempt: &mut BuildAttempt, tee: bool, probe: Option<SourceProbe>
                     format!("Failed to read '{}'", attempt.thornlist_path().display())
                 })?;
                 let fresh_list =
-                    crate::thornlist::parse_config_list(&processed_thornlist, &install_root, &cactus_root)?.ok();
+                    crate::thornlist::parse_config_list(&processed_thornlist, &site, &cactus_root)?.ok();
                 // Best-effort, matching `prepare`'s own tolerance: an
                 // unparseable thornlist or a tree with no inspectable repo
                 // yields no baseline rather than failing the build outright
                 // (`prepare` already said why). An interrupt still stops it.
                 let sources = match &fresh_list {
-                    Some(l) => crate::fetch::source_heads_with_progress(&install_root, l)?.ok(),
+                    Some(l) => crate::fetch::source_heads_with_progress(&site, l)?.ok(),
                     None => None,
                 };
                 let providers = fresh_list.as_ref().map(|l| l.thorn_providers());
@@ -4828,7 +4821,7 @@ mod tests {
         // staged into the attempt dir), so this assertion does not just
         // repeat `execute`'s own logic back at itself.
         let processed = crate::thornlist::parse(&fs::read_to_string(attempt.thornlist_path()).unwrap()).unwrap();
-        let live = crate::fetch::source_heads_with_progress(&inst.root, &processed).unwrap().unwrap();
+        let live = crate::fetch::source_heads_with_progress(&inst.site().unwrap(), &processed).unwrap().unwrap();
 
         let result = execute(&mut attempt, true, None).unwrap();
         let recorded = result.sources.expect("execute must record sources");

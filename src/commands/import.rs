@@ -424,7 +424,7 @@ fn matching_installation(ctx: &Ctx, sim: &SimFile) -> Res<Option<String>> {
         .installations
         .values()
         .filter(|entry| {
-            let Ok(Some(state)) = crate::fetch::FetchState::read(std::path::Path::new(&entry.path)) else {
+            let Ok(Some(state)) = Installation::of(entry).fetch_state() else {
                 return false;
             };
             pins.iter().all(|(_, commit)| state.repos.values().any(|r| r.head == *commit))
@@ -1390,8 +1390,8 @@ pub(crate) mod tests {
             .replace("!NAME = carpetx\n", &format!("!NAME = carpetx\n!REPO_COMMIT = {v1}\n"));
         let list = crate::thornlist::parse(&live).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        let plan = crate::fetch::plan(&list, &root, &mut progress).unwrap();
-        let report = crate::fetch::execute(&plan, &root).unwrap();
+        let plan = crate::fetch::plan(&list, &crate::fetch::Site::of_home(&root), &mut progress).unwrap();
+        let report = crate::fetch::execute(&plan, &crate::fetch::Site::of_home(&root)).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         std::fs::create_dir_all(inst.live_thornlist().unwrap().parent().unwrap()).unwrap();
         std::fs::write(inst.live_thornlist().unwrap(), &live).unwrap();
@@ -1406,7 +1406,7 @@ pub(crate) mod tests {
         // installation.toml a newer cactup wrote, even the active one with a
         // fetch record that agrees on every pin: the user never named it, so
         // it must not stop the import.
-        crate::fetch::FetchState::record(&root, &report.records()).unwrap();
+        crate::fetch::FetchState::record(&crate::fetch::Site::of_home(&root), &report.records()).unwrap();
         let newer = tmp.path().join("newer");
         std::fs::create_dir_all(newer.join(".cactup")).unwrap();
         std::fs::copy(root.join(".cactup/fetch-state.toml"), newer.join(".cactup/fetch-state.toml")).unwrap();
