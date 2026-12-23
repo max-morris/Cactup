@@ -942,6 +942,62 @@ impl TopologyFlags {
         }
         args
     }
+
+    /// The flags given here, by their long names, in the order of the help.
+    fn given(&self) -> Vec<&'static str> {
+        // Every field, so that a new flag cannot be left out.
+        let TopologyFlags {
+            allocation,
+            queue,
+            mail,
+            mail_type,
+            nodes,
+            tasks,
+            tpn,
+            cpus,
+            gpu,
+            gpus_per_task,
+            job_name,
+            wall_time,
+            out,
+            err,
+        } = self;
+        let flags = [
+            ("--allocation", allocation.is_some()),
+            ("--queue", queue.is_some()),
+            ("--mail", mail.is_some()),
+            ("--mail-type", mail_type.is_some()),
+            ("--nodes", nodes.is_some()),
+            ("--tasks", tasks.is_some()),
+            ("--tpn", tpn.is_some()),
+            ("--cpus", cpus.is_some()),
+            ("--gpu", *gpu),
+            ("--gpus-per-task", gpus_per_task.is_some()),
+            ("--job-name", job_name.is_some()),
+            ("--wall-time", wall_time.is_some()),
+            ("--out", out.is_some()),
+            ("--err", err.is_some()),
+        ];
+        flags.into_iter().filter(|(_, given)| *given).map(|(flag, _)| flag).collect()
+    }
+
+    /// For a simulation or a test that runs here (§8.4): drop the flags that
+    /// only a queued job has a use for, and return the warning to print when
+    /// one was given. The output goes to the terminal and to the default
+    /// files, which are where `sim log` and `test log` look.
+    pub fn run_here(&mut self) -> Option<String> {
+        let mut given = self.given();
+        given.retain(|flag| QUEUE_ONLY.contains(flag));
+        (self.job_name, self.out, self.err) = (None, None, None);
+        ignored_without_a_queue(&given)
+    }
+}
+
+/// The flags read by nothing in a simulation or a test that runs here.
+const QUEUE_ONLY: [&str; 3] = ["--job-name", "--out", "--err"];
+
+fn ignored_without_a_queue(flags: &[&str]) -> Option<String> {
+    (!flags.is_empty()).then(|| format!("Warning: ignored without a queue: {}", flags.join(", ")))
 }
 
 // §7.1, §7.6, §7.7
@@ -2107,6 +2163,34 @@ mod tests {
     #[test]
     fn cli_is_well_formed() {
         Args::command().debug_assert();
+    }
+
+    /// `given` knows every flag by the name that it has, in the order of the
+    /// help, and a run here drops the ones that only a queued job has.
+    #[test]
+    fn a_run_here_drops_the_flags_of_a_queued_job() {
+        use clap::Args as _;
+        let declared = TopologyFlags::augment_args(clap::Command::new("t"));
+        let names: Vec<String> =
+            declared.get_arguments().map(|a| format!("--{}", a.get_long().unwrap())).collect();
+        let topology = |line: &str| {
+            let args = Args::try_parse_from(line.split(' ')).unwrap_or_else(|e| panic!("{line}: {e}"));
+            args.command.topology().unwrap().clone()
+        };
+        let mut all = topology(
+            "cactup sim run bbh -a A -q Q -m M -M T -n 1 -T 2 -t 2 -c 1 -g -G 1 -J J -w 1:00:00 -o O -e E",
+        );
+        assert_eq!(all.given(), names);
+        assert_eq!(
+            all.run_here().unwrap(),
+            "Warning: ignored without a queue: --job-name, --out, --err"
+        );
+        let left: Vec<&String> = names.iter().filter(|n| !QUEUE_ONLY.contains(&n.as_str())).collect();
+        assert_eq!(all.given().iter().collect::<Vec<_>>(), left);
+        assert_eq!(left.len() + QUEUE_ONLY.len(), names.len());
+        assert_eq!(all.run_here(), None);
+        // The knobs' shorthands act without a queue, too.
+        assert_eq!(topology("cactup test run -a A -m M -M T -n 2").run_here(), None);
     }
 
     #[test]

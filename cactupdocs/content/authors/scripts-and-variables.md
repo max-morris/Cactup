@@ -593,7 +593,8 @@ On workstations with no batch system, these default to:
 @STDERR_FILE@  →  @RUNDIR@/@SIMULATION_NAME@.err
 ```
 
-Users can override with `-o FILE` / `-e FILE` flags.
+`-o FILE` and `-e FILE` of `sim submit` and `test submit` name other files. A run
+in the foreground (`sim run`, `test run`) always writes the default ones.
 
 ## Checkpoint handling: @CHECKPOINT_WALLTIME@
 

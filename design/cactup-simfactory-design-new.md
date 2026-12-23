@@ -4344,6 +4344,13 @@ proc-distribution math. Flags (those passed through to submit scripts marked *):
 | `-o/--out` * | stdout filename | template default |
 | `-e/--err` * | stderr filename | template default |
 
+**Without a queue.** `-J`, `-o` and `-e` describe a queued job. A `sim run` or
+`test run` in the foreground drops them before the variables are frozen
+(`TopologyFlags::run_here`) and says so in one line, `Warning: ignored without a
+queue: --out, --err`. Its output goes to the terminal and to the default files,
+the ones that `STDOUT_FILE`/`STDERR_FILE` in the record then name, so `sim log`
+and `test log` find it. The compute-node forms (§8.3.1, §11.6) never get there.
+
 **`-J`, not `-j` (breaking change from earlier drafts of this spec).** This whole
 TOPOLOGY flag set is flattened into `cactup build`/`build submit` unchanged
 (§7.9), so it can no longer claim `-j` — `cactup build` already spends `-j` on
