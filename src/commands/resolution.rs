@@ -23,6 +23,7 @@ use crate::deps::{
     self, AddedFor, At, ChoiceKey, Facts, InstalledLibrary, LineKind, Origin, PkgId, Present, Provider, Release,
     Snapshot, Unanswered, UnreadKind,
 };
+use crate::fetch::Site;
 use crate::installation::{AddedPackage, InstallationMeta};
 use crate::progress::{Headline, Layout, Line};
 use crate::thornlist::{Component, ComponentType, Thornlist};
@@ -1029,7 +1030,7 @@ pub(crate) struct PresentSet {
 /// what is installed, rather than what Cactarium scanned.
 pub(crate) fn present(
     reg: &mut Registry,
-    install_root: &Path,
+    site: &Site,
     base: &Thornlist,
     added: &[AddedPackage],
     local: Option<&LocalFacts>,
@@ -1040,7 +1041,7 @@ pub(crate) fn present(
     // an added package claims.
     let replaced: BTreeSet<&str> = added.iter().flat_map(|a| a.replaces.iter().map(String::as_str)).collect();
     let claimed: BTreeSet<&str> = added.iter().flat_map(|a| a.thorns.iter().map(|t| t.checkout.as_str())).collect();
-    let fetched = crate::fetch::FetchState::read(install_root)?;
+    let fetched = crate::fetch::FetchState::read(site)?;
     let normalized = crate::fetch::git::normalize_url;
     // Where HEAD is in each clone cactup fetched (a pull by hand moves it
     // without the fetch record), read once for the command, in parallel.
@@ -1048,7 +1049,7 @@ pub(crate) fn present(
         .flat_map(|f| f.repos.iter().map(|(name, r)| (name.clone(), r.head.clone())))
         .collect();
     let read_heads = reg.local(&records, "clones", |(name, _)| name.clone(), "reading where HEAD is", |(name, _)| {
-        crate::commands::add::clone_head(install_root, root, name)
+        crate::commands::add::clone_head(site, root, name)
     })?;
     let mut clone_heads: BTreeMap<String, String> = BTreeMap::new();
     let mut heads: BTreeMap<String, String> = BTreeMap::new();
@@ -1347,7 +1348,7 @@ pub(crate) fn present(
         })
         .collect();
     let scanned = reg.local(&scans, "clones", |(_, repo)| repo.clone(), "reading its thorns", |(_, repo)| {
-        scan_thorns(&install_root.join(root).join("repos").join(repo))
+        scan_thorns(&site.repos(root).join(repo))
     })?;
     for ((i, _), thorns) in scans.into_iter().zip(scanned) {
         let p = &mut out[i];
@@ -1383,7 +1384,7 @@ pub(crate) type Returning = Vec<(PkgId, Present)>;
 /// it back.
 pub(crate) fn returning_base(
     reg: &mut Registry,
-    install_root: &Path,
+    site: &Site,
     base: &Thornlist,
     added: &[AddedPackage],
     bringing: &BTreeSet<PkgId>,
@@ -1414,8 +1415,8 @@ pub(crate) fn returning_base(
         }
     }
     // Where each that follows a branch comes back: its remote asked, all at once.
-    let records = crate::fetch::FetchState::read(install_root)?;
-    let repos_dir = install_root.join(base.root()).join("repos");
+    let records = crate::fetch::FetchState::read(site)?;
+    let repos_dir = site.repos(base.root());
     let asks: Vec<&Back> = backs.iter().filter(|b| b.pin.is_none()).collect();
     let tips: Vec<Result<String, String>> = if asks.is_empty() {
         Vec::new()

@@ -279,12 +279,14 @@ impl Making<'_> {
         std::fs::create_dir(&tree).with_context(|| format!("Failed to create '{}'", tree.display()))?;
         let (progress, renderer) = crate::manifest::setup_prodash();
         let mut classify = progress.add_child("classify repos");
-        let plan = crate::fetch::plan(list, &tree, &mut classify);
+        // Laid out as an installation there would be.
+        let site = crate::installation::Installation::at(&tree).site_for(list.root());
+        let plan = crate::fetch::plan(list, &site, &mut classify);
         drop(classify);
         renderer.shutdown_and_wait();
         let mut plan = plan?;
         self.settle_tips(&mut plan)?;
-        let report = match crate::fetch::execute(&plan, &tree) {
+        let report = match crate::fetch::execute(&plan, &site) {
             Ok(report) => report,
             // Its per-component failures are all just "interrupted".
             Err(e) if crate::fetch::Interrupted::report_of(&e).is_some() => bail!("Interrupted"),
@@ -308,7 +310,7 @@ impl Making<'_> {
             let name = crate::fetch::download::derive_filename(c.name.as_deref(), &c.checkout);
             let member = format!("downloads/{}/{name}", self.contents.downloads.len());
             self.contents.downloads.push(Download { url, file: member.clone() });
-            self.members.push((member, tree.join(&c.target).join(&name)));
+            self.members.push((member, site.target(&c.target).join(&name)));
         }
         Ok(())
     }
@@ -434,8 +436,8 @@ mod tests {
 
     fn fetch(list: &crate::thornlist::Thornlist, root: &Path, bundle: &Bundle) -> crate::fetch::ExecReport {
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        let plan = crate::fetch::plan(list, root, &mut progress).unwrap();
-        crate::fetch::execute_from(&plan, root, Some(bundle)).unwrap()
+        let plan = crate::fetch::plan(list, &crate::fetch::Site::of_home(root), &mut progress).unwrap();
+        crate::fetch::execute_from(&plan, &crate::fetch::Site::of_home(root), Some(bundle)).unwrap()
     }
 
     /// Everything that the import fetches comes from the bundle, with every
@@ -472,7 +474,7 @@ mod tests {
         let at_first = pinned_sources(&self::sim(flesh(&url), &url, Some(first), vec![]), &simfile).unwrap();
         let report = fetch(&at_first, &older, &bundle);
         assert!(report.failures.is_empty(), "{:?}", report.failures);
-        crate::fetch::FetchState::record(&older, &report.records()).unwrap();
+        crate::fetch::FetchState::record(&crate::fetch::Site::of_home(&older), &report.records()).unwrap();
 
         std::fs::remove_dir_all(tmp.path().join("upstream")).unwrap();
         let kept = bundle.keep_simfile(&tmp.path().join("simfiles")).unwrap();
@@ -716,7 +718,7 @@ mod tests {
             records.sort_by(|a, b| a.0.cmp(&b.0));
             assert_eq!(records[0].1.branch.as_deref(), Some(branch.as_str()));
             assert_eq!((&records[0].1.head, &records[0].1.commit), (&second.to_string(), &None));
-            crate::fetch::FetchState::record(&root, &report.records()).unwrap();
+            crate::fetch::FetchState::record(&crate::fetch::Site::of_home(&root), &report.records()).unwrap();
         }
         for (repo, tip) in [("flesh", second), ("other", other_tip)] {
             let (made, like) = (root.join("Cactus/repos").join(repo), cloned.join(repo));

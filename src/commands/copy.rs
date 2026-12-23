@@ -24,8 +24,8 @@
 
 use super::Ctx;
 use crate::cow::Cow;
-use crate::installation::{Installation, LEGACY_THORNLIST, LIVE_THORNLIST, SOURCE_THORNLIST};
-use crate::lock::{HeartbeatLock, LinkLock};
+use crate::installation::{legacy_live_thornlist_in, live_thornlist_in, Installation, StateLock};
+use crate::lock::HeartbeatLock;
 use crate::treecopy::{Copier, Mode};
 use crate::Res;
 use anyhow::{anyhow, bail, Context};
@@ -37,9 +37,11 @@ use std::sync::atomic::AtomicBool;
 /// What is not copied from the top of the Cactus tree: build products.
 const NOT_COPIED: &[&str] = &["configs", "exe"];
 
-/// What is copied from the source's `.cactup/`. The simulation and test
-/// registries are not: those runs belong to the source.
-const STATE_COPIED: &[&str] = &["installation.toml", "fetch-state.toml", "thornlists"];
+/// What is copied from the source's `.cactup/`, as it is in `inst`. The
+/// simulation and test registries are not: those runs belong to the source.
+fn state_copied(inst: &Installation) -> [PathBuf; 3] {
+    [inst.meta_path(), inst.fetch_state_path(), inst.saved_thornlists_dir()]
+}
 
 pub fn dispatch(ctx: &Ctx, source: &str, new_name: &str, install_prefix: Option<&str>, symbolic: bool) -> Res<()> {
     if !super::install::valid_alias(new_name) {
@@ -52,9 +54,9 @@ pub fn dispatch(ctx: &Ctx, source: &str, new_name: &str, install_prefix: Option<
     if db.installations.contains_key(new_name) {
         bail!("An installation named \"{new_name}\" already exists");
     }
-    let from = Installation::new(source, &entry.path);
-    if !from.root.is_dir() {
-        bail!("The directory of installation {source}, '{}', no longer exists", from.root.display());
+    let from = Installation::of(&entry);
+    if !from.home().is_dir() {
+        bail!("The directory of installation {source}, '{}', no longer exists", from.shown_path().display());
     }
     let machine = super::machine::resolve(ctx)?;
     let dest = match install_prefix {
@@ -130,15 +132,12 @@ pub fn dispatch(ctx: &Ctx, source: &str, new_name: &str, install_prefix: Option<
 /// into, for as long as their files are read.
 pub(crate) fn lock_fetches(from: &Installation) -> Res<Vec<HeartbeatLock>> {
     let mut locks = Vec::new();
-    let mut home = Some(from.root.clone());
-    while let Some(here) = home {
-        let inst = Installation::new("", &here);
-        fs::create_dir_all(inst.cactup_dir())
-            .with_context(|| format!("Failed to create '{}'", inst.cactup_dir().display()))?;
-        locks.push(LinkLock::acquire(&inst.fetch_lock_path())?.with_heartbeat());
-        home = inst.meta()?.linked_to;
+    let mut next = Some(from.clone());
+    while let Some(inst) = next {
+        locks.push(inst.lock_state(StateLock::Fetch)?.with_heartbeat());
+        next = inst.meta()?.linked_to.map(Installation::at);
         if locks.len() > 40 {
-            bail!("'{}' is a symbolic copy of a symbolic copy, 40 deep; something is wrong", from.root.display());
+            bail!("'{}' is a symbolic copy of a symbolic copy, 40 deep; something is wrong", from.shown_path().display());
         }
     }
     Ok(locks)
@@ -149,8 +148,8 @@ pub(crate) fn lock_fetches(from: &Installation) -> Res<Vec<HeartbeatLock>> {
 /// when it has symbolic copies of its own, which the changes reach.
 pub(crate) fn lock_sources(ctx: &Ctx, inst: &Installation) -> Res<Vec<HeartbeatLock>> {
     note_dependents(ctx, inst)?;
-    match Cow::at(&inst.root)?.source() {
-        Some(source) => lock_fetches(&Installation::new("", source)),
+    match Cow::at(inst)?.source() {
+        Some(source) => lock_fetches(&Installation::at(source)),
         None => Ok(Vec::new()),
     }
 }
@@ -158,7 +157,7 @@ pub(crate) fn lock_sources(ctx: &Ctx, inst: &Installation) -> Res<Vec<HeartbeatL
 /// Say, before a command changes `inst`'s files, which symbolic copies read
 /// them and so see the change too.
 pub(crate) fn note_dependents(ctx: &Ctx, inst: &Installation) -> Res<()> {
-    let dependents = dependents(&ctx.db.read()?, &inst.root);
+    let dependents = dependents(&ctx.db.read()?, inst);
     if !dependents.is_empty() {
         let copies = if dependents.len() == 1 { "copy" } else { "copies" };
         println!("{} this also changes symbolic {copies} {}", "note:".yellow(), dependents.join(", "));
@@ -166,17 +165,17 @@ pub(crate) fn note_dependents(ctx: &Ctx, inst: &Installation) -> Res<()> {
     Ok(())
 }
 
-/// The installations whose files link into the installation home `home`:
-/// its symbolic copies (`linked-to`), in registry order.
-pub(crate) fn dependents(db: &crate::database::Database, home: &Path) -> Vec<String> {
-    let home = fs::canonicalize(home).unwrap_or_else(|_| home.to_owned());
+/// The installations whose files link into `source`: its symbolic copies
+/// (`linked-to`), in registry order.
+pub(crate) fn dependents(db: &crate::database::Database, source: &Installation) -> Vec<String> {
+    let home = fs::canonicalize(source.home()).unwrap_or_else(|_| source.home().to_owned());
     db.installations
         .values()
         .filter(|entry| entry.copied_from.is_some())
         .filter(|entry| {
             // Unreadable: not provably one, and the command it is asked for
             // reads that record again and says what is wrong with it.
-            Installation::new(&entry.alias, &entry.path).meta().ok().and_then(|m| m.linked_to).is_some_and(|to| to == home)
+            Installation::of(entry).meta().ok().and_then(|m| m.linked_to).is_some_and(|to| to == home)
         })
         .map(|entry| entry.alias.clone())
         .collect()
@@ -194,6 +193,9 @@ struct Plan {
     staging: PathBuf,
     /// The Cactus tree, relative to the homes (the recorded root-dir).
     root_dir: PathBuf,
+    /// `imports/` and `.cactup/`, likewise.
+    imports: PathBuf,
+    state: PathBuf,
     /// What moves from `staging` to `dest` once the copy is complete, in
     /// that order.
     placed: Vec<PathBuf>,
@@ -201,8 +203,8 @@ struct Plan {
 
 impl Plan {
     fn new(from: &Installation, dest: &Path, new_name: &str, symbolic: bool) -> Res<Plan> {
-        let from_home = fs::canonicalize(&from.root)
-            .with_context(|| format!("Failed to resolve '{}'", from.root.display()))?;
+        let from_home = fs::canonicalize(from.home())
+            .with_context(|| format!("Failed to resolve '{}'", from.home().display()))?;
         if dest.starts_with(&from_home) {
             bail!(
                 "'{}' is inside installation {}; choose another location with --install-prefix",
@@ -210,16 +212,18 @@ impl Plan {
                 from.alias
             );
         }
-        let root_dir = from
-            .cactus_root()?
-            .strip_prefix(&from.root)
-            .map(Path::to_path_buf)
-            .map_err(|_| anyhow!("The source tree of installation {} is outside its directory", from.alias))?;
-        let mut placed = vec![root_dir.clone(), PathBuf::from("imports")];
-        placed.extend([SOURCE_THORNLIST, LEGACY_THORNLIST].map(PathBuf::from));
+        let relative = |path: PathBuf| {
+            path.strip_prefix(from.home())
+                .map(Path::to_path_buf)
+                .map_err(|_| anyhow!("The source tree of installation {} is outside its directory", from.alias))
+        };
+        let root_dir = relative(from.cactus_root()?)?;
+        let (imports, state) = (relative(from.imports_dir())?, relative(from.cactup_dir())?);
+        let mut placed = vec![root_dir.clone(), imports.clone()];
+        placed.extend([relative(from.source_thornlist())?, relative(from.legacy_source_thornlist())?]);
         placed.retain(|rel| fs::symlink_metadata(from_home.join(rel)).is_ok());
         // Last: the record is what makes the directory an installation.
-        placed.push(PathBuf::from(".cactup"));
+        placed.push(state.clone());
         for rel in &placed {
             let there = dest.join(rel);
             if fs::symlink_metadata(&there).is_ok() {
@@ -229,7 +233,7 @@ impl Plan {
         let staging = dest.join(format!(".cactup-cp-{new_name}.partial"));
         let source = Cow::linked_to(from.meta()?.linked_to);
         let mode = if symbolic { Mode::Link } else { Mode::Copy };
-        Ok(Plan { from_home, source, mode, dest: dest.to_owned(), staging, root_dir, placed })
+        Ok(Plan { from_home, source, mode, dest: dest.to_owned(), staging, root_dir, imports, state, placed })
     }
 }
 
@@ -313,10 +317,10 @@ fn own_live_thornlists(plan: &Plan) -> Res<()> {
     if plan.mode != Mode::Link {
         return Ok(());
     }
-    let thornlists = plan.staging.join(&plan.root_dir).join("thornlists");
+    let staged_tree = plan.staging.join(&plan.root_dir);
     let links = Cow::linked_to(Some(plan.from_home.clone()));
-    for name in [LIVE_THORNLIST, LEGACY_THORNLIST] {
-        links.reify_quietly(&thornlists.join(name))?;
+    for list in [live_thornlist_in(&staged_tree), legacy_live_thornlist_in(&staged_tree)] {
+        links.reify_quietly(&list)?;
     }
     Ok(())
 }
@@ -354,17 +358,16 @@ fn stage(plan: &Plan, copier: &Copier) -> Res<Vec<Unit>> {
             }
         }
     }
-    for rel in plan.placed.iter().filter(|rel| **rel != plan.root_dir && **rel != Path::new(".cactup")) {
+    for rel in plan.placed.iter().filter(|rel| **rel != plan.root_dir && **rel != plan.state) {
         // The pristine thornlist is cactup's record of the installation.
-        let mode = if *rel == Path::new("imports") { plan.mode } else { Mode::Copy };
+        let mode = if *rel == plan.imports { plan.mode } else { Mode::Copy };
         units.push((plan.from_home.join(rel), plan.staging.join(rel), mode));
     }
-    let staged_state = plan.staging.join(".cactup");
-    copier.make_dir(&staged_state)?;
-    for name in STATE_COPIED {
-        let from = plan.from_home.join(".cactup").join(name);
+    let (from, staged) = (Installation::at(&plan.from_home), Installation::at(&plan.staging));
+    copier.make_dir(&staged.cactup_dir())?;
+    for (from, to) in state_copied(&from).into_iter().zip(state_copied(&staged)) {
         if fs::symlink_metadata(&from).is_ok() {
-            units.push((from, staged_state.join(name), Mode::Copy));
+            units.push((from, to, Mode::Copy));
         }
     }
     Ok(units)
@@ -381,8 +384,9 @@ fn finish_staged(plan: &Plan, copier: &Copier) -> Res<()> {
     if staged_tree.is_dir() {
         copier.finish_dir(&from_tree, &staged_tree)?;
     }
-    if plan.from_home.join(".cactup").is_dir() {
-        copier.finish_dir(&plan.from_home.join(".cactup"), &plan.staging.join(".cactup"))?;
+    let from_state = plan.from_home.join(&plan.state);
+    if from_state.is_dir() {
+        copier.finish_dir(&from_state, &plan.staging.join(&plan.state))?;
     }
     Ok(())
 }

@@ -12,6 +12,7 @@ pub mod git;
 pub mod library;
 pub mod link;
 pub(crate) mod retry;
+mod site;
 pub(crate) mod watch;
 
 use crate::format::{self, Format, Toml};
@@ -19,6 +20,7 @@ use crate::thornlist::{Component, ComponentType, Thornlist};
 use crate::Res;
 use anyhow::{bail, Context};
 use git::{DirtyReason, RepoState};
+pub use site::Site;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -79,7 +81,7 @@ pub enum GitAction {
 #[derive(Debug)]
 pub struct GitRepoPlan {
     pub repo: String,
-    /// Absolute repo directory: `<install_root>/<root>/repos/<repo>`.
+    /// Absolute repo directory: `<repo>` in [`Site::repos`].
     pub dir: PathBuf,
     pub url: String,
     /// `None` = the remote's default branch (no `!REPO_BRANCH`). For a pinned
@@ -502,20 +504,20 @@ pub struct FetchRecords {
     pub downloads: Vec<(String, String)>,
 }
 
-/// A download's key in the fetch record: its path under the installation's
-/// root, as the thornlist places it (`<target>/<file name>`).
-pub fn download_key(install_root: &Path, path: &Path) -> String {
-    path.strip_prefix(install_root).unwrap_or(path).to_string_lossy().into_owned()
+/// A download's key in the fetch record: its path as the thornlist places it
+/// (`<target>/<file name>`).
+pub fn download_key(site: &Site, path: &Path) -> String {
+    site.relative(path).unwrap_or(path).to_string_lossy().into_owned()
 }
 
 /// Per repo of `list` that is one download (an http/https/ftp checkout that
 /// is the only one of its repo, so one file), its hash as the fetch record
-/// at `install_root` keeps it: what a build freezes and `sim export` pins.
+/// of `site` keeps it: what a build freezes and `sim export` pins.
 /// No record, or one that does not read, is no hashes; one a newer cactup
 /// wrote is an error, never silently no hashes (which would freeze a build,
 /// or export a simulation, without the pins it does have).
-pub fn download_hashes(install_root: &Path, list: &Thornlist) -> Res<BTreeMap<String, String>> {
-    let state = match FetchState::read(install_root) {
+pub fn download_hashes(site: &Site, list: &Thornlist) -> Res<BTreeMap<String, String>> {
+    let state = match FetchState::read(site) {
         Ok(Some(state)) => state,
         Err(e) if e.downcast_ref::<crate::format::Newer>().is_some() => return Err(e),
         Ok(None) | Err(_) => return Ok(BTreeMap::new()),
@@ -528,8 +530,8 @@ pub fn download_hashes(install_root: &Path, list: &Thornlist) -> Res<BTreeMap<St
         }
         // Built as `download_component` built the path it recorded, so a
         // target spelled `$ROOT/dl/` or `./dl` finds its record too.
-        let path = install_root.join(&c.target).join(download::derive_filename(c.name.as_deref(), &c.checkout));
-        if let Some(sum) = state.downloads.get(&download_key(install_root, &path)) {
+        let path = site.target(&c.target).join(download::derive_filename(c.name.as_deref(), &c.checkout));
+        if let Some(sum) = state.downloads.get(&download_key(site, &path)) {
             out.insert(c.repo.clone(), sum.clone());
         }
     }
@@ -653,15 +655,15 @@ fn left_as_it_was(item: &GitRepoPlan, unasked: &Unasked, label: &str, fetched: O
 /// work going on around it, rather than only in the final report. Ctrl-C
 /// before everything is done, links and libraries included, fails it with
 /// [`Interrupted`], never an `Ok`.
-pub fn execute(plan: &Plan, install_root: &Path) -> Res<ExecReport> {
-    execute_from(plan, install_root, None)
+pub fn execute(plan: &Plan, site: &Site) -> Res<ExecReport> {
+    execute_from(plan, site, None)
 }
 
 /// [`execute`], taking each pinned commit and download held by `bundle` from
 /// it instead of the network. What it does not hold is fetched as ever.
 pub fn execute_from(
     plan: &Plan,
-    install_root: &Path,
+    site: &Site,
     bundle: Option<&crate::bundle::Bundle>,
 ) -> Res<ExecReport> {
     let packs = |commit: gix::ObjectId| bundle.map_or(&[][..], |b| b.packs(&commit.to_string()));
@@ -680,7 +682,7 @@ pub fn execute_from(
     // with O_NOFOLLOW and unlinks on the collision), so a changed file
     // becomes the copy's own and an unchanged one stays a link. A download
     // replaces its file by rename; a system tool (svn) writes in place.
-    let cow = crate::cow::Cow::at(install_root)?;
+    let cow = site.cow()?;
 
     let (progress, renderer) = crate::manifest::setup_prodash_with(
         Some(crate::manifest::progress_level_filter(PROGRESS_MAX_LEVEL)),
@@ -926,16 +928,16 @@ pub fn execute_from(
                         );
                         let bundled = bundle.and_then(|b| b.download(&download::component_url(c)?));
                         line.phase(if bundled.is_some() { "copying" } else { "downloading" });
-                        let outcome = download::download_component(install_root, c, bundled, &mut line, &cow);
+                        let outcome = download::download_component(site, c, bundled, &mut line, &cow);
                         let mut report = report.lock().expect("fetch report poisoned");
                         match outcome {
                             // Kept as it was: nothing happened, so the line leaves nothing.
                             Ok(download::Downloaded { path, fetched: false, sha256 }) => {
-                                report.download_sums.push((download_key(install_root, &path), sha256));
+                                report.download_sums.push((download_key(site, &path), sha256));
                                 report.downloads.push(path)
                             }
                             Ok(download::Downloaded { path, fetched: true, sha256 }) => {
-                                report.download_sums.push((download_key(install_root, &path), sha256));
+                                report.download_sums.push((download_key(site, &path), sha256));
                                 let size = crate::progress::bytes(prodash::Count::step(&line));
                                 let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
                                 // The line is already named for the
@@ -1011,8 +1013,8 @@ pub fn execute_from(
             return Err(Interrupted::with(report, rest.chain(after_externals())));
         }
         // A system tool writes in its checkout in place.
-        let reified = cow.reify(&install_root.join(&c.target), &gix::interrupt::IS_INTERRUPTED, &|| ());
-        if let Err(e) = reified.and_then(|_| external::fetch_external(install_root, c)) {
+        let reified = cow.reify(&site.target(&c.target), &gix::interrupt::IS_INTERRUPTED, &|| ());
+        if let Err(e) = reified.and_then(|_| external::fetch_external(site, c)) {
             report.failures.push(Failure { what: c.checkout.clone(), error: format!("{e:#}") });
         }
     }
@@ -1029,7 +1031,7 @@ pub fn execute_from(
     let mut links: Vec<&Component> = plan.links.iter().collect();
     links.sort_by_key(|c| c.target.contains("..") || c.checkout.contains(".."));
     let link_span = crate::timing::span("link pass");
-    let pass = link::LinkPass::new(install_root, &plan.root);
+    let pass = link::LinkPass::new(site, &plan.root);
     for (i, c) in links.iter().enumerate() {
         // Ctrl-C: the links not yet made are failures, like the components
         // never fetched above, and nothing further runs (no settle pass).
@@ -1062,7 +1064,7 @@ pub fn execute_from(
             let rest = plan.libraries[i..].iter().map(|p| (p.label(), "Interrupted before this library was placed"));
             return Err(Interrupted::with(report, rest));
         }
-        match library::place(&clones_done, install_root, &plan.root, p, &failed, &unplaced) {
+        match library::place(&clones_done, site, &plan.root, p, &failed, &unplaced) {
             Ok(outcome) => report.links.push((p.label(), outcome)),
             Err(e) => {
                 unplaced.insert(p.repo.clone());
@@ -1079,7 +1081,7 @@ pub fn execute_from(
     let repos: Vec<(String, std::path::PathBuf)> = report
         .repos
         .iter()
-        .map(|r| (r.repo.clone(), install_root.join(&plan.root).join("repos").join(&r.repo)))
+        .map(|r| (r.repo.clone(), site.repos(&plan.root).join(&r.repo)))
         .collect();
     settle_indexes(&repos);
 
@@ -1108,7 +1110,7 @@ fn settle_indexes(repos: &[(String, std::path::PathBuf)]) {
     }
 }
 
-/// `<install_root>/.cactup/fetch-state.toml` — the per-repo record of what
+/// `fetch-state.toml` ([`Site::fetch_state_path`]) — the per-repo record of what
 /// cactup itself fetched (URL, branch, resolved HEAD). Prune only ever
 /// removes repos this file (or the current thornlist) accounts for, and it
 /// is the input a future rebuild-decision hookup will diff (§7.5).
@@ -1157,22 +1159,28 @@ pub static FETCH_STATE: Format<Toml> = Format {
     replace_whole: &[],
 };
 
-impl FetchState {
-    fn path(install_root: &Path) -> PathBuf {
-        install_root.join(".cactup").join("fetch-state.toml")
-    }
+/// `fetch-state.toml` in an installation's directory of records.
+pub(crate) fn fetch_state_in(cactup_dir: &Path) -> PathBuf {
+    cactup_dir.join("fetch-state.toml")
+}
 
+impl FetchState {
     /// `Ok(None)` when no fetch has ever recorded state (pre-existing
     /// installations) — callers must treat that as "no record", never as
     /// "nothing was fetched by cactup".
-    pub fn read(install_root: &Path) -> Res<Option<FetchState>> {
-        format::read(&Self::path(install_root), &FETCH_STATE)
+    pub fn read(site: &Site) -> Res<Option<FetchState>> {
+        Self::read_at(&site.fetch_state_path())
+    }
+
+    /// [`FetchState::read`] of the file `path`, for [`Installation::fetch_state`](crate::installation::Installation::fetch_state).
+    pub(crate) fn read_at(path: &Path) -> Res<Option<FetchState>> {
+        format::read(path, &FETCH_STATE)
     }
 
     /// Merge `records` over the existing state (repos not touched by this
     /// fetch keep their previous record) and write atomically.
-    pub fn record(install_root: &Path, records: &FetchRecords) -> Res<()> {
-        let mut state = Self::read(install_root)?.unwrap_or_default();
+    pub fn record(site: &Site, records: &FetchRecords) -> Res<()> {
+        let mut state = Self::read(site)?.unwrap_or_default();
         for (key, sum) in &records.downloads {
             state.downloads.insert(key.clone(), sum.clone());
         }
@@ -1191,7 +1199,7 @@ impl FetchState {
         // each named by its key (a repo name may hold a dot).
         let whole: Vec<Vec<String>> =
             records.repos.iter().map(|(repo, _)| vec!["repos".to_owned(), repo.clone()]).collect();
-        format::write_replacing_keys(&Self::path(install_root), &state, &FETCH_STATE, &whole)
+        format::write_replacing_keys(&site.fetch_state_path(), &state, &FETCH_STATE, &whole)
     }
 }
 
@@ -1251,11 +1259,11 @@ pub(crate) fn committed(state: &str) -> &str {
 /// what let a repo whose `.git` was replaced by a hand-built variant report
 /// as "matches what this config was built from".
 pub fn source_heads(
-    install_root: &Path,
+    site: &Site,
     list: &Thornlist,
     progress: &mut prodash::tree::Item,
 ) -> Res<Result<SourceHeads, NoSources>> {
-    let repos_dir = install_root.join(list.root()).join("repos");
+    let repos_dir = site.repos(list.root());
     let mut out = SourceHeads::default();
     let mut seen = std::collections::BTreeSet::new();
     let mut repos: Vec<String> = Vec::new();
@@ -1287,7 +1295,7 @@ pub fn source_heads(
     // base's flesh after a flesh package took its place. That repo is probed
     // even when the list does not name it.
     let repos_real = std::fs::canonicalize(&repos_dir).ok();
-    let makefile = install_root.join(list.root()).join("Makefile");
+    let makefile = site.tree(list.root()).join("Makefile");
     if let Some(repo) = crate::thornlist::repo_behind(&makefile, &repos_dir, repos_real.as_deref())
         && repos_dir.join(&repo).is_dir()
     {
@@ -1412,12 +1420,12 @@ impl std::fmt::Display for NoSources {
 /// failure into [`NoSources::Unparseable`] so every caller reports it the
 /// same way. `Err` only on interrupt (§2.4).
 pub fn probe_sources(
-    install_root: &Path,
+    site: &Site,
     cactus_root: &Path,
     processed_thornlist: &str,
 ) -> Res<Result<SourceHeads, NoSources>> {
-    match crate::thornlist::parse_config_list(processed_thornlist, install_root, cactus_root)? {
-        Ok(list) => source_heads_with_progress(install_root, &list),
+    match crate::thornlist::parse_config_list(processed_thornlist, site, cactus_root)? {
+        Ok(list) => source_heads_with_progress(site, &list),
         Err(why) => Ok(Err(NoSources::Unparseable(why))),
     }
 }
@@ -1428,12 +1436,12 @@ pub fn probe_sources(
 /// initial delay means a tree that probes quickly never flashes a bar, and
 /// on a non-tty stderr (job logs, pipes) there is no renderer at all.
 pub fn source_heads_with_progress(
-    install_root: &Path,
+    site: &Site,
     list: &Thornlist,
 ) -> Res<Result<SourceHeads, NoSources>> {
     let (progress, renderer) = crate::manifest::setup_prodash_if_tty();
     let mut probing = progress.add_child("probe sources");
-    let result = source_heads(install_root, list, &mut probing);
+    let result = source_heads(site, list, &mut probing);
     drop(probing);
     if let Some(renderer) = renderer {
         renderer.shutdown_and_wait();
@@ -1460,8 +1468,7 @@ pub(crate) fn is_flesh(root: &str, c: &Component) -> bool {
         && matches!(c.checkout.as_str(), "Makefile" | "lib" | "src")
 }
 
-/// Classify every component of `list` against the tree at `install_root`
-/// (the directory that contains `<root>/`, i.e. the installation root).
+/// Classify every component of `list` against the tree at `site`.
 /// Read-only; the network is never touched. `progress` is init'ed to the
 /// repo count once the group map is built, then incremented as each repo's
 /// probe — a plain gix status walk — finishes. The probes run on the
@@ -1476,8 +1483,8 @@ fn source_label(branch: Option<&str>, commit: Option<&str>) -> String {
     }
 }
 
-pub fn plan(list: &Thornlist, install_root: &Path, progress: &mut prodash::tree::Item) -> Res<Plan> {
-    plan_only(list, install_root, progress, None)
+pub fn plan(list: &Thornlist, site: &Site, progress: &mut prodash::tree::Item) -> Res<Plan> {
+    plan_only(list, site, progress, None)
 }
 
 /// [`plan`], with the clones probed and planned limited to `only` (when
@@ -1485,12 +1492,12 @@ pub fn plan(list: &Thornlist, install_root: &Path, progress: &mut prodash::tree:
 /// list is still checked whole (sources, placements).
 pub fn plan_only(
     list: &Thornlist,
-    install_root: &Path,
+    site: &Site,
     progress: &mut prodash::tree::Item,
     only: Option<&BTreeSet<&str>>,
 ) -> Res<Plan> {
     let root = list.root().to_owned();
-    let repos_dir = install_root.join(&root).join("repos");
+    let repos_dir = site.repos(&root);
 
     // Group git components by repo directory; the repo, not the thorn, is
     // the unit of fetching and of dirtiness.
@@ -1616,7 +1623,7 @@ pub fn plan_only(
     // The last-fetch record: a repo sitting on the branch cactup itself put
     // it on (e.g. after `refetch --release A` then `--release B`) is not a
     // user branch switch and must not demand a force flag.
-    let fetch_state = FetchState::read(install_root)?;
+    let fetch_state = FetchState::read(site)?;
 
     progress.init(Some(git_groups.len()), Some(prodash::unit::label("repos")));
 
@@ -1843,7 +1850,7 @@ pub(crate) mod tests {
         }
         let list = crate::thornlist::parse(LIST).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("test probe");
-        let got = source_heads(root, &list, &mut progress).unwrap().unwrap();
+        let got = source_heads(&Site::of_home(root), &list, &mut progress).unwrap().unwrap();
 
         // The flesh is `core` here: it is the section checking Makefile/lib/src
         // straight into the Cactus root. simfactory2 also targets the root but
@@ -1861,7 +1868,7 @@ pub(crate) mod tests {
         // manual checkout, looks like from the build's point of view.
         let before = got.heads["core"].clone();
         git::testrepo::commit(&repos.join("core"), "second");
-        let after = source_heads(root, &list, &mut progress).unwrap().unwrap();
+        let after = source_heads(&Site::of_home(root), &list, &mut progress).unwrap().unwrap();
         assert_ne!(after.heads["core"], before);
         assert_eq!(after.heads["cactusbase"], got.heads["cactusbase"], "untouched repos hold still");
     }
@@ -1885,7 +1892,7 @@ pub(crate) mod tests {
         // Stand a hand-built variant in for the checkout: same directory, same
         // files, no `.git/`.
         std::fs::remove_dir_all(repos.join("cactusbase/.git")).unwrap();
-        let got = source_heads(root, &list, &mut progress).unwrap().unwrap();
+        let got = source_heads(&Site::of_home(root), &list, &mut progress).unwrap().unwrap();
         assert!(!got.heads.contains_key("cactusbase"), "no state can be invented for it");
         assert_eq!(got.unreadable.iter().cloned().collect::<Vec<_>>(), vec!["cactusbase".to_string()]);
         assert!(got.missing.is_empty());
@@ -1893,7 +1900,7 @@ pub(crate) mod tests {
         // Removed outright: `missing` rather than `unreadable`, so the report
         // can say which of the two happened.
         std::fs::remove_dir_all(repos.join("cactusbase")).unwrap();
-        let got = source_heads(root, &list, &mut progress).unwrap().unwrap();
+        let got = source_heads(&Site::of_home(root), &list, &mut progress).unwrap().unwrap();
         assert!(got.unreadable.is_empty());
         assert_eq!(got.missing.iter().cloned().collect::<Vec<_>>(), vec!["cactusbase".to_string()]);
     }
@@ -1905,7 +1912,7 @@ pub(crate) mod tests {
         // No repos on disk at all: no information, which callers must not read
         // as "nothing changed".
         let mut progress = prodash::tree::Root::new().add_child("test probe");
-        let why = source_heads(tmp.path(), &list, &mut progress).unwrap().unwrap_err();
+        let why = source_heads(&Site::of_home(tmp.path()), &list, &mut progress).unwrap().unwrap_err();
         assert!(matches!(why, NoSources::NoneOnDisk { .. }), "{why:?}");
         // The message names where it looked, and that the directory is not
         // there at all: the clue to a `!DEFINE ROOT` mismatch.
@@ -1915,7 +1922,7 @@ pub(crate) mod tests {
 
         // Neither a CRL list nor a plain ThornList: the reason names the line.
         let junk =
-            probe_sources(tmp.path(), &tmp.path().join("Cactus"), "not a thornlist\n").unwrap().unwrap_err();
+            probe_sources(&Site::of_home(tmp.path()), &tmp.path().join("Cactus"), "not a thornlist\n").unwrap().unwrap_err();
         assert!(matches!(junk, NoSources::Unparseable(_)), "{junk:?}");
         assert!(junk.to_string().contains("line 1"), "{junk}");
 
@@ -1924,7 +1931,7 @@ pub(crate) mod tests {
         // repos" (it never names any) nor a `!DEFINE ROOT` hint (it has none).
         std::fs::create_dir_all(tmp.path().join("Cactus/arrangements/CactusBase/Boundary")).unwrap();
         let why =
-            probe_sources(tmp.path(), &tmp.path().join("Cactus"), "CactusBase/Boundary\n").unwrap().unwrap_err();
+            probe_sources(&Site::of_home(tmp.path()), &tmp.path().join("Cactus"), "CactusBase/Boundary\n").unwrap().unwrap_err();
         assert!(matches!(why, NoSources::NoLinkedThorns { .. }), "{why:?}");
         assert!(!why.to_string().contains("DEFINE ROOT"), "{why}");
 
@@ -1934,7 +1941,7 @@ pub(crate) mod tests {
         for name in ["core", "cactusbase", "simfactory2"] {
             std::fs::create_dir_all(repos.join(name)).unwrap();
         }
-        let why = source_heads(tmp.path(), &list, &mut progress).unwrap().unwrap_err();
+        let why = source_heads(&Site::of_home(tmp.path()), &list, &mut progress).unwrap().unwrap_err();
         assert!(matches!(why, NoSources::NoneReadable { count: 3, .. }), "{why:?}");
     }
 
@@ -2134,7 +2141,7 @@ pub(crate) mod tests {
         // plan(): must classify `R` as dirty for exactly `RemoteUrlChanged`,
         // never silently fetchable and never some other dirty reason.
         let mut classify = prodash::tree::Root::new().add_child("test plan");
-        let mut plan = plan(&list, &root, &mut classify).unwrap();
+        let mut plan = plan(&list, &Site::of_home(&root), &mut classify).unwrap();
         assert!(plan.git.is_empty(), "a retargeted repo must not be silently fetchable");
         assert_eq!(plan.skipped.len(), 1);
         assert!(
@@ -2156,7 +2163,7 @@ pub(crate) mod tests {
         // `origin` to the fork before `align` ever runs, so the fetch below
         // must land on the fork's tip, not the upstream `origin` still named
         // on disk a moment ago.
-        let report = execute(&plan, &root).unwrap();
+        let report = execute(&plan, &Site::of_home(&root)).unwrap();
         assert!(report.failures.is_empty(), "unexpected failures: {:?}", report.failures);
         assert_eq!(report.repos.len(), 1);
         let result = &report.repos[0];
@@ -2202,9 +2209,9 @@ pub(crate) mod tests {
             .unwrap();
             let c = &list.components()[0];
             let path = tmp.path().join(&c.target).join("zlib.tgz");
-            let records = FetchRecords { repos: Vec::new(), downloads: vec![(download_key(tmp.path(), &path), "f".repeat(64))] };
-            FetchState::record(tmp.path(), &records).unwrap();
-            assert_eq!(download_hashes(tmp.path(), &list).unwrap().get("zlib").map(String::as_str), Some(&*"f".repeat(64)), "{target}");
+            let records = FetchRecords { repos: Vec::new(), downloads: vec![(download_key(&Site::of_home(tmp.path()), &path), "f".repeat(64))] };
+            FetchState::record(&Site::of_home(tmp.path()), &records).unwrap();
+            assert_eq!(download_hashes(&Site::of_home(tmp.path()), &list).unwrap().get("zlib").map(String::as_str), Some(&*"f".repeat(64)), "{target}");
         }
     }
 
@@ -2327,7 +2334,7 @@ pub(crate) mod tests {
     fn plan_for(list_src: &str, install_root: &Path) -> Plan {
         let list = crate::thornlist::parse(list_src).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        plan(&list, install_root, &mut progress).unwrap()
+        plan(&list, &Site::of_home(install_root), &mut progress).unwrap()
     }
 
     /// After a successful `execute()` of an [`et_shaped_thornlist`] plan:
@@ -2429,21 +2436,21 @@ pub(crate) mod tests {
         };
         let planned = |list: &Thornlist| {
             let mut progress = prodash::tree::Root::new().add_child("test plan");
-            plan(list, &root, &mut progress).unwrap()
+            plan(list, &Site::of_home(&root), &mut progress).unwrap()
         };
         let p = planned(&list(true));
-        let report = execute(&p, &root).unwrap();
+        let report = execute(&p, &Site::of_home(&root)).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
-        FetchState::record(&root, &report.records()).unwrap();
+        FetchState::record(&Site::of_home(&root), &report.records()).unwrap();
         assert_eq!(git::default_branch(&repo_dir), None, "a clone made pinned knows no remote branch");
 
         let p = planned(&list(false));
         assert!(matches!(p.git[0].action, GitAction::Align), "{:?}", p.git);
         assert_eq!(p.git[0].branch.as_deref(), Some(branch.as_str()));
-        let report = execute(&p, &root).unwrap();
+        let report = execute(&p, &Site::of_home(&root)).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         assert_eq!(git::head_of(&repo_dir).unwrap(), (branch.clone(), tip));
-        FetchState::record(&root, &report.records()).unwrap();
+        FetchState::record(&Site::of_home(&root), &report.records()).unwrap();
 
         // A detached HEAD the user made, forced: a branch resolved all the same.
         let mut progress = prodash::tree::Root::new().add_child("test checkout");
@@ -2489,10 +2496,10 @@ pub(crate) mod tests {
             crate::thornlist::parse(&format!("!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n{}", sections(url, pinned))).unwrap()
         };
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        let p = plan(&list(&local, true), &root, &mut progress).unwrap();
-        let report = execute(&p, &root).unwrap();
+        let p = plan(&list(&local, true), &Site::of_home(&root), &mut progress).unwrap();
+        let report = execute(&p, &Site::of_home(&root)).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
-        FetchState::record(&root, &report.records()).unwrap();
+        FetchState::record(&Site::of_home(&root), &report.records()).unwrap();
         for i in 0..n {
             git::set_origin_url(&root.join(format!("Cactus/repos/R{i}")), url).unwrap();
         }
@@ -2514,7 +2521,7 @@ pub(crate) mod tests {
         let (root, list) = clones_made_pinned(tmp.path(), 8, &url);
         let started = std::time::Instant::now();
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        let p = plan(&list, &root, &mut progress).unwrap();
+        let p = plan(&list, &Site::of_home(&root), &mut progress).unwrap();
         let took = started.elapsed();
         assert_eq!(p.git.len(), 8, "{:?}", p.skipped);
         for g in &p.git {
@@ -2537,7 +2544,7 @@ pub(crate) mod tests {
         let (root, list) = clones_made_pinned(tmp.path(), 3, &url);
         let started = std::time::Instant::now();
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        let p = plan_only(&list, &root, &mut progress, Some(&BTreeSet::new())).unwrap();
+        let p = plan_only(&list, &Site::of_home(&root), &mut progress, Some(&BTreeSet::new())).unwrap();
         assert!(p.git.is_empty() && p.skipped.is_empty(), "{p:?}");
         assert!(started.elapsed() < std::time::Duration::from_millis(800), "{:?}", started.elapsed());
     }
@@ -2567,7 +2574,7 @@ pub(crate) mod tests {
         });
         let started = std::time::Instant::now();
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        let e = plan(&list, &root, &mut progress).unwrap_err();
+        let e = plan(&list, &Site::of_home(&root), &mut progress).unwrap_err();
         assert!(format!("{e:#}").to_lowercase().contains("interrupted"), "{e:#}");
         assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
     }
@@ -2580,7 +2587,7 @@ pub(crate) mod tests {
             .collect();
         let list = crate::thornlist::parse(&format!("!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n{sections}")).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        plan(&list, root, &mut progress).unwrap()
+        plan(&list, &Site::of_home(root), &mut progress).unwrap()
     }
 
     /// A remote that accepts the connection and never answers fails each
@@ -2595,7 +2602,7 @@ pub(crate) mod tests {
         let url = stalling_remote("r");
         let (root, list) = clones_made_pinned(tmp.path(), 2, &url);
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        let mut p = plan(&list, &root, &mut progress).unwrap();
+        let mut p = plan(&list, &Site::of_home(&root), &mut progress).unwrap();
         assert!(p.git.iter().all(|g| matches!(g.action, GitAction::Align)), "{:?}", p.git);
         // As if the asks had failed some other way: the aligns' fetches are
         // tried (one whose ask went silent is not, see below).
@@ -2604,7 +2611,7 @@ pub(crate) mod tests {
         }
         p.git.extend(fresh_clones(&root, 2, &url).git);
         let started = std::time::Instant::now();
-        let report = execute(&p, &root).unwrap();
+        let report = execute(&p, &Site::of_home(&root)).unwrap();
         let took = started.elapsed();
         assert_eq!(report.failures.len(), 4, "{:?}", report.failures);
         for f in &report.failures {
@@ -2641,7 +2648,7 @@ pub(crate) mod tests {
         let root = tmp.path().join("install");
         let p = fresh_clones(&root, 3, &url);
         let fetching = std::thread::spawn(move || {
-            let report = execute(&p, &root);
+            let report = execute(&p, &Site::of_home(&root));
             (report, std::time::Instant::now())
         });
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -2744,8 +2751,8 @@ pub(crate) mod tests {
         let (before, at) = git::head_of(&dir).unwrap();
         assert_eq!(before, git::DETACHED);
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        let p = plan(&list, &root, &mut progress).unwrap();
-        let report = execute(&p, &root).unwrap();
+        let p = plan(&list, &Site::of_home(&root), &mut progress).unwrap();
+        let report = execute(&p, &Site::of_home(&root)).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         let (branch, now) = git::head_of(&dir).unwrap();
         assert_ne!(branch, git::DETACHED);
@@ -2797,13 +2804,13 @@ pub(crate) mod tests {
         let dir = root.join("Cactus/repos/R0");
         let before = git::head_of(&dir).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        let mut p = plan(&list, &root, &mut progress).unwrap();
+        let mut p = plan(&list, &Site::of_home(&root), &mut progress).unwrap();
         // What `unanswered` makes of a remote that did not say its default.
         let window = git::AskWindow::from(std::time::Instant::now(), std::time::Duration::ZERO);
         let e = git::ask_remote_default_branch(&local, window).unwrap_err();
         let follow = unanswered(Some("v1.0.0".into()), &e);
         (p.git[0].branch, p.git[0].note, p.git[0].unasked) = (follow.branch, follow.note, follow.unasked);
-        let report = execute(&p, &root).unwrap();
+        let report = execute(&p, &Site::of_home(&root)).unwrap();
         assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
         let error = &report.failures[0].error;
         let plain = format!(
@@ -2817,7 +2824,7 @@ pub(crate) mod tests {
         // With no label to go back to, the plain words would be wrong: the
         // fetch's error and the note, as before.
         p.git[0].branch = None;
-        let report = execute(&p, &root).unwrap();
+        let report = execute(&p, &Site::of_home(&root)).unwrap();
         let error = &report.failures[0].error;
         assert!(error.starts_with("No branch to put R0 on") && error.contains("default branch is unknown"), "{error}");
         assert!(!error.contains("left as it was"), "{error}");
@@ -2835,10 +2842,10 @@ pub(crate) mod tests {
         let (root, list) = clones_made_pinned(tmp.path(), 3, &url);
         let before = git::head_of(&root.join("Cactus/repos/R0")).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        let p = plan(&list, &root, &mut progress).unwrap();
+        let p = plan(&list, &Site::of_home(&root), &mut progress).unwrap();
         assert!(p.git.iter().all(|g| g.unasked.as_ref().is_some_and(|u| u.silent)), "{:?}", p.git);
         let started = std::time::Instant::now();
-        let report = execute(&p, &root).unwrap();
+        let report = execute(&p, &Site::of_home(&root)).unwrap();
         assert_eq!(report.failures.len(), 3, "{:?}", report.failures);
         for f in &report.failures {
             let plain = format!(
@@ -3023,12 +3030,12 @@ pub(crate) mod tests {
         };
         let planned = |list: &Thornlist| {
             let mut progress = prodash::tree::Root::new().add_child("test plan");
-            plan(list, &root, &mut progress).unwrap()
+            plan(list, &Site::of_home(&root), &mut progress).unwrap()
         };
         let p = planned(&list(&url, Some("develop")));
-        let report = execute(&p, &root).unwrap();
+        let report = execute(&p, &Site::of_home(&root)).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
-        FetchState::record(&root, &report.records()).unwrap();
+        FetchState::record(&Site::of_home(&root), &report.records()).unwrap();
         // The clone knows the remote's default (main), as a full clone would.
         let mut clone = gix::open(&repo_dir).unwrap();
         let _ = clone.committer_or_set_generic_fallback();
@@ -3060,7 +3067,7 @@ pub(crate) mod tests {
         assert!(matches!(skipped.skipped[0].reason, DirtyReason::RemoteUrlChanged { .. }));
         skipped.force().unwrap();
         assert_eq!(skipped.git[0].branch.as_deref(), Some("trunk"), "the new remote's default");
-        let report = execute(&skipped, &root).unwrap();
+        let report = execute(&skipped, &Site::of_home(&root)).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         assert_eq!(git::head_of(&repo_dir).unwrap(), ("trunk".to_owned(), t1));
     }
@@ -3092,10 +3099,10 @@ pub(crate) mod tests {
         };
         let fetch = |branch: &str| {
             let mut progress = prodash::tree::Root::new().add_child("test plan");
-            let p = plan(&list(branch), &root, &mut progress).unwrap();
-            let report = execute(&p, &root).unwrap();
+            let p = plan(&list(branch), &Site::of_home(&root), &mut progress).unwrap();
+            let report = execute(&p, &Site::of_home(&root)).unwrap();
             assert!(report.failures.is_empty(), "{:?}", report.failures);
-            FetchState::record(&root, &report.records()).unwrap();
+            FetchState::record(&Site::of_home(&root), &report.records()).unwrap();
             report
         };
         let (main, _) = git::head_of(&upstream).unwrap();
@@ -3130,7 +3137,7 @@ pub(crate) mod tests {
         let r = &report.repos[0];
         assert!(r.warning.as_deref().is_some_and(|w| w.contains("upstream could not be set")), "{r:?}");
         assert_eq!(git::head_of(&dir).unwrap().0, "other", "the checkout stands");
-        let state = FetchState::read(&root).unwrap().unwrap();
+        let state = FetchState::read(&Site::of_home(&root)).unwrap().unwrap();
         assert_eq!(state.repos["R"].branch.as_deref(), Some("other"), "and its record is written");
     }
 
@@ -3172,10 +3179,10 @@ pub(crate) mod tests {
         };
         let fetch = |list: &Thornlist| {
             let mut progress = prodash::tree::Root::new().add_child("test plan");
-            let planned = plan(list, &root, &mut progress).unwrap();
-            let report = execute(&planned, &root).unwrap();
+            let planned = plan(list, &Site::of_home(&root), &mut progress).unwrap();
+            let report = execute(&planned, &Site::of_home(&root)).unwrap();
             assert!(report.failures.is_empty(), "{:?}", report.failures);
-            FetchState::record(&root, &report.records()).unwrap();
+            FetchState::record(&Site::of_home(&root), &report.records()).unwrap();
             (planned, report)
         };
         let content = || std::fs::read_to_string(repo_dir.join("v")).unwrap();
@@ -3185,7 +3192,7 @@ pub(crate) mod tests {
         assert!(matches!(planned.git[0].action, GitAction::Clone));
         assert_eq!(git::head_of(&repo_dir).unwrap(), (git::DETACHED.to_owned(), c2));
         assert_eq!(content(), "2\n");
-        let recorded = FetchState::read(&root).unwrap().unwrap();
+        let recorded = FetchState::read(&Site::of_home(&root)).unwrap().unwrap();
         assert_eq!(recorded.repos["R"].commit.as_deref(), Some(c2.to_string().as_str()));
 
         // Upstream moves on, and is then unreachable: a refetch of the same
@@ -3209,7 +3216,7 @@ pub(crate) mod tests {
         let (planned, _) = fetch(&list(None));
         assert!(matches!(planned.git[0].action, GitAction::Align));
         assert_eq!(git::head_of(&repo_dir).unwrap().0, branch);
-        assert_eq!(FetchState::read(&root).unwrap().unwrap().repos["R"].commit, None);
+        assert_eq!(FetchState::read(&Site::of_home(&root)).unwrap().unwrap().repos["R"].commit, None);
         assert_eq!(content(), "4\n");
 
         // A detached HEAD the user made is theirs: skipped, never moved. (A
@@ -3217,9 +3224,9 @@ pub(crate) mod tests {
         let mut progress = prodash::tree::Root::new().add_child("test checkout");
         git::pin(&repo_dir, None, c1, false, &[], &mut progress).unwrap();
         let tip = RepoRecord { url: url.clone(), branch: Some(branch.clone()), head: c3.to_string(), commit: None };
-        FetchState::record(&root, &FetchRecords { repos: vec![("R".to_owned(), tip)], downloads: Vec::new() }).unwrap();
+        FetchState::record(&Site::of_home(&root), &FetchRecords { repos: vec![("R".to_owned(), tip)], downloads: Vec::new() }).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        let mut skipped = plan(&list(Some(&c3)), &root, &mut progress).unwrap();
+        let mut skipped = plan(&list(Some(&c3)), &Site::of_home(&root), &mut progress).unwrap();
         assert!(skipped.git.is_empty());
         assert!(matches!(skipped.skipped[0].reason, DirtyReason::DetachedHead(id) if id == c1));
         // Forcing it pins it all the same.
@@ -3296,7 +3303,7 @@ pub(crate) mod tests {
             repos: vec![("CarpetX".to_owned(), moved)],
             downloads: vec![("Cactus/dl/data.tar.gz".to_owned(), sum.clone())],
         };
-        FetchState::record(root, &records).unwrap();
+        FetchState::record(&Site::of_home(root), &records).unwrap();
 
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.starts_with("schema = 1\n"), "{text}");
@@ -3310,17 +3317,17 @@ pub(crate) mod tests {
         // A newer file: refused, byte for byte as it was.
         let newer = text.replacen("schema = 1", "schema = 2", 1);
         std::fs::write(&file, &newer).unwrap();
-        let err = format!("{:#}", FetchState::record(root, &records).unwrap_err());
+        let err = format!("{:#}", FetchState::record(&Site::of_home(root), &records).unwrap_err());
         assert!(err.contains("upgrade cactup") && err.contains("fetch-state.toml"), "{err}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
-        assert!(FetchState::read(root).is_err());
+        assert!(FetchState::read(&Site::of_home(root)).is_err());
     }
 
     /// A first fetch (no file yet) writes `schema` too.
     #[test]
     fn a_first_record_writes_the_schema_key() {
         let tmp = tempfile::tempdir().unwrap();
-        FetchState::record(tmp.path(), &FetchRecords { repos: Vec::new(), downloads: Vec::new() }).unwrap();
+        FetchState::record(&Site::of_home(tmp.path()), &FetchRecords { repos: Vec::new(), downloads: Vec::new() }).unwrap();
         let text = std::fs::read_to_string(tmp.path().join(".cactup/fetch-state.toml")).unwrap();
         assert!(text.starts_with("schema = 1\n"), "{text}");
     }
@@ -3371,7 +3378,7 @@ pub(crate) mod tests {
         let list_src = et_shaped_thornlist(&sources, "MyTree");
 
         let plan = plan_for(&list_src, &install_root);
-        let report = execute(&plan, &install_root).unwrap();
+        let report = execute(&plan, &Site::of_home(&install_root)).unwrap();
         assert!(report.failures.is_empty(), "unexpected failures: {:?}", report.failures);
 
         assert!(install_root.join("MyTree/repos/core").is_dir());
@@ -3403,7 +3410,7 @@ pub(crate) mod tests {
         let plan = plan_for(&et_shaped_thornlist(&tmp.path().join("sources"), "Cactus"), &install_root);
         assert!(!plan.links.is_empty());
         AFTER_POOL.with(|h| h.set(Some(|| gix::interrupt::IS_INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst))));
-        let result = execute(&plan, &install_root);
+        let result = execute(&plan, &Site::of_home(&install_root));
         AFTER_POOL.with(|h| h.set(None));
         let e = result.unwrap_err();
         assert_eq!(format!("{e:#}"), "Interrupted");
@@ -3430,7 +3437,7 @@ pub(crate) mod tests {
         let list_src = et_shaped_thornlist(&sources, "Cactus");
 
         let plan = plan_for(&list_src, &install_root);
-        let report = execute(&plan, &install_root).unwrap();
+        let report = execute(&plan, &Site::of_home(&install_root)).unwrap();
         assert!(report.failures.is_empty(), "unexpected failures: {:?}", report.failures);
 
         assert_tree_lands_under_root(&install_root, "Cactus");
@@ -3448,7 +3455,7 @@ pub(crate) mod tests {
         let list_src = et_shaped_thornlist(&sources, "a/b");
 
         let plan = plan_for(&list_src, &install_root);
-        let report = execute(&plan, &install_root).unwrap();
+        let report = execute(&plan, &Site::of_home(&install_root)).unwrap();
         assert!(report.failures.is_empty(), "unexpected failures: {:?}", report.failures);
 
         assert_tree_lands_under_root(&install_root, "a/b");
