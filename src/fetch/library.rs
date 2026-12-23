@@ -38,6 +38,7 @@
 //! link [`place`] makes.
 
 use super::link::LinkOutcome;
+use super::Site;
 use crate::thornlist::{Component, Thornlist};
 use crate::Res;
 use anyhow::{anyhow, bail, Context};
@@ -580,8 +581,8 @@ impl ClonesDone {
 }
 
 /// `repos/` canonicalized and held open, with its path for messages.
-fn open_repos(install_root: &Path, root: &str) -> Res<(PathBuf, OwnedFd)> {
-    let repos = install_root.join(root).join("repos");
+fn open_repos(site: &Site, root: &str) -> Res<(PathBuf, OwnedFd)> {
+    let repos = site.repos(root);
     let repos = std::fs::canonicalize(&repos)
         .with_context(|| format!("No repos directory at '{}'", repos.display()))?;
     let fd =
@@ -613,19 +614,19 @@ fn open_repos(install_root: &Path, root: &str) -> Res<(PathBuf, OwnedFd)> {
 /// is taken away again.
 pub fn place(
     _clones_done: &ClonesDone,
-    install_root: &Path,
+    site: &Site,
     root: &str,
     p: &Placement,
     failed: &BTreeSet<String>,
     unplaced: &BTreeSet<String>,
 ) -> Res<LinkOutcome> {
-    place_between(install_root, root, p, failed, unplaced, &|| {})
+    place_between(site, root, p, failed, unplaced, &|| {})
 }
 
 /// [`place`], calling `between` after every check and before the first
 /// write: the window a race would use, for a test to use it.
 fn place_between(
-    install_root: &Path,
+    site: &Site,
     root: &str,
     p: &Placement,
     failed: &BTreeSet<String>,
@@ -654,7 +655,7 @@ fn place_between(
         );
     }
 
-    let (repos, repos_fd) = open_repos(install_root, root)?;
+    let (repos, repos_fd) = open_repos(site, root)?;
     let dependent_dir = repos.join(&p.dependent);
     let dependent = check_clone(
         &dependent_dir,
@@ -785,7 +786,7 @@ impl Dropped {
 /// a note: removing nothing is always safe, and the link pass refuses a
 /// target that would resolve outside the installation through anything left.
 pub fn unplace(
-    install_root: &Path,
+    site: &Site,
     root: &str,
     dependent: &str,
     into: &str,
@@ -803,7 +804,7 @@ pub fn unplace(
     };
     let parts: Vec<&str> = into.split('/').collect();
     let (name, on_the_way) = parts.split_last().expect("check_into: not empty");
-    let Ok((repos, repos_fd)) = open_repos(install_root, root) else { return Ok(done) };
+    let Ok((repos, repos_fd)) = open_repos(site, root) else { return Ok(done) };
     let dependent_dir = repos.join(dependent);
     let target = dependent_dir.join(into);
     let dependent_fd = match kind_at(&repos_fd, dependent, &dependent_dir)? {
@@ -869,10 +870,10 @@ pub fn unplace(
 /// Put back what [`unplace`] took away: the link (when the way to it is
 /// still there, by descriptor, never replacing anything) and the exclude
 /// lines. For a command that dropped placements and then failed.
-fn replace(install_root: &Path, root: &str, d: &Dropped) -> Res<()> {
+fn replace(site: &Site, root: &str, d: &Dropped) -> Res<()> {
     let parts: Vec<&str> = d.into.split('/').collect();
     let (name, on_the_way) = parts.split_last().expect("checked when dropped");
-    let (repos, repos_fd) = open_repos(install_root, root)?;
+    let (repos, repos_fd) = open_repos(site, root)?;
     let dependent_dir = repos.join(&d.dependent);
     let dependent_fd = open_dir_at(&repos_fd, &d.dependent)
         .map_err(|e| anyhow!(e).context(format!("Failed to open '{}'", dependent_dir.display())))?;
@@ -933,11 +934,11 @@ impl Unplacing {
 
     /// Put everything back, for a command that failed after dropping: what
     /// cannot be put back is said, with the command that restores it.
-    pub fn restore(&self, install_root: &Path) -> Vec<String> {
+    pub fn restore(&self, site: &Site) -> Vec<String> {
         let mut problems = Vec::new();
         for d in self.dropped.iter().filter(|d| d.link_removed || d.exclude_removed) {
-            if let Err(e) = replace(install_root, &self.root, d) {
-                let link = install_root.join(&self.root).join("repos").join(&d.dependent).join(&d.into);
+            if let Err(e) = replace(site, &self.root, d) {
+                let link = site.repos(&self.root).join(&d.dependent).join(&d.into);
                 let text = link_text(d.into.split('/').count(), &d.repo);
                 // `ln -s` into a directory there would make the link inside it.
                 let aside = if std::fs::symlink_metadata(&link).is_ok() {
@@ -965,7 +966,7 @@ impl Unplacing {
 /// leaves the placements as they were; what it cannot undo it prints, with
 /// how.
 pub struct PutBack<'a> {
-    install_root: &'a Path,
+    site: &'a Site,
     unplacing: Unplacing,
     /// The placements this run made (`Created` in its fetch report), as
     /// `(root, dependent, into, repo)`: the only ones an undo takes away.
@@ -976,9 +977,9 @@ pub struct PutBack<'a> {
 impl<'a> PutBack<'a> {
     /// Drop the placements `before` makes and `after` does not
     /// ([`unplace_dropped`]), armed to undo that.
-    pub fn drop_placements(install_root: &'a Path, before: &str, after: &str) -> Res<PutBack<'a>> {
-        let unplacing = unplace_dropped(install_root, before, after)?;
-        Ok(PutBack { install_root, unplacing, made: Vec::new(), armed: true })
+    pub fn drop_placements(site: &'a Site, before: &str, after: &str) -> Res<PutBack<'a>> {
+        let unplacing = unplace_dropped(site, before, after)?;
+        Ok(PutBack { site, unplacing, made: Vec::new(), armed: true })
     }
 
     /// Note the placements `report` says this run created (a link that was
@@ -1009,13 +1010,13 @@ impl<'a> PutBack<'a> {
         self.armed = false;
         let mut problems = Vec::new();
         for (root, dependent, into, repo) in std::mem::take(&mut self.made) {
-            if let Err(e) = unplace(self.install_root, &root, &dependent, &into, &repo, &mut problems) {
+            if let Err(e) = unplace(self.site, &root, &dependent, &into, &repo, &mut problems) {
                 problems.push(format!(
                     "Could not remove {dependent}/{into}, placed by this run: {e:#}"
                 ));
             }
         }
-        problems.extend(self.unplacing.restore(self.install_root));
+        problems.extend(self.unplacing.restore(self.site));
         problems
     }
 }
@@ -1035,18 +1036,18 @@ impl Drop for PutBack<'_> {
 /// left in a dependent would have the next list's sections resolved through
 /// it, and a stale exclude line would hide what the user puts there. A
 /// `before_text` that does not parse places nothing.
-pub fn unplace_dropped(install_root: &Path, before_text: &str, after_text: &str) -> Res<Unplacing> {
+pub fn unplace_dropped(site: &Site, before_text: &str, after_text: &str) -> Res<Unplacing> {
     let Ok(before) = crate::thornlist::parse(before_text) else { return Ok(Unplacing::default()) };
     let after = crate::thornlist::parse(after_text)?;
     let mut out = Unplacing { root: before.root().to_owned(), ..Unplacing::default() };
     for (dependent, into, repo) in dropped(&before, &after) {
-        let done = unplace(install_root, before.root(), &dependent, &into, &repo, &mut out.notes)
+        let done = unplace(site, before.root(), &dependent, &into, &repo, &mut out.notes)
             .with_context(|| format!("{repo} is no longer placed at {dependent}/{into}"));
         match done {
             Ok(d) => out.dropped.push(d),
             Err(e) => {
                 // What was already taken away goes back before the error.
-                let problems = out.restore(install_root);
+                let problems = out.restore(site);
                 return Err(problems.into_iter().fold(e, |e, p| e.context(p)));
             }
         }
@@ -1217,13 +1218,13 @@ mod tests {
         fn fetch(&self, list: &str) -> super::super::ExecReport {
             let list = crate::thornlist::parse(list).unwrap_or_else(|e| panic!("{e:#}\n{list}"));
             let mut progress = prodash::tree::Root::new().add_child("plan");
-            let plan = super::super::plan(&list, &self.install(), &mut progress)
+            let plan = super::super::plan(&list, &Site::of_home(&self.install()), &mut progress)
                 .unwrap_or_else(|e| panic!("{e:#}"));
             assert!(plan.skipped.is_empty(), "nothing is skipped: {:?}", plan.skipped);
-            let report = super::super::execute(&plan, &self.install()).unwrap();
+            let report = super::super::execute(&plan, &Site::of_home(&self.install())).unwrap();
             // As `add` and `refetch` do: the record is what lets the next
             // fetch move a pin cactup itself checked out.
-            super::super::FetchState::record(&self.install(), &report.records()).unwrap();
+            super::super::FetchState::record(&Site::of_home(&self.install()), &report.records()).unwrap();
             report
         }
 
@@ -1231,7 +1232,7 @@ mod tests {
         fn placement(&self, list: &str) -> Placement {
             let list = crate::thornlist::parse(list).unwrap();
             let mut progress = prodash::tree::Root::new().add_child("plan");
-            super::super::plan(&list, &self.install(), &mut progress)
+            super::super::plan(&list, &Site::of_home(&self.install()), &mut progress)
                 .unwrap()
                 .libraries
                 .remove(0)
@@ -1240,7 +1241,7 @@ mod tests {
         fn place(&self, p: &Placement) -> Res<LinkOutcome> {
             place(
                 &ClonesDone::after_the_pool(),
-                &self.install(),
+                &Site::of_home(&self.install()),
                 "Cactus",
                 p,
                 &BTreeSet::new(),
@@ -1320,11 +1321,11 @@ mod tests {
         }
         let list = crate::thornlist::parse(&s.list(&k, &f, &extra)).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        let plan = super::super::plan(&list, &s.install(), &mut progress).unwrap();
+        let plan = super::super::plan(&list, &Site::of_home(&s.install()), &mut progress).unwrap();
         let queue: Vec<&str> = plan.git.iter().map(|g| g.repo.as_str()).collect();
         let behind = queue.iter().position(|r| *r == "KadathThorn").unwrap();
         assert!(behind >= super::super::WORKERS, "the dependent waits for a free worker: {queue:?}");
-        let report = super::super::execute(&plan, &s.install()).unwrap();
+        let report = super::super::execute(&plan, &Site::of_home(&s.install())).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         assert_eq!(outcome(&report, "KadathThorn/src/fuka"), &LinkOutcome::Created);
         assert!(s.repos().join("KadathThorn/src/fuka/src/a.cpp").is_file());
@@ -1388,11 +1389,11 @@ mod tests {
         let list = s.list(&k, &f, &extra);
         let parsed = crate::thornlist::parse(&list).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        let plan = super::super::plan(&parsed, &s.install(), &mut progress).unwrap();
+        let plan = super::super::plan(&parsed, &Site::of_home(&s.install()), &mut progress).unwrap();
         let order: Vec<String> = plan.libraries.iter().map(Placement::label).collect();
         assert_eq!(order, ["KadathThorn/src/fuka", "fuka/external/eigen", "eigen/deps/blas"]);
 
-        let report = super::super::execute(&plan, &s.install()).unwrap();
+        let report = super::super::execute(&plan, &Site::of_home(&s.install())).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         let deepest = s.repos().join("KadathThorn/src/fuka/external/eigen/deps/blas/blas.f");
         assert_eq!(std::fs::read_to_string(deepest).unwrap(), "blas\n");
@@ -1415,7 +1416,7 @@ mod tests {
         );
         let list = crate::thornlist::parse(&s.list(&k, &f, &extra)).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        let err = super::super::plan(&list, &s.install(), &mut progress).unwrap_err();
+        let err = super::super::plan(&list, &Site::of_home(&s.install()), &mut progress).unwrap_err();
         assert!(format!("{err:#}").contains("cycle"), "{err:#}");
         assert!(!s.install().exists(), "nothing written");
     }
@@ -1675,8 +1676,8 @@ mod tests {
         let exclude = s.repos().join("KadathThorn/.git/info/exclude");
 
         // Not this list's: nothing to drop.
-        assert!(unplace_dropped(&s.install(), &placed, &placed).unwrap().dropped.is_empty());
-        let unplacing = unplace_dropped(&s.install(), &placed, &et).unwrap();
+        assert!(unplace_dropped(&Site::of_home(&s.install()), &placed, &placed).unwrap().dropped.is_empty());
+        let unplacing = unplace_dropped(&Site::of_home(&s.install()), &placed, &et).unwrap();
         assert_eq!(unplacing.links(), ["KadathThorn/src/fuka"]);
         assert!(unplacing.notes.is_empty(), "{:?}", unplacing.notes);
         assert!(std::fs::symlink_metadata(&link).is_err());
@@ -1686,7 +1687,7 @@ mod tests {
         assert!(std::fs::symlink_metadata(&link).unwrap().is_dir(), "the ET's own real directory now");
         assert_eq!(std::fs::read_to_string(link.join("Cmake/CMakeLists.txt")).unwrap(), "fuka\n");
         // Dropped again with a real directory there now: left, with a note.
-        let unplacing = unplace_dropped(&s.install(), &placed, &et).unwrap();
+        let unplacing = unplace_dropped(&Site::of_home(&s.install()), &placed, &et).unwrap();
         assert!(unplacing.links().is_empty());
         assert!(unplacing.notes.iter().any(|n| n.contains("left as it is")), "{:?}", unplacing.notes);
         assert!(link.join("Cmake").exists(), "and left as it is");
@@ -1698,7 +1699,7 @@ mod tests {
         let old = s.list(&k, &f, "");
         assert!(s.fetch(&old).failures.is_empty());
         let new = old.replace("$ROOT/repos/KadathThorn/src\n", "$ROOT/repos/KadathThorn/ext\n");
-        assert_eq!(unplace_dropped(&s.install(), &old, &new).unwrap().links(), ["KadathThorn/src/fuka"]);
+        assert_eq!(unplace_dropped(&Site::of_home(&s.install()), &old, &new).unwrap().links(), ["KadathThorn/src/fuka"]);
         assert!(s.fetch(&new).failures.is_empty());
         assert!(s.repos().join("KadathThorn/ext/fuka/src/a.cpp").is_file());
         assert!(std::fs::symlink_metadata(s.repos().join("KadathThorn/src/fuka")).is_err());
@@ -1709,7 +1710,7 @@ mod tests {
         let theirs = s.repos().join("KadathThorn/ext/fuka");
         std::fs::remove_file(&theirs).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &theirs).unwrap();
-        let unplacing = unplace_dropped(&s.install(), &new, &old).unwrap();
+        let unplacing = unplace_dropped(&Site::of_home(&s.install()), &new, &old).unwrap();
         assert!(unplacing.links().is_empty());
         assert!(
             unplacing
@@ -1933,7 +1934,7 @@ mod tests {
             std::os::unix::fs::symlink(&outside, kadath.join("src")).unwrap();
         };
         let outcome =
-            place_between(&s.install(), "Cactus", &p, &BTreeSet::new(), &BTreeSet::new(), &swap)
+            place_between(&Site::of_home(&s.install()), "Cactus", &p, &BTreeSet::new(), &BTreeSet::new(), &swap)
                 .unwrap();
         assert_eq!(outcome, LinkOutcome::Created);
         assert!(snapshot(&outside).is_empty(), "nothing outside: {:?}", snapshot(&outside));
@@ -1961,7 +1962,7 @@ mod tests {
         .unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        let err = super::super::plan(&list, tmp.path(), &mut progress).unwrap_err();
+        let err = super::super::plan(&list, &Site::of_home(tmp.path()), &mut progress).unwrap_err();
         assert!(format!("{err:#}").contains("differ only in case"), "{err:#}");
     }
 
@@ -1993,8 +1994,8 @@ mod tests {
         );
         let list = crate::thornlist::parse(&s.list(&k2, &f, "")).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        let plan = super::super::plan(&list, &s.install(), &mut progress).unwrap();
-        let _ = super::super::execute(&plan, &s.install()).unwrap();
+        let plan = super::super::plan(&list, &Site::of_home(&s.install()), &mut progress).unwrap();
+        let _ = super::super::execute(&plan, &Site::of_home(&s.install())).unwrap();
         assert_eq!(
             before,
             snapshot(&s.repos().join("fuka")),
@@ -2016,8 +2017,8 @@ mod tests {
         );
         let list = crate::thornlist::parse(&s.list(&k2, &f, "")).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        let plan = super::super::plan(&list, &s.install(), &mut progress).unwrap();
-        let _ = super::super::execute(&plan, &s.install()).unwrap();
+        let plan = super::super::plan(&list, &Site::of_home(&s.install()), &mut progress).unwrap();
+        let _ = super::super::execute(&plan, &Site::of_home(&s.install())).unwrap();
         assert_eq!(before, snapshot(&s.repos().join("fuka")));
     }
 
@@ -2035,8 +2036,8 @@ mod tests {
         let k2 = commit_entries(&s.kadath, &[("src", &outside.display().to_string(), true)]);
         let list = crate::thornlist::parse(&s.list(&k2, &f, "")).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        let plan = super::super::plan(&list, &s.install(), &mut progress).unwrap();
-        let _ = super::super::execute(&plan, &s.install()).unwrap();
+        let plan = super::super::plan(&list, &Site::of_home(&s.install()), &mut progress).unwrap();
+        let _ = super::super::execute(&plan, &Site::of_home(&s.install())).unwrap();
         assert_eq!(snapshot(&outside), ["precious = keep\n"]);
     }
 
@@ -2099,7 +2100,7 @@ mod tests {
         let _ = s.fetch(&v2); // the placement is refused (tracked); the dependent is now at k2
         let readme = s.repos().join("KadathThorn/src/fuka/README");
         assert!(readme.is_file());
-        let unplacing = unplace_dropped(&s.install(), &v2, &without_fuka(&s, &k2)).unwrap();
+        let unplacing = unplace_dropped(&Site::of_home(&s.install()), &v2, &without_fuka(&s, &k2)).unwrap();
         assert!(unplacing.links().is_empty());
         assert!(unplacing.notes.iter().any(|n| n.contains("left as it is")), "{:?}", unplacing.notes);
         assert_eq!(
@@ -2116,7 +2117,7 @@ mod tests {
         let k2 = commit_entries(&s.kadath, &[("src", "lib", true), ("lib/x", "x\n", false)]);
         let v2 = s.list(&k2, &f, "");
         let _ = s.fetch(&v2);
-        let unplacing = unplace_dropped(&s.install(), &v2, &without_fuka(&s, &k2)).unwrap();
+        let unplacing = unplace_dropped(&Site::of_home(&s.install()), &v2, &without_fuka(&s, &k2)).unwrap();
         assert!(unplacing.links().is_empty());
         assert!(unplacing.notes.iter().any(|n| n.contains("is a symlink")), "{:?}", unplacing.notes);
         assert!(s.repos().join("KadathThorn/lib/x").is_file());
@@ -2133,7 +2134,7 @@ mod tests {
         let f = commit_entries(&s.fuka, &[("Cmake/CMakeLists.txt", "fuka\n", false)]);
         let placed = s.list(&k, &f, "");
         assert!(s.fetch(&placed).failures.is_empty());
-        let unplacing = unplace_dropped(&s.install(), &placed, &without_fuka(&s, &k)).unwrap();
+        let unplacing = unplace_dropped(&Site::of_home(&s.install()), &placed, &without_fuka(&s, &k)).unwrap();
         assert_eq!(unplacing.links(), ["KadathThorn/src/fuka"]);
         let mine = s.repos().join("KadathThorn/src/fuka");
         std::fs::create_dir(&mine).unwrap();
@@ -2185,7 +2186,7 @@ mod tests {
         // their own (no comment above it), which stays.
         let mine = format!("*.o\r\n{text}/src/fuka\n# mine\n");
         std::fs::write(info.join("exclude"), &mine).unwrap();
-        unplace_dropped(&s.install(), &placed, &without_fuka(&s, &k)).unwrap();
+        unplace_dropped(&Site::of_home(&s.install()), &placed, &without_fuka(&s, &k)).unwrap();
         let after = std::fs::read_to_string(info.join("exclude")).unwrap();
         assert_eq!(after, mine.replace(&format!("{EXCLUDE_COMMENT}\n/src/fuka\n"), ""));
         assert!(after.contains("/src/fuka\n# mine"), "the user's own line stays");
@@ -2207,9 +2208,9 @@ mod tests {
         assert!(s.fetch(&placed).failures.is_empty());
         let exclude = s.repos().join("KadathThorn/.git/info/exclude");
         let before = std::fs::read_to_string(&exclude).unwrap();
-        let unplacing = unplace_dropped(&s.install(), &placed, &without_fuka(&s, &k)).unwrap();
+        let unplacing = unplace_dropped(&Site::of_home(&s.install()), &placed, &without_fuka(&s, &k)).unwrap();
         assert!(std::fs::symlink_metadata(s.repos().join("KadathThorn/src/fuka")).is_err());
-        assert!(unplacing.restore(&s.install()).is_empty());
+        assert!(unplacing.restore(&Site::of_home(&s.install())).is_empty());
         assert_eq!(
             std::fs::read_link(s.repos().join("KadathThorn/src/fuka")).unwrap(),
             Path::new("../../fuka")
@@ -2278,7 +2279,7 @@ mod tests {
         let mut bytes = std::fs::read(&ex).unwrap();
         bytes.extend_from_slice(b"caf\xe9.o\n");
         std::fs::write(&ex, &bytes).unwrap();
-        let unplacing = unplace_dropped(&s.install(), &placed, &without_fuka(&s, &k)).unwrap();
+        let unplacing = unplace_dropped(&Site::of_home(&s.install()), &placed, &without_fuka(&s, &k)).unwrap();
         assert_eq!(unplacing.links(), ["KadathThorn/src/fuka"]);
         assert!(unplacing.dropped[0].exclude_removed, "{:?}", unplacing.notes);
         let pair = format!("{EXCLUDE_COMMENT}\n/src/fuka\n");
@@ -2288,7 +2289,7 @@ mod tests {
         };
         assert_eq!(std::fs::read(&ex).unwrap(), expected);
         // And back again, as bytes too.
-        assert!(unplacing.restore(&s.install()).is_empty());
+        assert!(unplacing.restore(&Site::of_home(&s.install())).is_empty());
         assert_eq!(std::fs::read(&ex).unwrap(), [&expected[..], pair.as_bytes()].concat());
     }
 
@@ -2309,7 +2310,7 @@ mod tests {
             std::fs::set_permissions(&info, std::fs::Permissions::from_mode(0o755)).unwrap();
             return; // root: permissions do not bind
         }
-        let unplacing = unplace_dropped(&s.install(), &placed, &without_fuka(&s, &k));
+        let unplacing = unplace_dropped(&Site::of_home(&s.install()), &placed, &without_fuka(&s, &k));
         std::fs::set_permissions(&info, std::fs::Permissions::from_mode(0o755)).unwrap();
         let unplacing = unplacing.unwrap();
         assert_eq!(unplacing.links(), ["KadathThorn/src/fuka"]);
@@ -2340,7 +2341,7 @@ mod tests {
         std::os::unix::fs::symlink(&victim, info.join(format!("{EXCLUDE_TEMP}999999999-0"))).unwrap();
         let live = format!("{EXCLUDE_TEMP}{}-999999", std::process::id());
         std::fs::write(info.join(&live), "in use\n").unwrap();
-        unplace_dropped(&s.install(), &placed, &without_fuka(&s, &k)).unwrap();
+        unplace_dropped(&Site::of_home(&s.install()), &placed, &without_fuka(&s, &k)).unwrap();
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious\n");
         assert!(!std::fs::read_to_string(info.join("exclude")).unwrap().contains("/src/fuka"));
         let mut names: Vec<String> = std::fs::read_dir(&info)
@@ -2360,10 +2361,10 @@ mod tests {
         let f = commit_entries(&s.fuka, &[("Cmake/CMakeLists.txt", "fuka\n", false)]);
         let placed = s.list(&k, &f, "");
         assert!(s.fetch(&placed).failures.is_empty());
-        let unplacing = unplace_dropped(&s.install(), &placed, &without_fuka(&s, &k)).unwrap();
+        let unplacing = unplace_dropped(&Site::of_home(&s.install()), &placed, &without_fuka(&s, &k)).unwrap();
         let path = s.repos().join("KadathThorn/src/fuka");
         std::fs::create_dir(&path).unwrap();
-        let problems = unplacing.restore(&s.install());
+        let problems = unplacing.restore(&Site::of_home(&s.install()));
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
             problems[0].contains("aside first") && problems[0].contains("ln -s ../../fuka"),
@@ -2385,7 +2386,7 @@ mod tests {
         let exclude = s.repos().join("KadathThorn/.git/info/exclude");
         let before = std::fs::read_to_string(&exclude).unwrap();
         let new = old.replace("$ROOT/repos/KadathThorn/src\n", "$ROOT/repos/KadathThorn/ext\n");
-        let install = s.install();
+        let install = Site::of_home(&s.install());
         {
             let mut undo = PutBack::drop_placements(&install, &old, &new).unwrap();
             assert_eq!(undo.unplacing().links(), ["KadathThorn/src/fuka"]);
@@ -2428,7 +2429,7 @@ mod tests {
         let placed = s.list(&k, &f, "");
         assert!(s.fetch(&placed).failures.is_empty());
         let link = s.repos().join("KadathThorn/src/fuka");
-        let root = s.install();
+        let root = Site::of_home(&s.install());
         {
             let mut undo = PutBack::drop_placements(&root, &without_fuka(&s, &k), &placed).unwrap();
             // The run fetches `placed` again: the link reads Unchanged.

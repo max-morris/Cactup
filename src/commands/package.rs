@@ -350,8 +350,9 @@ fn generate(client: &Client, input: &Input, name: &str, owner: &str, exact: bool
         // Where each clone is, for the repo itself and any repo the build recorded nothing for.
         let built = |c: &&Component| built_commit(input, c);
         let unrecorded: Vec<&Component> = repos.iter().copied().filter(|c| built(c).is_none()).collect();
+        let site = input.inst.site()?;
         let heads = reg.local(&unrecorded, "clones", |c| c.repo.clone(), "reading where HEAD is", |c| {
-            super::add::clone_head(&input.inst.root, &root, &c.repo)
+            super::add::clone_head(&site, &root, &c.repo)
         })?;
         let heads: BTreeMap<&str, Option<String>> = unrecorded.iter().map(|c| c.repo.as_str()).zip(heads).collect();
         // A URL refused as written (credentials, a local path) is never sent.

@@ -11,6 +11,7 @@ pub use cactup_ecosystem_common::crl::{
     parse, parse_with_base, pin_text, Component, ComponentType, Pin, Thornlist,
 };
 
+use crate::fetch::Site;
 use cactup_ecosystem_common::crl::lexical_canonicalize;
 use cactup_ecosystem_common::sim::RepoPin;
 use std::collections::BTreeMap;
@@ -64,7 +65,7 @@ pub fn recorded_pins(text: &str, repos: &[RepoPin]) -> crate::Res<(BTreeMap<Stri
 /// which callers must propagate rather than fold into "unreadable".
 pub fn parse_config_list(
     text: &str,
-    install_root: &Path,
+    site: &Site,
     cactus_root: &Path,
 ) -> crate::Res<Result<Thornlist, String>> {
     let crl_error = match parse(text) {
@@ -82,13 +83,9 @@ pub fn parse_config_list(
         Ok(thorns) => thorns,
         Err(why) => return Ok(Err(why)),
     };
-    let Some(root) = cactus_root.strip_prefix(install_root).ok().and_then(|p| p.to_str()).map(str::to_owned)
-    else {
-        return Ok(Err(format!(
-            "its Cactus root '{}' is not inside the installation '{}'",
-            cactus_root.display(),
-            install_root.display()
-        )));
+    let root = match site.root_name(cactus_root) {
+        Ok(root) => root.to_owned(),
+        Err(why) => return Ok(Err(why)),
     };
     let repos_dir = cactus_root.join("repos");
     let repos_real = std::fs::canonicalize(&repos_dir).ok();
@@ -210,7 +207,7 @@ mod tests {
         // `!CRL_VERSION` in a comment does not make this a (broken) CRL list.
         let text = "# converted from a !CRL_VERSION list\nCactusBase/Boundary   # comment\n\n\
                     #DISABLED CactusBase/IOUtil\nLocal/Mine\n";
-        let list = parse_config_list(text, inst, &cactus).unwrap().unwrap();
+        let list = parse_config_list(text, &Site::of_home(inst), &cactus).unwrap().unwrap();
         assert!(list.is_plain());
         assert_eq!(list.root(), "Cactus");
         let git: Vec<(&str, &str)> = list
@@ -228,17 +225,17 @@ mod tests {
 
         let broken_crl = "!CRL_VERSION = 1.0\n!TARGET = x\n!TYPE = bogus\n!URL = u\n!CHECKOUT = A/B\n";
         assert!(parse(broken_crl).is_err(), "the fixture must be a broken CRL list");
-        let why = parse_config_list(broken_crl, inst, &cactus).unwrap().unwrap_err();
+        let why = parse_config_list(broken_crl, &Site::of_home(inst), &cactus).unwrap().unwrap_err();
         assert!(why.contains("not a valid GetComponents (CRL) list"), "{why}");
-        let indented = parse_config_list("  !CRL_VERSION = 1.0\nA/B\n", inst, &cactus).unwrap().unwrap_err();
+        let indented = parse_config_list("  !CRL_VERSION = 1.0\nA/B\n", &Site::of_home(inst), &cactus).unwrap().unwrap_err();
         assert!(indented.contains("not a valid GetComponents (CRL) list"), "{indented}");
         // A bare header is still a CRL list, never a plain one.
         assert!(!parse("!CRL_VERSION\n").unwrap().is_plain());
         // A nearly plain list: the reason names the offending line, not the
         // first good one.
-        let why = parse_config_list("CactusBase/Boundary\nBoundary\n", inst, &cactus).unwrap().unwrap_err();
+        let why = parse_config_list("CactusBase/Boundary\nBoundary\n", &Site::of_home(inst), &cactus).unwrap().unwrap_err();
         assert!(why.contains("line 2") && why.contains("\"Boundary\""), "{why}");
-        assert!(parse_config_list("# nothing\n", inst, &cactus).unwrap().unwrap_err().contains("no thorns"));
+        assert!(parse_config_list("# nothing\n", &Site::of_home(inst), &cactus).unwrap().unwrap_err().contains("no thorns"));
     }
 
     /// The canonicalize fallback: an absolute link, a whole arrangement linked
@@ -257,7 +254,7 @@ mod tests {
         symlink("../repos/carpetx", cactus.join("arrangements/CarpetX")).unwrap();
         symlink(cactus.join("repos/abs/Thorn"), cactus.join("arrangements/Abs/Thorn")).unwrap();
 
-        let list = parse_config_list("CarpetX/Loop\nAbs/Thorn\n", inst, &cactus).unwrap().unwrap();
+        let list = parse_config_list("CarpetX/Loop\nAbs/Thorn\n", &Site::of_home(inst), &cactus).unwrap().unwrap();
         let git: Vec<&str> =
             list.components().iter().filter(|c| c.ty == ComponentType::Git).map(|c| c.repo.as_str()).collect();
         assert_eq!(git, ["carpetx", "abs"]);

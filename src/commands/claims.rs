@@ -266,7 +266,7 @@ fn unmapped_repo(reg: &mut Registry, inst: &Installation, meta: &InstallationMet
         bail!("The installation has no repo {name}.");
     }
     let options = PresentOptions { no_base_reads: true, ..PresentOptions::default() };
-    let set = resolution::present(reg, &inst.root, &base, &meta.added, None, &options)?;
+    let set = resolution::present(reg, &inst.site()?, &base, &meta.added, None, &options)?;
     if !set.present.iter().any(|p| &p.release.id == id) {
         let package = (set.present.iter())
             .find(|p| matches!(&p.origin, deps::Origin::Base { repo } if repo == name))
@@ -334,9 +334,9 @@ fn problems_with(client: &Client, inst: &Installation, meta: &InstallationMeta, 
         .collect();
     let mut reg = Registry::new(client, names);
     let unmapped = !base.components().is_empty()
-        && crate::fetch::FetchState::read(&inst.root)?.is_none_or(|f| f.repos.is_empty());
+        && inst.fetch_state()?.is_none_or(|f| f.repos.is_empty());
     let answer = (|| -> Res<Checked> {
-        let set = resolution::present(&mut reg, &inst.root, &base, &meta.added, Some(&local), options)?;
+        let set = resolution::present(&mut reg, &inst.site()?, &base, &meta.added, Some(&local), options)?;
         let lines = deps::check(&set.present, &rules, &mut reg)?;
         let unread = set.unread.iter().map(resolution::Unread::line).collect();
         Ok(Checked { lines, unchecked: set.unchecked.len(), unread, unmapped })

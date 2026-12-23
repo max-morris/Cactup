@@ -26,6 +26,7 @@
 //! ([`LinkOutcome::Blocked`]) for the caller to surface, rather than
 //! silently doing nothing (the Perl) or force-clobbering it (raw `ln -nsf`).
 
+use super::Site;
 use crate::thornlist::Component;
 use anyhow::{anyhow, bail, Context};
 use std::path::{Component as PathComponent, Path, PathBuf};
@@ -53,7 +54,7 @@ pub enum LinkOutcome {
 /// Touches the filesystem only to resolve (never to create): `physical_resolve`
 /// and `canonicalize` read, and a not-yet-existing tail collapses lexically.
 struct LinkPlan {
-    /// `<install_root>/<root>/repos`, canonicalized. "Resolves under here" is
+    /// [`Site::repos`], canonicalized. "Resolves under here" is
     /// the test that separates a cactup-managed link from a hand-made one.
     repos_dir: PathBuf,
     /// The directory the symlink lives in.
@@ -73,10 +74,10 @@ struct LinkPlan {
 /// (arrangement directories, links created earlier in the same pass) is
 /// still resolved live for every thorn.
 pub struct LinkPass {
-    /// `<install_root>/<root>/repos`, canonicalized. "Resolves under here" is
+    /// [`Site::repos`], canonicalized. "Resolves under here" is
     /// the test that separates a cactup-managed link from a hand-made one.
     repos_dir: PathBuf,
-    /// `install_root` resolved the way [`physical_resolve`] resolves a path's
+    /// [`Site::base`] resolved the way [`physical_resolve`] resolves a path's
     /// leading components, so resolving the rest from here gives the same
     /// answer as resolving the whole path.
     physical_root: PathBuf,
@@ -115,20 +116,20 @@ fn user_tree(path: &Path, repos_dir: &Path) -> Option<PathBuf> {
 }
 
 impl LinkPass {
-    pub fn new(install_root: &Path, root: &str) -> LinkPass {
+    pub fn new(site: &Site, root: &str) -> LinkPass {
         // Canonicalized so the relative-path math and the physically-resolved
-        // target dir live in one namespace even when `install_root` itself
+        // target dir live in one namespace even when the site itself
         // contains symlinks.
-        let repos_dir = std::fs::canonicalize(install_root.join(root).join("repos"))
-            .unwrap_or_else(|_| lexical_normalize(&install_root.join(root).join("repos")));
-        let cactus = install_root.join(root);
+        let repos = site.repos(root);
+        let repos_dir = std::fs::canonicalize(&repos).unwrap_or_else(|_| lexical_normalize(&repos));
+        let cactus = site.tree(root);
         let trees =
             [cactus.clone(), cactus.join("arrangements")].iter().filter_map(|t| user_tree(t, &repos_dir)).collect();
         let cactus_name = cactus.file_name().map(PathBuf::from).unwrap_or_default();
-        let cactus_at = physical_resolve(cactus.parent().unwrap_or(install_root)).join(cactus_name);
+        let cactus_at = physical_resolve(cactus.parent().unwrap_or(site.base())).join(cactus_name);
         let resolved = physical_resolve(&cactus);
         let reserved = [cactus_at, resolved.join("arrangements"), resolved.join("repos")];
-        LinkPass { repos_dir, physical_root: physical_resolve(install_root), trees, reserved }
+        LinkPass { repos_dir, physical_root: physical_resolve(site.base()), trees, reserved }
     }
 
     /// [`link_component`] within this pass.
@@ -141,7 +142,7 @@ impl LinkPass {
         inspect_planned(plan_link(self, component)?)
     }
 
-    /// `physical_resolve(install_root.join(rel))`, without re-resolving the
+    /// `physical_resolve` of the target `rel`, without re-resolving the
     /// installation's own prefix. The same answer: `physical_resolve` works
     /// component by component, so after the prefix its state is exactly
     /// `physical_root`. An absolute `rel` replaces the root, as `join` does.
@@ -245,14 +246,14 @@ fn plan_link(pass: &LinkPass, component: &Component) -> crate::Res<LinkPlan> {
     })
 }
 
-/// Materialize the arrangement symlink for `component` under `install_root`,
+/// Materialize the arrangement symlink for `component` at `site`,
 /// given the thornlist's `!DEFINE ROOT` value (`Thornlist::root()`). Creates
 /// parent directories as needed; never touches a pre-existing non-symlink
 /// path or a symlink that doesn't already point into `<root>/repos/`.
 // One-off form (tests); passes over a whole list use `LinkPass`.
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn link_component(install_root: &Path, root: &str, component: &Component) -> crate::Res<LinkOutcome> {
-    LinkPass::new(install_root, root).link(component)
+pub fn link_component(site: &Site, root: &str, component: &Component) -> crate::Res<LinkOutcome> {
+    LinkPass::new(site, root).link(component)
 }
 
 fn link_planned(plan: LinkPlan) -> crate::Res<LinkOutcome> {
@@ -330,8 +331,8 @@ impl LinkState {
 /// [`plan_link`]).
 // One-off form (tests); passes over a whole list use `LinkPass`.
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn inspect_link(install_root: &Path, root: &str, component: &Component) -> crate::Res<LinkState> {
-    LinkPass::new(install_root, root).inspect(component)
+pub fn inspect_link(site: &Site, root: &str, component: &Component) -> crate::Res<LinkState> {
+    LinkPass::new(site, root).inspect(component)
 }
 
 fn inspect_planned(plan: LinkPlan) -> crate::Res<LinkState> {
@@ -614,7 +615,7 @@ mod tests {
         let thorn = real.join("Cactus/repos/Kadath/Kadath/Fuka/KadathThorn");
         std::fs::create_dir_all(&thorn).unwrap();
 
-        let pass = LinkPass::new(&via_link, "Cactus");
+        let pass = LinkPass::new(&Site::of_home(&via_link), "Cactus");
         // A link the "crazy path" target below routes through, created by
         // an earlier component of the same pass.
         let kadath = git_component("Fuka/KadathThorn", "Kadath");
@@ -652,7 +653,7 @@ mod tests {
         make_repo(&f.install_root, "Foo");
         std::fs::create_dir_all(f.install_root.join("Cactus/repos/Foo/McLachlan/ML_BSSN")).unwrap();
         let c = git_component("McLachlan/ML_BSSN", "Foo");
-        let outcome = link_component(&f.install_root, "Cactus", &c).unwrap();
+        let outcome = link_component(&Site::of_home(&f.install_root), "Cactus", &c).unwrap();
         assert_eq!(outcome, LinkOutcome::Created);
 
         let link_path = f.install_root.join("Cactus/arrangements/McLachlan/ML_BSSN");
@@ -681,16 +682,16 @@ mod tests {
         let link_path = f.install_root.join("Cactus/arrangements/McLachlan/ML_BSSN");
 
         // Nothing there yet.
-        assert_eq!(inspect_link(&f.install_root, "Cactus", &c).unwrap(), LinkState::Missing);
+        assert_eq!(inspect_link(&Site::of_home(&f.install_root), "Cactus", &c).unwrap(), LinkState::Missing);
 
         // What the fetcher creates must read back as sound — the two halves
         // going through `plan_link` is what guarantees it.
-        assert_eq!(link_component(&f.install_root, "Cactus", &c).unwrap(), LinkOutcome::Created);
-        assert_eq!(inspect_link(&f.install_root, "Cactus", &c).unwrap(), LinkState::Linked);
+        assert_eq!(link_component(&Site::of_home(&f.install_root), "Cactus", &c).unwrap(), LinkOutcome::Created);
+        assert_eq!(inspect_link(&Site::of_home(&f.install_root), "Cactus", &c).unwrap(), LinkState::Linked);
 
         // Correctly pointed, but the thorn source is gone from the repo.
         std::fs::remove_dir_all(&thorn).unwrap();
-        match inspect_link(&f.install_root, "Cactus", &c).unwrap() {
+        match inspect_link(&Site::of_home(&f.install_root), "Cactus", &c).unwrap() {
             LinkState::Dangling { target } => assert!(target.ends_with("Foo/McLachlan/ML_BSSN")),
             other => panic!("expected Dangling, got {other:?}"),
         }
@@ -699,7 +700,7 @@ mod tests {
         // Into repos/, but at the wrong thorn: a refetch repoints this one.
         std::fs::remove_file(&link_path).unwrap();
         std::os::unix::fs::symlink("../../repos/Bar/McLachlan/ML_BSSN", &link_path).unwrap();
-        match inspect_link(&f.install_root, "Cactus", &c).unwrap() {
+        match inspect_link(&Site::of_home(&f.install_root), "Cactus", &c).unwrap() {
             LinkState::Misdirected { target } => assert!(target.ends_with("Bar/McLachlan/ML_BSSN")),
             other => panic!("expected Misdirected, got {other:?}"),
         }
@@ -711,7 +712,7 @@ mod tests {
         let elsewhere = f.install_root.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &link_path).unwrap();
-        match inspect_link(&f.install_root, "Cactus", &c).unwrap() {
+        match inspect_link(&Site::of_home(&f.install_root), "Cactus", &c).unwrap() {
             LinkState::Foreign { target } => assert!(target.ends_with("elsewhere"), "{target:?}"),
             other => panic!("expected Foreign, got {other:?}"),
         }
@@ -720,13 +721,13 @@ mod tests {
         // never replaces it, and the build compiles it as-is.
         std::fs::remove_file(&link_path).unwrap();
         std::fs::create_dir_all(link_path.join("src")).unwrap();
-        match inspect_link(&f.install_root, "Cactus", &c).unwrap() {
+        match inspect_link(&Site::of_home(&f.install_root), "Cactus", &c).unwrap() {
             LinkState::Replaced { existing } => assert_eq!(existing, link_path),
             other => panic!("expected Replaced, got {other:?}"),
         }
         // …and `link_component` agrees it is not to be touched.
         assert!(matches!(
-            link_component(&f.install_root, "Cactus", &c).unwrap(),
+            link_component(&Site::of_home(&f.install_root), "Cactus", &c).unwrap(),
             LinkOutcome::Blocked { .. }
         ));
         assert!(link_path.join("src").is_dir(), "inspection and linking both leave it alone");
@@ -740,7 +741,7 @@ mod tests {
         let f = fixture();
         make_repo(&f.install_root, "Foo");
         let c = git_component("McLachlan/ML_BSSN", "Foo");
-        assert_eq!(inspect_link(&f.install_root, "Cactus", &c).unwrap(), LinkState::Missing);
+        assert_eq!(inspect_link(&Site::of_home(&f.install_root), "Cactus", &c).unwrap(), LinkState::Missing);
         assert!(
             !f.install_root.join("Cactus/arrangements").exists(),
             "inspection must not materialize the target directory"
@@ -752,8 +753,8 @@ mod tests {
         let f = fixture();
         make_repo(&f.install_root, "Foo");
         let c = git_component("McLachlan/ML_BSSN", "Foo");
-        assert_eq!(link_component(&f.install_root, "Cactus", &c).unwrap(), LinkOutcome::Created);
-        assert_eq!(link_component(&f.install_root, "Cactus", &c).unwrap(), LinkOutcome::Unchanged);
+        assert_eq!(link_component(&Site::of_home(&f.install_root), "Cactus", &c).unwrap(), LinkOutcome::Created);
+        assert_eq!(link_component(&Site::of_home(&f.install_root), "Cactus", &c).unwrap(), LinkOutcome::Unchanged);
     }
 
     #[test]
@@ -762,10 +763,10 @@ mod tests {
         make_repo(&f.install_root, "Foo");
         make_repo(&f.install_root, "Bar");
         let mut c = git_component("McLachlan/ML_BSSN", "Foo");
-        assert_eq!(link_component(&f.install_root, "Cactus", &c).unwrap(), LinkOutcome::Created);
+        assert_eq!(link_component(&Site::of_home(&f.install_root), "Cactus", &c).unwrap(), LinkOutcome::Created);
 
         c.repo = "Bar".to_owned();
-        let outcome = link_component(&f.install_root, "Cactus", &c).unwrap();
+        let outcome = link_component(&Site::of_home(&f.install_root), "Cactus", &c).unwrap();
         match outcome {
             LinkOutcome::Repointed { from } => {
                 assert!(from.ends_with("Foo/McLachlan/ML_BSSN"), "{from:?}");
@@ -786,7 +787,7 @@ mod tests {
         std::fs::create_dir_all(&link_path).unwrap();
         std::fs::write(link_path.join("sentinel"), b"keep me").unwrap();
 
-        let outcome = link_component(&f.install_root, "Cactus", &c).unwrap();
+        let outcome = link_component(&Site::of_home(&f.install_root), "Cactus", &c).unwrap();
         assert_eq!(outcome, LinkOutcome::Blocked { existing: link_path.clone() });
         // Untouched: still a real directory with our sentinel file in it.
         assert!(link_path.join("sentinel").exists());
@@ -804,7 +805,7 @@ mod tests {
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &link_path).unwrap();
 
-        let outcome = link_component(&f.install_root, "Cactus", &c).unwrap();
+        let outcome = link_component(&Site::of_home(&f.install_root), "Cactus", &c).unwrap();
         assert_eq!(outcome, LinkOutcome::Blocked { existing: link_path.clone() });
         let raw = std::fs::read_link(&link_path).unwrap();
         assert_eq!(raw, elsewhere);
@@ -816,7 +817,7 @@ mod tests {
         make_repo(&f.install_root, "cactusbase");
         let mut c = git_component("McLachlan/ML_BSSN", "cactusbase");
         c.repo_path = Some("arr/$1/$2".to_owned());
-        let outcome = link_component(&f.install_root, "Cactus", &c).unwrap();
+        let outcome = link_component(&Site::of_home(&f.install_root), "Cactus", &c).unwrap();
         assert_eq!(outcome, LinkOutcome::Created);
 
         let link_path = f.install_root.join("Cactus/arrangements/McLachlan/ML_BSSN");
@@ -830,7 +831,7 @@ mod tests {
         make_repo(&f.install_root, "Whole");
         let mut c = git_component(".", "Whole");
         c.name = Some("WholeRepo".to_owned());
-        let outcome = link_component(&f.install_root, "Cactus", &c).unwrap();
+        let outcome = link_component(&Site::of_home(&f.install_root), "Cactus", &c).unwrap();
         assert_eq!(outcome, LinkOutcome::Created);
 
         let link_path = f.install_root.join("Cactus/arrangements/WholeRepo");
@@ -843,7 +844,7 @@ mod tests {
         let f = fixture();
         make_repo(&f.install_root, "Whole");
         let c = git_component(".", "Whole");
-        let err = link_component(&f.install_root, "Cactus", &c).unwrap_err();
+        let err = link_component(&Site::of_home(&f.install_root), "Cactus", &c).unwrap_err();
         assert!(format!("{err:#}").contains("!NAME"));
     }
 
@@ -860,16 +861,16 @@ mod tests {
         std::os::unix::fs::symlink(dir.path(), install_root.join("Cactus/repos/A/up")).unwrap();
         let mut c = git_component("Thorn", "B");
         c.target = "Cactus/repos/A/up/escape".to_owned();
-        let err = link_component(&install_root, "Cactus", &c).unwrap_err();
+        let err = link_component(&Site::of_home(&install_root), "Cactus", &c).unwrap_err();
         assert!(format!("{err:#}").contains("outside the installation"), "{err:#}");
         assert!(!dir.path().join("escape").exists(), "nothing made outside");
         // `..` past a link, as the Einstein Toolkit's FUKA section spells it.
         c.target = "Cactus/repos/A/up/inst/Cactus/repos/A/up/../../escape2".to_owned();
-        assert!(link_component(&install_root, "Cactus", &c).is_err());
+        assert!(link_component(&Site::of_home(&install_root), "Cactus", &c).is_err());
         assert!(std::fs::read_dir(dir.path()).unwrap().count() == 1, "only the installation there");
         // Inside, through the same link: fine.
         c.target = "Cactus/repos/A/up/inst/Cactus/arrangements".to_owned();
-        assert_eq!(link_component(&install_root, "Cactus", &c).unwrap(), LinkOutcome::Created);
+        assert_eq!(link_component(&Site::of_home(&install_root), "Cactus", &c).unwrap(), LinkOutcome::Created);
     }
 
     /// From the third review: on a fresh tree, a list section checking a
@@ -889,15 +890,15 @@ mod tests {
         std::os::unix::fs::symlink(&victim, install_root.join("Cactus/repos/evil/arrangements")).unwrap();
         let mut evil = git_component("arrangements", "evil");
         evil.target = "Cactus".to_owned();
-        let err = link_component(&install_root, "Cactus", &evil).unwrap_err();
+        let err = link_component(&Site::of_home(&install_root), "Cactus", &evil).unwrap_err();
         assert!(format!("{err:#}").contains("never links"), "{err:#}");
         for (target, checkout) in [("Cactus", "repos"), ("", "Cactus"), ("Cactus/arrangements/..", "arrangements")] {
             let mut c = git_component(checkout, "evil");
             c.target = target.to_owned();
-            assert!(link_component(&install_root, "Cactus", &c).is_err(), "{target} {checkout}");
+            assert!(link_component(&Site::of_home(&install_root), "Cactus", &c).is_err(), "{target} {checkout}");
         }
         let thorn = git_component("Arr/Thorn", "B");
-        assert_eq!(LinkPass::new(&install_root, "Cactus").link(&thorn).unwrap(), LinkOutcome::Created);
+        assert_eq!(LinkPass::new(&Site::of_home(&install_root), "Cactus").link(&thorn).unwrap(), LinkOutcome::Created);
         assert_eq!(std::fs::read_dir(&victim).unwrap().count(), 0, "wrote outside the installation");
         assert!(!std::fs::symlink_metadata(install_root.join("Cactus/arrangements")).unwrap().file_type().is_symlink());
     }
@@ -917,7 +918,7 @@ mod tests {
         std::os::unix::fs::symlink(&victim, install_root.join("Cactus/repos/evil/arrangements")).unwrap();
         std::os::unix::fs::symlink("repos/evil/arrangements", install_root.join("Cactus/arrangements")).unwrap();
         let thorn = git_component("Arr/Thorn", "B");
-        let err = LinkPass::new(&install_root, "Cactus").link(&thorn).unwrap_err();
+        let err = LinkPass::new(&Site::of_home(&install_root), "Cactus").link(&thorn).unwrap_err();
         assert!(format!("{err:#}").contains("outside the installation"), "{err:#}");
         assert_eq!(std::fs::read_dir(&victim).unwrap().count(), 0);
     }
@@ -938,7 +939,7 @@ mod tests {
         std::os::unix::fs::symlink("repos/evil", install_root.join("Cactus/dirlink")).unwrap();
         std::os::unix::fs::symlink("dirlink/arr", install_root.join("Cactus/arrangements")).unwrap();
         let thorn = git_component("Arr/Thorn", "B");
-        let err = LinkPass::new(&install_root, "Cactus").link(&thorn).unwrap_err();
+        let err = LinkPass::new(&Site::of_home(&install_root), "Cactus").link(&thorn).unwrap_err();
         assert!(format!("{err:#}").contains("outside the installation"), "{err:#}");
         assert_eq!(std::fs::read_dir(&victim).unwrap().count(), 0);
     }
@@ -953,7 +954,7 @@ mod tests {
         for (target, checkout) in [("Cactus", "Arrangements"), ("Cactus", "REPOS"), ("", "cactus")] {
             let mut c = git_component(checkout, "evil");
             c.target = target.to_owned();
-            let err = link_component(&install_root, "Cactus", &c).unwrap_err();
+            let err = link_component(&Site::of_home(&install_root), "Cactus", &c).unwrap_err();
             assert!(format!("{err:#}").contains("never links"), "{target} {checkout}: {err:#}");
         }
     }

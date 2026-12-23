@@ -577,10 +577,10 @@ impl Setup {
         std::fs::write(inst.source_thornlist(), &pristine).unwrap();
         let list = thornlist::parse(&pristine).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        let plan = crate::fetch::plan(&list, &inst.root, &mut progress).unwrap();
-        let report = crate::fetch::execute(&plan, &inst.root).unwrap();
+        let plan = crate::fetch::plan(&list, &inst.site().unwrap(), &mut progress).unwrap();
+        let report = crate::fetch::execute(&plan, &inst.site().unwrap()).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
-        crate::fetch::FetchState::record(&inst.root, &report.records()).unwrap();
+        crate::fetch::FetchState::record(&inst.site().unwrap(), &report.records()).unwrap();
         let live = inst.live_thornlist().unwrap();
         std::fs::create_dir_all(live.parent().unwrap()).unwrap();
         std::fs::write(&live, &pristine).unwrap();
@@ -841,7 +841,7 @@ fn records(s: &Setup, specs: &[&str], flags: &AddFlags) -> Res<Vec<AddedPackage>
     let meta = s.meta();
     let client = crate::cactarium::Client::new(&s.ctx.db.read().unwrap());
     let specs: Vec<String> = specs.iter().map(|s| (*s).to_owned()).collect();
-    let (plan, present, heads) = plan_add(&client, &s.inst.root, &base, &meta, None, &specs, flags)?;
+    let (plan, present, heads) = plan_add(&client, &s.inst.site().unwrap(), &base, &meta, None, &specs, flags)?;
     let records = records_of(&plan, &present, &meta, &base)?;
     place(&base, &meta, records, &plan, &mut Vec::new(), &heads)
 }
@@ -894,7 +894,7 @@ fn upgrades_carry_the_present_enabled_set_and_the_flags_agree() {
     let arrangements = s.inst.root.join("Cactus/arrangements/ADMBase");
     assert!(arrangements.join("StaticConformal/interface.ccl").is_file());
     assert!(arrangements.join("ADMCoupling/interface.ccl").is_file(), "the enabled thorn stays");
-    let state = crate::fetch::FetchState::read(&s.inst.root).unwrap().unwrap();
+    let state = crate::fetch::FetchState::read(&s.inst.site().unwrap()).unwrap().unwrap();
     assert_eq!(state.repos["admbase"].head, it.a2);
     let _ = &it.a1;
 }
@@ -912,7 +912,7 @@ fn an_upgrade_an_add_made_outlives_the_removal() {
     let packages: Vec<&str> = meta.added.iter().map(|a| a.package.as_str()).collect();
     assert_eq!(packages, ["et/admbase"]);
     assert_eq!(meta.added[0].version, "2.0.0");
-    let state = crate::fetch::FetchState::read(&s.inst.root).unwrap().unwrap();
+    let state = crate::fetch::FetchState::read(&s.inst.site().unwrap()).unwrap().unwrap();
     assert_eq!(state.repos["admbase"].head, it.a2, "the clone stays at 2.0.0");
     assert!(s.inst.root.join("Cactus/arrangements/ADMBase/StaticConformal/interface.ccl").is_file());
 }
@@ -943,7 +943,7 @@ fn the_base_is_looked_up_in_one_request_and_null_commit_known_maps() {
     let list = thornlist::parse(&pristine).unwrap();
     let client = crate::cactarium::Client::new(&s.ctx.db.read().unwrap());
     let mut reg = super::super::resolution::Registry::new(&client, []);
-    let read = super::super::resolution::present(&mut reg, &s.inst.root, &list, &[], None, &Default::default());
+    let read = super::super::resolution::present(&mut reg, &s.inst.site().unwrap(), &list, &[], None, &Default::default());
     reg.finish();
     let read = read.unwrap_or_else(|e| panic!("{e:#}"));
     let ids: Vec<(String, String)> = (read.present.iter())
@@ -1244,7 +1244,7 @@ fn an_installed_package_not_served_is_named_by_its_recorded_version() {
     let client = crate::cactarium::Client::new(&s.ctx.db.read().unwrap());
     let names: Vec<&str> = meta.added.iter().map(|a| a.package.as_str()).collect();
     let mut reg = super::super::resolution::Registry::new(&client, names);
-    let set = super::super::resolution::present(&mut reg, &s.inst.root, &list, &meta.added, None, &Default::default());
+    let set = super::super::resolution::present(&mut reg, &s.inst.site().unwrap(), &list, &meta.added, None, &Default::default());
     reg.finish();
     let set = set.unwrap_or_else(|e| panic!("{e:#}"));
     let z = set.present.iter().find(|p| p.release.id.as_str() == "max/z4c").expect("present");
@@ -1279,7 +1279,7 @@ fn a_package_added_awaiting_review_is_recorded_and_named_without_the_flag() {
         let client = crate::cactarium::Client::new(&s.ctx.db.read().unwrap()).including_unreviewed(flag);
         let names: Vec<&str> = meta.added.iter().map(|a| a.package.as_str()).collect();
         let mut reg = super::super::resolution::Registry::new(&client, names);
-        let set = super::super::resolution::present(&mut reg, &s.inst.root, &list, &meta.added, None, &Default::default());
+        let set = super::super::resolution::present(&mut reg, &s.inst.site().unwrap(), &list, &meta.added, None, &Default::default());
         reg.finish();
         set.unwrap_or_else(|e| panic!("{e:#}")).unread.iter().map(|u| u.line()).collect::<Vec<_>>()
     };
@@ -1555,7 +1555,7 @@ fn a_base_extension_follows_a_refetch_of_the_base() {
         other => panic!("{other:?}"),
     };
     super::super::refetch::dispatch(&s.ctx, args).unwrap_or_else(|e| panic!("{e:#}"));
-    assert_eq!(crate::fetch::FetchState::read(&s.inst.root).unwrap().unwrap().repos["admbase"].head, it.a2);
+    assert_eq!(crate::fetch::FetchState::read(&s.inst.site().unwrap()).unwrap().unwrap().repos["admbase"].head, it.a2);
 
     s.add(&["max/app3"], yes()).unwrap_or_else(|e| panic!("{e:#}"));
     let meta = s.meta();
@@ -1589,7 +1589,7 @@ fn the_lookup_s_version_picks_the_track() {
             if full { vec![mp.clone(), default.clone()] } else { vec![default.clone(), mp.clone()] };
         let mut reg = super::super::resolution::Registry::new(&client, []);
         let options = super::super::resolution::PresentOptions { full, ..Default::default() };
-        let set = super::super::resolution::present(&mut reg, &s.inst.root, &list, &[], None, &options);
+        let set = super::super::resolution::present(&mut reg, &s.inst.site().unwrap(), &list, &[], None, &options);
         reg.finish();
         let set = set.unwrap_or_else(|e| panic!("{e:#}"));
         let labels: Vec<String> = set.present.iter().map(|p| p.release.label()).collect();
@@ -1626,7 +1626,7 @@ fn more_thorns_of_an_unpinned_base_clone_are_linked_where_it_is() {
     let up = s.inst.root.parent().unwrap().join("up/admbase");
     let a3 = crate::fetch::tests::commit_files(&up, &[("ADMBase/interface.ccl", "IMPLEMENTS: admbase\n"), ("NEW", "3\n")]).to_string();
     s.add(&["max/app3"], yes()).unwrap_or_else(|e| panic!("{e:#}"));
-    let state = crate::fetch::FetchState::read(&s.inst.root).unwrap().unwrap();
+    let state = crate::fetch::FetchState::read(&s.inst.site().unwrap()).unwrap().unwrap();
     assert_eq!(state.repos["admbase"].head, it.a2, "not moved to {a3}");
     assert!(s.inst.root.join("Cactus/arrangements/ADMBase/ADMMacros/interface.ccl").is_file());
     let meta = s.meta();
@@ -1668,7 +1668,7 @@ fn thorns_added_to_a_second_base_clone_of_a_package_stay_present() {
     let client = crate::cactarium::Client::new(&s.ctx.db.read().unwrap());
     let mut reg = super::super::resolution::Registry::new(&client, []);
     let options = super::super::resolution::PresentOptions::default();
-    let set = super::super::resolution::present(&mut reg, &s.inst.root, &list, &[added], None, &options);
+    let set = super::super::resolution::present(&mut reg, &s.inst.site().unwrap(), &list, &[added], None, &options);
     reg.finish();
     let set = set.unwrap_or_else(|e| panic!("{e:#}"));
     let enabled: Vec<String> = set.present.iter().flat_map(|p| p.enabled.iter().cloned()).collect();
@@ -1823,12 +1823,12 @@ fn a_base_clone_moved_by_hand_is_read_at_its_head() {
     let live = std::fs::read_to_string(s.inst.live_thornlist().unwrap()).unwrap();
     let list = thornlist::parse(&live).unwrap();
     let mut progress = prodash::tree::Root::new().add_child("plan");
-    let plan = crate::fetch::plan(&list, &s.inst.root, &mut progress).unwrap();
-    let report = crate::fetch::execute(&plan, &s.inst.root).unwrap();
+    let plan = crate::fetch::plan(&list, &s.inst.site().unwrap(), &mut progress).unwrap();
+    let report = crate::fetch::execute(&plan, &s.inst.site().unwrap()).unwrap();
     assert!(report.failures.is_empty(), "{:?}", report.failures);
     std::fs::write(&state, recorded).unwrap();
-    assert_eq!(crate::fetch::FetchState::read(&s.inst.root).unwrap().unwrap().repos["admbase"].head, it.a2);
-    assert_eq!(super::clone_head(&s.inst.root, "Cactus", "admbase").as_deref(), Some(a3.as_str()));
+    assert_eq!(crate::fetch::FetchState::read(&s.inst.site().unwrap()).unwrap().unwrap().repos["admbase"].head, it.a2);
+    assert_eq!(super::clone_head(&s.inst.site().unwrap(), "Cactus", "admbase").as_deref(), Some(a3.as_str()));
 
     // ADMMacros is not at HEAD: no link into it; the add says why.
     let result = s.add(&["max/app3"], yes());
@@ -2470,14 +2470,14 @@ fn removing_a_replacement_counts_the_base_that_comes_back() {
         assert!(s.meta().added.iter().any(|a| a.package == "et/carpet" && a.replaces == ["carpet"]), "pinned {pinned}");
         if let Some(tag) = tag {
             // As on a real installation: the fetch record names the tag.
-            let state = crate::fetch::FetchState::read(&s.inst.root).unwrap().unwrap();
+            let state = crate::fetch::FetchState::read(&s.inst.site().unwrap()).unwrap().unwrap();
             assert_eq!(state.repos["carpet"].branch.as_deref(), Some(tag));
             // Any fetch of the base list (an `inst refetch` too) puts the
             // clone back on the remote's default branch, never on the tag.
             let pristine = std::fs::read_to_string(s.inst.source_thornlist()).unwrap();
             let list = thornlist::parse(&pristine).unwrap();
             let mut progress = prodash::tree::Root::new().add_child("plan");
-            let plan = crate::fetch::plan(&list, &s.inst.root, &mut progress).unwrap();
+            let plan = crate::fetch::plan(&list, &s.inst.site().unwrap(), &mut progress).unwrap();
             let carpet = plan.git.iter().find(|g| g.repo == "carpet").expect("carpet fetched, not skipped");
             let (branch, _) = crate::fetch::git::head_of(&s.inst.root.parent().unwrap().join("up/carpet")).unwrap();
             assert_eq!(carpet.branch.as_deref(), Some(branch.as_str()), "tag {tag}");
@@ -2628,7 +2628,7 @@ fn add_and_remove_ask_nothing_of_clones_they_do_not_touch() {
     assert!(!asked_x(), "x was asked about");
     // A fetch of the whole list asks.
     let mut progress = prodash::tree::Root::new().add_child("plan");
-    crate::fetch::plan(&thornlist::parse(&unpinned).unwrap(), &s.inst.root, &mut progress).unwrap();
+    crate::fetch::plan(&thornlist::parse(&unpinned).unwrap(), &s.inst.site().unwrap(), &mut progress).unwrap();
     assert!(asked_x(), "the whole list's fetch would have asked about x");
 }
 
@@ -2668,7 +2668,7 @@ fn a_restore_with_no_branch_is_refused_before_the_prompt() {
     // onto no branch to fail after.
     let pristine = std::fs::read_to_string(s.inst.source_thornlist()).unwrap();
     let mut progress = prodash::tree::Root::new().add_child("plan");
-    let plan = crate::fetch::plan(&thornlist::parse(&pristine).unwrap(), &s.inst.root, &mut progress).unwrap();
+    let plan = crate::fetch::plan(&thornlist::parse(&pristine).unwrap(), &s.inst.site().unwrap(), &mut progress).unwrap();
     assert!(plan.git.iter().all(|g| g.repo != "carpet"), "{:?}", plan.git);
     let skipped = plan.skipped.iter().find(|s| s.repo == "carpet").expect("carpet skipped");
     assert!(matches!(skipped.reason, crate::fetch::git::DirtyReason::DetachedHead(_)), "{:?}", skipped.reason);
@@ -2726,15 +2726,15 @@ fn only_what_the_removal_brings_back_is_read() {
     let mut reg = super::super::resolution::Registry::new(&client, ["et/carpet"]);
     let carpet = crate::deps::PkgId::parse("et/carpet").unwrap();
     let other = [crate::deps::PkgId::parse("et/x").unwrap()].into_iter().collect();
-    let read = super::super::resolution::returning_base(&mut reg, &s.inst.root, &base, &start.meta.added, &other).unwrap();
+    let read = super::super::resolution::returning_base(&mut reg, &s.inst.site().unwrap(), &base, &start.meta.added, &other).unwrap();
     assert!(read.0.is_empty() && read.1.is_empty(), "nothing of et/carpet's is read: {:?}", read.1);
     let bringing = [carpet.clone()].into_iter().collect();
-    let (back, unread) = super::super::resolution::returning_base(&mut reg, &s.inst.root, &base, &start.meta.added, &bringing).unwrap();
+    let (back, unread) = super::super::resolution::returning_base(&mut reg, &s.inst.site().unwrap(), &base, &start.meta.added, &bringing).unwrap();
     assert_eq!((back.len(), unread.len()), (1, 0), "{unread:?}");
     assert_eq!(back[0].0, carpet);
     if std::env::var_os("CACTUP_TEST_INTERRUPT_CHILD").is_some() {
         gix::interrupt::IS_INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
-        let e = super::super::resolution::returning_base(&mut reg, &s.inst.root, &base, &start.meta.added, &other).unwrap_err();
+        let e = super::super::resolution::returning_base(&mut reg, &s.inst.site().unwrap(), &base, &start.meta.added, &other).unwrap_err();
         assert!(format!("{e:#}").contains("Interrupted"), "{e:#}");
         return;
     }
@@ -2786,7 +2786,7 @@ fn a_stand_in_the_resolver_read_is_checked() {
     let list = thornlist::parse(&pristine).unwrap();
     let client = crate::cactarium::Client::new(&s.ctx.db.read().unwrap());
     let mut reg = super::super::resolution::Registry::new(&client, []);
-    let mut set = super::super::resolution::present(&mut reg, &s.inst.root, &list, &[], None, &Default::default()).unwrap();
+    let mut set = super::super::resolution::present(&mut reg, &s.inst.site().unwrap(), &list, &[], None, &Default::default()).unwrap();
     assert_eq!(set.unchecked.len(), 3);
     let specs = [crate::deps::NamedSpec::parse("max/dep0").unwrap()];
     let rules = crate::deps::Rules::default();
@@ -2810,7 +2810,7 @@ fn a_detached_base_clone_takes_more_thorns_and_refusals_come_before_the_prompt()
     let s = &it.setup;
     let clone = s.inst.root.join("Cactus/repos/admbase");
     std::fs::write(clone.join(".git/HEAD"), format!("{}\n", it.a2)).unwrap();
-    assert_eq!(super::clone_head(&s.inst.root, "Cactus", "admbase").as_deref(), Some(it.a2.as_str()));
+    assert_eq!(super::clone_head(&s.inst.site().unwrap(), "Cactus", "admbase").as_deref(), Some(it.a2.as_str()));
     s.add(&["max/app"], yes()).unwrap_or_else(|e| panic!("{e:#}"));
     let added = s.added();
     assert!(added.contains(&("et/admbase".to_owned(), vec!["ADMBase/StaticConformal".to_owned()])), "{added:?}");
@@ -2974,7 +2974,7 @@ fn a_base_repo_renamed_to_a_pseudo_package_is_no_stand_in() {
     let list = thornlist::parse(&pristine).unwrap();
     let client = crate::cactarium::Client::new(&s.ctx.db.read().unwrap());
     let mut reg = super::super::resolution::Registry::new(&client, []);
-    let set = super::super::resolution::present(&mut reg, &s.inst.root, &list, &[added], None, &Default::default());
+    let set = super::super::resolution::present(&mut reg, &s.inst.site().unwrap(), &list, &[added], None, &Default::default());
     reg.finish();
     let set = set.unwrap_or_else(|e| panic!("{e:#}"));
     let pseudo = set.present.iter().find(|p| p.release.id.as_str() == "local:r0").expect("the base repo as a pseudo-package");
@@ -3004,7 +3004,7 @@ fn the_lookup_says_which_unfrozen_base_repo_is_the_flesh() {
         let list = thornlist::parse(&pristine).unwrap();
         let client = crate::cactarium::Client::new(&s.ctx.db.read().unwrap());
         let mut reg = super::super::resolution::Registry::new(&client, []);
-        let set = super::super::resolution::present(&mut reg, &s.inst.root, &list, &[], None, &Default::default());
+        let set = super::super::resolution::present(&mut reg, &s.inst.site().unwrap(), &list, &[], None, &Default::default());
         reg.finish();
         let set = set.unwrap_or_else(|e| panic!("{e:#}"));
         let r0 = set.present.iter().find(|p| p.release.id.as_str() == "et/r0").expect("et/r0");
@@ -3190,7 +3190,7 @@ fn a_flesh_package_takes_the_base_flesh_s_place_and_gives_it_back() {
     let pristine = it.pristine();
     let base = thornlist::parse(&pristine).unwrap();
     let client = crate::cactarium::Client::new(&s.ctx.db.read().unwrap());
-    let (plan, _, _) = plan_add(&client, &s.inst.root, &base, &s.meta(), None, &["max/mp".to_owned()], &yes()).unwrap();
+    let (plan, _, _) = plan_add(&client, &s.inst.site().unwrap(), &base, &s.meta(), None, &["max/mp".to_owned()], &yes()).unwrap();
     let text = plan.render("cactup add max/mp");
     assert!(text.contains("base repo flesh with max/mp") && text.contains(crate::deps::FLESH_REBUILD), "{text}");
     assert!(plan.rebuild);
@@ -3519,7 +3519,7 @@ fn a_config_s_own_thornlist_sees_the_flesh_swapped() {
     let s = &it.setup;
     let own = it.pristine();
     let cactus = it.cactus();
-    let probe = || crate::fetch::probe_sources(&s.inst.root, &cactus, &own).unwrap().unwrap();
+    let probe = || crate::fetch::probe_sources(&s.inst.site().unwrap(), &cactus, &own).unwrap().unwrap();
     let built = probe();
     assert_eq!(built.flesh.as_deref(), Some("flesh"));
     s.add(&["max/mp"], yes()).unwrap_or_else(|e| panic!("{e:#}"));

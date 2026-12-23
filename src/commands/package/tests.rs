@@ -257,10 +257,10 @@ impl World {
         std::fs::write(inst.source_thornlist(), &pristine).unwrap();
         let list = thornlist::parse(&pristine).unwrap();
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        let plan = crate::fetch::plan(&list, &inst.root, &mut progress).unwrap();
-        let report = crate::fetch::execute(&plan, &inst.root).unwrap();
+        let plan = crate::fetch::plan(&list, &inst.site().unwrap(), &mut progress).unwrap();
+        let report = crate::fetch::execute(&plan, &inst.site().unwrap()).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
-        crate::fetch::FetchState::record(&inst.root, &report.records()).unwrap();
+        crate::fetch::FetchState::record(&inst.site().unwrap(), &report.records()).unwrap();
         let live = inst.live_thornlist().unwrap();
         std::fs::create_dir_all(live.parent().unwrap()).unwrap();
         std::fs::write(&live, &pristine).unwrap();

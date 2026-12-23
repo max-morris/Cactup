@@ -12,6 +12,8 @@
 // Consumed by the Phase-3 CFG/SIM/TEST streams; unused until then.
 
 use crate::commands::Ctx;
+use crate::database::CactusInstallation;
+use crate::fetch::{FetchState, Site};
 use crate::format::{self, Format, Toml};
 use crate::lock::LinkLock;
 use crate::mdb::Machine;
@@ -489,13 +491,6 @@ pub const LEGACY_THORNLIST: &str = "einsteintoolkit.th";
 /// root tracking was fetched into.
 pub const DEFAULT_ROOT_DIR: &str = "Cactus";
 
-/// `<installation home>/<root-dir>`. `root_dir` is validated at install time
-/// ([`validate_root_dir`]) before it is ever recorded, so it is always a real
-/// relative subdirectory — never absolute, `.`, empty, or `..`-bearing.
-pub fn cactus_root_of(install_home: &Path, root_dir: &str) -> PathBuf {
-    install_home.join(root_dir)
-}
-
 /// A thornlist's `!DEFINE ROOT` must resolve to a real subdirectory of the
 /// installation home: an absolute path or any `..` component would put the
 /// source tree outside it, and `.`/empty would put the source tree AT the
@@ -540,7 +535,41 @@ fn prefer_existing(preferred: PathBuf, legacy: PathBuf) -> PathBuf {
     }
 }
 
-/// One Einstein Toolkit installation on disk.
+/// The live thornlist of the tree at `cactus_root` ([`LIVE_THORNLIST`]).
+pub(crate) fn live_thornlist_in(cactus_root: &Path) -> PathBuf {
+    cactus_root.join("thornlists").join(LIVE_THORNLIST)
+}
+
+/// The same under its pre-rename name ([`LEGACY_THORNLIST`]).
+pub(crate) fn legacy_live_thornlist_in(cactus_root: &Path) -> PathBuf {
+    cactus_root.join("thornlists").join(LEGACY_THORNLIST)
+}
+
+/// The live thornlist to read in the tree at `cactus_root`, for who is given
+/// only the root (see [`Installation::live_thornlist_to_read`]).
+pub(crate) fn live_thornlist_to_read_in(cactus_root: &Path) -> PathBuf {
+    prefer_existing(live_thornlist_in(cactus_root), legacy_live_thornlist_in(cactus_root))
+}
+
+/// `installation.toml` in the directory of records `cactup_dir`.
+fn meta_path_in(cactup_dir: &Path) -> PathBuf {
+    cactup_dir.join("installation.toml")
+}
+
+/// The record in `cactup_dir`: a lock-free read (writes are atomic). Missing
+/// file = defaults.
+pub(crate) fn meta_in(cactup_dir: &Path) -> Res<InstallationMeta> {
+    Ok(format::read(&meta_path_in(cactup_dir), &INSTALLATION)?.unwrap_or_default())
+}
+
+/// The site of the build that froze `install_root`
+/// ([`Installation::frozen_install_root`]) and `cactus_root`. Reads nothing:
+/// the job may run on a compute node (D11).
+pub(crate) fn frozen_site(install_root: &Path, cactus_root: &Path) -> Site {
+    Site::new(install_root.to_owned(), cactus_root.to_owned(), Installation::at(install_root).cactup_dir())
+}
+
+/// One Cactus installation on disk.
 pub struct Installation {
     pub alias: String,
     /// The installation home (contains `.cactup/` and the source tree, whose
@@ -555,8 +584,21 @@ pub struct Installation {
 }
 
 impl Installation {
-    pub fn new(alias: impl Into<String>, root: impl Into<PathBuf>) -> Installation {
-        Installation { alias: alias.into(), root: root.into(), root_dir: std::sync::OnceLock::new() }
+    /// The installation `alias` at `home`, the `path` of its database entry.
+    /// Reads nothing.
+    pub fn new(alias: impl Into<String>, home: impl Into<PathBuf>) -> Installation {
+        Installation { alias: alias.into(), root: home.into(), root_dir: std::sync::OnceLock::new() }
+    }
+
+    /// The installation of a database entry.
+    pub fn of(entry: &CactusInstallation) -> Installation {
+        Installation::new(&entry.alias, &entry.path)
+    }
+
+    /// An installation known only by its home, not by an alias: what a
+    /// symbolic copy links into (`linked-to`), or what a build attempt froze.
+    pub fn at(home: impl Into<PathBuf>) -> Installation {
+        Installation::new("", home)
     }
 
     /// The installation a command targets: `--installation <alias>` or the
@@ -576,7 +618,7 @@ impl Installation {
             .installations
             .get(&alias)
             .ok_or_else(|| anyhow!("No installation named \"{alias}\" (see `cactup list`)"))?;
-        let inst = Installation::new(alias, &entry.path);
+        let inst = Installation::of(entry);
         match inst.cactus_root() {
             // Upgrade a pre-rename installation on first use, whatever the
             // command is: every path that reads a thornlist then sees one set
@@ -610,11 +652,32 @@ impl Installation {
         Ok(self.root_dir.get_or_init(|| root_dir))
     }
 
-    /// The Cactus source root of this installation: the installation home
-    /// joined with the `!DEFINE ROOT` recorded at install time (§8.1).
+    /// Where the fetch layer puts and finds this installation's files.
+    /// Fails when installation.toml cannot be read (see `root_dir_name`).
+    pub fn site(&self) -> Res<Site> {
+        Ok(self.site_for(self.root_dir_name()?))
+    }
+
+    /// [`Installation::site`] of a tree fetched from a list whose
+    /// `!DEFINE ROOT` is `root_dir`, for `install`: installation.toml, which
+    /// will say so, is not written yet. Reads nothing.
+    pub fn site_for(&self, root_dir: &str) -> Site {
+        Site::new(self.root.clone(), self.root.join(root_dir), self.cactup_dir())
+    }
+
+    /// The `install-root` frozen by a build attempt (`BuildMeta`), from which
+    /// [`frozen_site`] makes the job's [`Site`].
+    pub fn frozen_install_root(&self) -> PathBuf {
+        self.root.clone()
+    }
+
+    /// The Cactus source root of this installation: the tree of the
+    /// `!DEFINE ROOT` recorded at install time (§8.1). That name was checked
+    /// then ([`validate_root_dir`]), so it is always a real relative
+    /// subdirectory — never absolute, `.`, empty, or `..`-bearing.
     /// Fails when installation.toml cannot be read (see `root_dir_name`).
     pub fn cactus_root(&self) -> Res<PathBuf> {
-        Ok(cactus_root_of(&self.root, self.root_dir_name()?))
+        Ok(self.site()?.root().to_owned())
     }
 
     /// The installation's live thornlist ([`LIVE_THORNLIST`]) — the canonical
@@ -623,18 +686,18 @@ impl Installation {
     /// list's content; `config show` says as much rather than leaving the name
     /// to imply it.
     pub fn live_thornlist(&self) -> Res<PathBuf> {
-        Ok(self.cactus_root()?.join("thornlists").join(LIVE_THORNLIST))
+        Ok(live_thornlist_in(&self.cactus_root()?))
     }
 
     /// The live thornlist under its pre-rename name ([`LEGACY_THORNLIST`]).
     pub fn legacy_live_thornlist(&self) -> Res<PathBuf> {
-        Ok(self.cactus_root()?.join("thornlists").join(LEGACY_THORNLIST))
+        Ok(legacy_live_thornlist_in(&self.cactus_root()?))
     }
 
     /// The live thornlist to *read*: the current name, falling back to the
     /// pre-rename one on an installation the migration has not reached.
     pub fn live_thornlist_to_read(&self) -> Res<PathBuf> {
-        Ok(prefer_existing(self.live_thornlist()?, self.legacy_live_thornlist()?))
+        Ok(live_thornlist_to_read_in(&self.cactus_root()?))
     }
 
     /// The installation's pristine as-fetched thornlist ([`SOURCE_THORNLIST`])
@@ -749,6 +812,17 @@ impl Installation {
         self.root.join(".cactup")
     }
 
+    /// The record of what cactup fetched ([`FetchState`]).
+    pub fn fetch_state_path(&self) -> PathBuf {
+        crate::fetch::fetch_state_in(&self.cactup_dir())
+    }
+
+    /// [`FetchState::read`] of this installation. Needs no
+    /// installation.toml, so it works where [`Installation::site`] fails.
+    pub fn fetch_state(&self) -> Res<Option<FetchState>> {
+        FetchState::read_at(&self.fetch_state_path())
+    }
+
     /// The fetch lock (§2.3 item 6): held by whatever rewrites the source
     /// tree's repos (`installation refetch`), and by `installation cp` while
     /// it reads them.
@@ -756,8 +830,8 @@ impl Installation {
         self.cactup_dir().join(".cactup-fetch.lock")
     }
 
-    fn meta_path(&self) -> PathBuf {
-        self.cactup_dir().join("installation.toml")
+    pub(crate) fn meta_path(&self) -> PathBuf {
+        meta_path_in(&self.cactup_dir())
     }
 
     fn simulations_path(&self) -> PathBuf {
@@ -770,7 +844,7 @@ impl Installation {
 
     /// Lock-free read (writes are atomic). Missing file = defaults.
     pub fn meta(&self) -> Res<InstallationMeta> {
-        Ok(format::read(&self.meta_path(), &INSTALLATION)?.unwrap_or_default())
+        meta_in(&self.cactup_dir())
     }
 
     pub fn simulations(&self) -> Res<SimRegistry> {
@@ -1618,10 +1692,10 @@ mod tests {
     }
 
     #[test]
-    fn cactus_root_of_joins_the_root_dir() {
+    fn site_for_joins_the_root_dir() {
         let home = Path::new("/some/install/home");
-        assert_eq!(cactus_root_of(home, "a/b"), home.join("a/b"));
-        assert_eq!(cactus_root_of(home, "Cactus"), home.join("Cactus"));
+        assert_eq!(Installation::at(home).site_for("a/b").root(), home.join("a/b"));
+        assert_eq!(Installation::at(home).site_for("Cactus").root(), home.join("Cactus"));
     }
 
     #[test]

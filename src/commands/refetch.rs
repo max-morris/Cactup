@@ -93,6 +93,7 @@ pub fn dispatch(ctx: &Ctx, args: RefetchArgs) -> Res<()> {
     // A symbolic copy reads its source's files, which must hold still while
     // they are copied in (`crate::cow`).
     let cow = crate::cow::Cow::at(&inst.root)?;
+    let site = inst.site()?;
     let _source_locks = match cow.source() {
         Some(source) if !args.dry_run => super::copy::lock_fetches(&Installation::new("", source))?,
         _ => Vec::new(),
@@ -195,7 +196,7 @@ pub fn dispatch(ctx: &Ctx, args: RefetchArgs) -> Res<()> {
     // stdout, so it must be shut down before any of that printing starts.
     let (progress, renderer) = manifest::setup_prodash();
     let mut classify = progress.add_child("classify repos");
-    let mut plan = fetch::plan(&list, &inst.root, &mut classify)?;
+    let mut plan = fetch::plan(&list, &site, &mut classify)?;
     drop(classify);
     renderer.shutdown_and_wait();
 
@@ -284,7 +285,7 @@ pub fn dispatch(ctx: &Ctx, args: RefetchArgs) -> Res<()> {
     let before = fs::read_to_string(&live_read).unwrap_or_default();
     // Until the new list is adopted (below), any way out of here (an error,
     // an interrupt, a list not adopted) undoes that.
-    let mut undo = Some(fetch::library::PutBack::drop_placements(&inst.root, &before, &composed)?);
+    let mut undo = Some(fetch::library::PutBack::drop_placements(&site, &before, &composed)?);
     let dropping = undo.as_ref().expect("just made").unplacing();
     for link in dropping.links() {
         println!("Removed the old library link at {link}.");
@@ -294,7 +295,7 @@ pub fn dispatch(ctx: &Ctx, args: RefetchArgs) -> Res<()> {
     }
     // Ctrl-C stops the fetch with what it did get done: that is recorded all
     // the same (below), and the refetch fails.
-    let (report, interrupted) = match fetch::execute_from(&plan, &inst.root, args.bundle.as_deref()) {
+    let (report, interrupted) = match fetch::execute_from(&plan, &site, args.bundle.as_deref()) {
         Ok(report) => (report, false),
         Err(e) => match e.downcast::<fetch::Interrupted>() {
             Ok(fetch::Interrupted(report)) => (report, true),
@@ -308,7 +309,7 @@ pub fn dispatch(ctx: &Ctx, args: RefetchArgs) -> Res<()> {
     // Post-pass bookkeeping: record what we fetched (prune safety + the
     // future rebuild-decision hookup), then report.
     if !report.repos.is_empty() {
-        fetch::FetchState::record(&inst.root, &report.records())?;
+        fetch::FetchState::record(&site, &report.records())?;
     }
     // Ctrl-C during the fetch: what completed is recorded above; everything
     // else (the summary, thornlist adoption, config reports) belongs to a
@@ -898,7 +899,7 @@ struct Orphan {
 /// back its `#DISABLED` thorns (a machine's enabled-thorns can re-enable
 /// those at build time, so their repos are not garbage).
 fn enumerate_orphans(inst: &Installation, list: &Thornlist, plan: &fetch::Plan) -> Res<Vec<Orphan>> {
-    let repos_dir = inst.root.join(&plan.root).join("repos");
+    let repos_dir = inst.site()?.repos(&plan.root);
     if !repos_dir.is_dir() {
         return Ok(Vec::new());
     }
@@ -916,7 +917,7 @@ fn enumerate_orphans(inst: &Installation, list: &Thornlist, plan: &fetch::Plan) 
         }
     }
 
-    let state = fetch::FetchState::read(&inst.root)?;
+    let state = inst.fetch_state()?;
     let mut orphans = Vec::new();
     for entry in fs::read_dir(&repos_dir).with_context(|| format!("Failed to list '{}'", repos_dir.display()))? {
         let entry = entry?;
@@ -1069,7 +1070,7 @@ fn prune_orphans(
         }
         // Untracked or modified content blocks prune (the ET test harness
         // leaves output in the source tree); -f prunes with a full backup.
-        let state = fetch::FetchState::read(&inst.root)?;
+        let state = inst.fetch_state()?;
         let record = state.as_ref().and_then(|s| s.repos.get(&o.repo));
         let probe = fetch::git::probe(
             &o.dir,
@@ -1119,7 +1120,7 @@ fn prune_orphans(
         }
         // -f on a dirty orphan: whole-repo backup before deletion (the same
         // guarantee as --overwrite-modified, scaled to "everything").
-        let state = fetch::FetchState::read(&inst.root)?;
+        let state = inst.fetch_state()?;
         let record = state.as_ref().and_then(|s| s.repos.get(&o.repo));
         let probe = fetch::git::probe(
             &o.dir,
@@ -1690,7 +1691,7 @@ mod tests {
         let (branch, head) = fetch::git::head_of(&dir).unwrap();
         let record = fetch::RepoRecord { url: url.clone(), branch: Some(branch), head: head.to_string(), commit: None };
         let records = fetch::FetchRecords { repos: vec![("KadathThorn".into(), record)], downloads: Vec::new() };
-        fetch::FetchState::record(&inst.root, &records).unwrap();
+        fetch::FetchState::record(&inst.site().unwrap(), &records).unwrap();
         let exclude = dir.join(".git/info/exclude");
         let mut text = fs::read_to_string(&exclude).unwrap_or_default();
         text.push_str(&format!("{}\n/src/fuka\n", fetch::library::EXCLUDE_COMMENT));
@@ -1741,7 +1742,7 @@ mod tests {
             repos: ["KadathThorn", "fuka", "old"].iter().map(|r| (r.to_string(), record(r))).collect(),
             downloads: Vec::new(),
         };
-        fetch::FetchState::record(tmp.path(), &records).unwrap();
+        fetch::FetchState::record(&fetch::Site::of_home(tmp.path()), &records).unwrap();
         let list = thornlist::parse(
             "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n\
              !TARGET = $ROOT/arrangements\n!TYPE = git\n!URL = https://x/KadathThorn.git\n!REPO_PATH = ../$2\n!CHECKOUT =\nFuka/KadathThorn\n\n\
@@ -1749,7 +1750,7 @@ mod tests {
         )
         .unwrap();
         let mut progress = prodash::tree::Root::new().add_child("plan");
-        let plan = fetch::plan(&list, tmp.path(), &mut progress).unwrap();
+        let plan = fetch::plan(&list, &fetch::Site::of_home(tmp.path()), &mut progress).unwrap();
         let orphans: Vec<String> = enumerate_orphans(&inst, &list, &plan).unwrap().into_iter().map(|o| o.repo).collect();
         assert_eq!(orphans, ["old"]);
 
