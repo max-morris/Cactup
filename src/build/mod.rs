@@ -26,7 +26,9 @@ use colored::Colorize;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 /// Make command used when a machine's `meta.toml` omits `[build].make`. It
@@ -2786,8 +2788,7 @@ pub fn execute(attempt: &mut BuildAttempt, tee: bool, probe: Option<SourceProbe>
         let exe_dir = cactus_root.join("exe");
         fs::create_dir_all(&exe_dir)
             .with_context(|| format!("Failed to create '{}'", exe_dir.display()))?;
-        fs::copy(prebuilt, exe_dir.join(format!("cactus_{name}")))
-            .with_context(|| format!("Failed to copy '{}'", prebuilt.display()))?;
+        install_prebuilt(prebuilt, &executable_path(&cactus_root, &name), &gix::interrupt::IS_INTERRUPTED)?;
         None
     } else {
         let vset = thaw_vars(&attempt.meta.vars, &attempt.meta.knobs)?;
@@ -2940,6 +2941,55 @@ pub fn execute(attempt: &mut BuildAttempt, tee: bool, probe: Option<SourceProbe>
     attempt.store_meta_keeping_job()?;
 
     Ok(meta)
+}
+
+/// Put a copy of the executable `prebuilt`, with its mode, at `target`
+/// (§7.7). Never written in place: simulations hold hard links to the file
+/// at `target` (§8.1), it may be running, and it may be `prebuilt` itself.
+/// The copy is made beside `target` and renamed over it; an error or an
+/// interrupt (`stop`) leaves `target` as it was.
+fn install_prebuilt(prebuilt: &Path, target: &Path, stop: &AtomicBool) -> Res<()> {
+    /// Copied between two looks at `stop`.
+    const CHUNK: u64 = 16 << 20;
+    let failed = || format!("Failed to copy '{}' to '{}'", prebuilt.display(), target.display());
+    let source = fs::File::open(prebuilt).with_context(failed)?;
+    let meta = source.metadata().with_context(failed)?;
+    let dir = target.parent().with_context(failed)?;
+    let temp = tempfile::Builder::new().prefix(".cactup-exe.").tempfile_in(dir).with_context(failed)?;
+
+    let (progress, renderer) = crate::manifest::setup_prodash_if_tty();
+    let name = target.file_name().unwrap_or(target.as_os_str()).to_string_lossy().into_owned();
+    let layout = crate::progress::Layout::for_names([name.as_str()]);
+    let mut line = crate::progress::Line::counting(progress.add_child(name.clone()), &name, layout);
+    line.phase("copying");
+    prodash::Progress::init(
+        &mut line,
+        Some(meta.len() as usize),
+        Some(prodash::unit::dynamic_and_mode(
+            prodash::unit::Bytes,
+            prodash::unit::display::Mode::with_throughput().and_percentage(),
+        )),
+    );
+    let copied = (|| -> Res<()> {
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                bail!("Interrupted");
+            }
+            let n = std::io::copy(&mut (&source).take(CHUNK), &mut temp.as_file()).with_context(failed)?;
+            if n == 0 {
+                return Ok(());
+            }
+            prodash::Count::inc_by(&line, n as usize);
+        }
+    })();
+    drop(line);
+    if let Some(renderer) = renderer {
+        renderer.shutdown_and_wait();
+    }
+    copied?;
+    temp.as_file().set_permissions(meta.permissions()).with_context(failed)?;
+    temp.persist(target).with_context(failed)?;
+    Ok(())
 }
 
 /// Run `config build` for `name` (§7): `prepare` then `execute`, exactly as
@@ -5019,6 +5069,68 @@ mod tests {
                 && err.contains(&attempt_dir.join("build.err").display().to_string()),
             "should point at build.out and build.err: {err}"
         );
+    }
+
+    /// A simulation's frozen executable is a hard link to
+    /// `exe/cactus_<config>` (§8.1): another `--virtual-executable` build
+    /// must put a new file there, never write into the one already there.
+    #[test]
+    fn a_virtual_rebuild_leaves_the_executables_of_simulations_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cactus = root.join("inst/Cactus");
+        let (_mdb, machine, inst, mut opts) = fake_tree(root, "*) exit 1 ;;");
+        let marker = completeness_marker(&cactus, "sim");
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::write(&marker, "").unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let mut virtual_build = |file: &Path| {
+            opts.flags.virtual_executable = Some(file.to_owned());
+            opts.flags.reconfig = true;
+            build(&inst, &machine, "sim", &opts).unwrap().meta.build_id
+        };
+        let (old, new) = (root.join("old"), root.join("new"));
+        fs::write(&old, "the old executable").unwrap();
+        fs::write(&new, "new").unwrap();
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o750)).unwrap();
+
+        // Frozen into a simulation as `sim create` does it.
+        let exe = executable_path(&cactus, "sim");
+        let build_id = virtual_build(&old);
+        let frozen = root.join("frozen");
+        let cached = crate::sim::cache::ensure_cached(&root.join("simhome"), &build_id, &exe).unwrap();
+        crate::sim::cache::link_into(&cached, &frozen).unwrap();
+
+        virtual_build(&new);
+        assert_eq!(fs::read_to_string(&frozen).unwrap(), "the old executable");
+        assert_eq!(fs::read_to_string(&cached).unwrap(), "the old executable");
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "new");
+        assert_eq!(mode(&exe), 0o750);
+
+        // The config's own executable given back to it stays whole.
+        virtual_build(&exe);
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "new");
+        assert_eq!(fs::read_dir(exe.parent().unwrap()).unwrap().count(), 1, "nothing is left beside it");
+    }
+
+    /// A copy that is interrupted or fails leaves the executable as it was,
+    /// and nothing beside it.
+    #[test]
+    fn an_unfinished_virtual_copy_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (new, exe) = (dir.path().join("new"), dir.path().join("exe/cactus_sim"));
+        fs::create_dir(exe.parent().unwrap()).unwrap();
+        fs::write(&new, "new").unwrap();
+        fs::write(&exe, "old").unwrap();
+        let err = install_prebuilt(&new, &exe, &AtomicBool::new(true)).unwrap_err();
+        assert!(format!("{err:#}").contains("Interrupted"), "{err:#}");
+        // A directory opens, and fails in the copy itself.
+        let err = install_prebuilt(dir.path(), &exe, &AtomicBool::new(false)).unwrap_err();
+        assert!(format!("{err:#}").contains("Failed to copy"), "{err:#}");
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
+        assert_eq!(fs::read_dir(exe.parent().unwrap()).unwrap().count(), 1);
     }
 
     /// The thornlist is a real rebuild input (§7.8), is remembered across
