@@ -107,9 +107,10 @@ Make jobs: 16
 A foreground build prints it before `make` starts. `build submit` prints it
 with the job id, and the build's log has it too. The number is that of the
 machine's make command, so it can differ from your `-j` on a machine whose
-definition fixes the parallelism. With `-j max` only the job itself can count
-its CPUs: `build submit` then says `counted when the build starts`, and the
-log has the number.
+definition fixes the parallelism. Where cactup cannot tell the number from
+that command, the line shows the command or `MAKEFLAGS` instead. With `-j max`
+only the job itself can count its CPUs: `build submit` then says `counted when
+the build starts`, and the log has the number.
 
 A queue-submitted build behaves like any other queued job: it can sit
 waiting for resources, and if you close your terminal or lose your

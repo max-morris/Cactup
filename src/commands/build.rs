@@ -67,7 +67,7 @@ fn auto_with(ctx: &Ctx, machine: &Machine, installation: &Installation, start: B
     if choose_submit(machine, &start.opts)? {
         let db = ctx.db.read()?;
         let submitted =
-            submit_impl(installation, machine, &db, &start, ctx.globals.hostname.as_deref(), false)?;
+            submit_impl(installation, machine, &db, &start, ctx.globals.hostname.as_deref())?;
         // `submitted` is None when the config was already up to date: there
         // is no job, so there is nothing to block on either.
         let Some((name, attempt_id)) = submitted.filter(|_| start.block) else { return Ok(()) };
@@ -185,7 +185,7 @@ fn build_to_completion_with(
     // The plain submit: `blocking-submit` is only ever `--block`'s.
     start.block = false;
     let db = ctx.db.read()?;
-    let submitted = submit_impl(installation, machine, &db, &start, ctx.globals.hostname.as_deref(), false)?;
+    let submitted = submit_impl(installation, machine, &db, &start, ctx.globals.hostname.as_deref())?;
     drop(db);
     // None: the config was already up to date, so there is no job.
     let Some((name, attempt_id)) = submitted else { return Ok(()) };
@@ -492,7 +492,7 @@ fn submit(ctx: &Ctx, args: BuildSubmitArgs) -> Res<()> {
     let installation = Installation::resolve(ctx)?;
     let db = ctx.db.read()?;
     let submitted =
-        submit_impl(&installation, &machine, &db, &args.start, ctx.globals.hostname.as_deref(), args.follow)?;
+        submit_impl(&installation, &machine, &db, &args.start, ctx.globals.hostname.as_deref())?;
     let Some((name, attempt_id)) = submitted else { return Ok(()) };
     let mode = match (args.start.block, args.follow) {
         (true, _) => Watch::Block,
@@ -516,16 +516,12 @@ fn discard_unsubmitted(attempt: &BuildAttempt) {
 /// the reservation into the attempt), then stage the attempt, generate the
 /// buildsubmitscript, and hand it to the scheduler. Mirrors
 /// `testsuite::run::start_impl`'s submit half.
-///
-/// `followed`: the build's output is streamed next (`--follow`), and says the
-/// parallelism itself.
 fn submit_impl(
     inst: &Installation,
     machine: &Machine,
     db: &Database,
     args: &BuildStartArgs,
     hostname_override: Option<&str>,
-    followed: bool,
 ) -> Res<Option<(String, u32)>> {
     require_can_submit_builds(machine)?;
     // §7.7: a virtual-executable build copies a prebuilt binary and runs no
@@ -678,12 +674,7 @@ fn submit_impl(
 
     let uni = submit_uni.as_ref().map(|(n, u)| (n.as_str(), *u));
     let attempt_id = attempt.id;
-    let parallelism = attempt
-        .meta
-        .make
-        .as_deref()
-        .filter(|_| !followed)
-        .map(|make| build::MakeParallelism::of(make).at_submit());
+    let parallelism = attempt.meta.make.as_deref().map(|make| build::MakeParallelism::of(make).at_submit());
 
     // §7.9's `--block` on a machine that declares [scheduler].blocking-submit:
     // the submit command itself does not return until the build is over, so
@@ -984,6 +975,11 @@ fn watch_build(machine: &Machine, config_dir: &Path, attempt_id: u32, mode: Watc
             let live = status.is_none_or(|status| {
                 matches!(status, JobStatus::Running | JobStatus::Queued | JobStatus::Holding)
             }) || lock_live;
+            // Read again: the build may have recorded its outcome, and its
+            // job ended, since the look above.
+            if !live && BuildAttempt::open(config_dir, attempt_id)?.meta.outcome.is_some() {
+                continue;
+            }
             if !live {
                 drop(waiting.take());
                 bail!(
@@ -2049,7 +2045,7 @@ mod tests {
         let inst = Installation::new("et", tmp.path().join("inst"));
         let db = Database::new();
 
-        submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("subhost"), false).unwrap();
+        submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("subhost")).unwrap();
 
         let config_dir = cactus.join("configs/sim");
         let attempt = BuildAttempt::open(&config_dir, 0).unwrap();
@@ -2108,7 +2104,7 @@ mod tests {
             fs::create_dir_all(cactus.join("thornlists")).unwrap();
             fs::write(cactus.join("thornlists").join(crate::installation::LIVE_THORNLIST), "A/B\n").unwrap();
             let inst = Installation::new("et", tmp.path().join("inst"));
-            submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost"), false).unwrap();
+            submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost")).unwrap();
             let attempt = BuildAttempt::open(&cactus.join("configs/sim"), 0).unwrap();
             assert_eq!(attempt.meta.universe.as_ref().map(|u| u.name.as_str()), Some("bu"));
             fs::read_to_string(attempt.submit_script_path()).unwrap()
@@ -2139,7 +2135,7 @@ mod tests {
         let scripts = dir.join("buildsubmitscripts");
         fs::rename(scripts.join("default.sh"), scripts.join("default.sh.off")).unwrap();
         fs::write(scripts.join("default.py"), "print(knob(\"allocation\"))\n").unwrap();
-        let err = submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost"), false)
+        let err = submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost"))
             .unwrap_err();
         assert!(format!("{err:#}").contains("knob allocation is unset"), "{err:#}");
         assert!(!BuildAttempt::attempt_dir(&config_dir, 0).exists(), "no attempt left behind");
@@ -2147,7 +2143,7 @@ mod tests {
         fs::remove_file(scripts.join("default.py")).unwrap();
         fs::rename(scripts.join("default.sh.off"), scripts.join("default.sh")).unwrap();
         let good = machine.meta.scheduler.submit.replace("echo 'sbatch: error: Invalid account' >&2; exit 1".to_owned());
-        let err = submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost"), false)
+        let err = submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost"))
             .unwrap_err();
         assert!(format!("{err:#}").contains("Invalid account"), "{err:#}");
         assert!(!BuildAttempt::attempt_dir(&config_dir, 0).exists(), "no attempt left behind");
@@ -2155,7 +2151,7 @@ mod tests {
         // A submit that went through but printed no job id keeps its
         // attempt: the job may be queued, and it would look for it.
         machine.meta.scheduler.submit = Some("echo 'no id here'".to_owned());
-        let err = submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost"), false)
+        let err = submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost"))
             .unwrap_err();
         assert!(format!("{err:#}").contains("Could not parse a job id"), "{err:#}");
         assert!(BuildAttempt::attempt_dir(&config_dir, 0).exists(), "the attempt stays");
@@ -2166,13 +2162,13 @@ mod tests {
         machine.meta.scheduler.blocking_submit = Some("echo 'sbatch: error: lost' >&2; exit 1".to_owned());
         let mut block = submit_args("sim", bare_topology());
         block.block = true;
-        submit_impl(&inst, &machine, &Database::new(), &block, Some("subhost"), false).unwrap_err();
+        submit_impl(&inst, &machine, &Database::new(), &block, Some("subhost")).unwrap_err();
         assert!(BuildAttempt::attempt_dir(&config_dir, 0).exists(), "the attempt stays");
         fs::remove_dir_all(BuildAttempt::attempt_dir(&config_dir, 0)).unwrap();
         machine.meta.scheduler.blocking_submit = None;
 
         machine.meta.scheduler.submit = good;
-        submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost"), false).unwrap();
+        submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost")).unwrap();
         assert!(BuildAttempt::open(&config_dir, 0).unwrap().meta.submitted, "the good submit is attempt 0");
     }
 
@@ -2209,7 +2205,7 @@ mod tests {
         fs::write(cactus.join("thornlists").join(crate::installation::LIVE_THORNLIST), "A/B\n").unwrap();
         let inst = Installation::new("et", tmp.path().join("inst"));
 
-        submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost"), false).unwrap();
+        submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("subhost")).unwrap();
 
         let config_dir = cactus.join("configs/sim");
         let attempt = BuildAttempt::open(&config_dir, 0).unwrap();
@@ -2319,7 +2315,7 @@ mod tests {
         topology.queue = queue.map(str::to_owned);
         let mut args = submit_args("sim", topology);
         args.opts.flags.flavor = Some(flavor.to_owned());
-        submit_impl(&inst, &machine, &Database::new(), &args, Some("subhost"), false)?;
+        submit_impl(&inst, &machine, &Database::new(), &args, Some("subhost"))?;
         let attempt = BuildAttempt::open(&cactus.join("configs/sim"), 0).unwrap();
         Ok(fs::read_to_string(attempt.submit_script_path()).unwrap())
     }
@@ -2343,7 +2339,7 @@ mod tests {
             }
             let mut args = submit_args("sim", bare_topology());
             args.opts.flags.flavor = Some("cpu".to_owned());
-            submit_impl(&inst, &machine, &db, &args, Some("subhost"), false).unwrap();
+            submit_impl(&inst, &machine, &db, &args, Some("subhost")).unwrap();
             let attempt = BuildAttempt::open(&cactus.join("configs/sim"), 0).unwrap();
             fs::read_to_string(attempt.submit_script_path()).unwrap()
         };
@@ -2400,7 +2396,7 @@ mod tests {
 
         let mut args = submit_args("sim", bare_topology());
         args.block = true;
-        submit_impl(&inst, &machine, &db, &args, Some("h"), false).unwrap();
+        submit_impl(&inst, &machine, &db, &args, Some("h")).unwrap();
 
         let attempt = BuildAttempt::open(&cactus.join("configs/sim"), 0).unwrap();
         assert_eq!(attempt.meta.job_id, "JOB-WAITED0");
@@ -2438,7 +2434,7 @@ mod tests {
 
         let mut args = submit_args("sim", bare_topology());
         args.block = true;
-        submit_impl(&inst, &machine, &db, &args, Some("h"), false).unwrap();
+        submit_impl(&inst, &machine, &db, &args, Some("h")).unwrap();
 
         let attempt = BuildAttempt::open(&cactus.join("configs/sim"), 0).unwrap();
         assert_eq!(attempt.meta.job_id, "JOB-LATE0");
@@ -2468,7 +2464,7 @@ mod tests {
 
         let mut args = submit_args("sim", bare_topology());
         args.block = true;
-        submit_impl(&inst, &machine, &db, &args, Some("h"), false).unwrap();
+        submit_impl(&inst, &machine, &db, &args, Some("h")).unwrap();
 
         let attempt = BuildAttempt::open(&cactus.join("configs/sim"), 0).unwrap();
         assert_eq!(attempt.meta.job_id, "JOB-B0");
@@ -2498,7 +2494,7 @@ mod tests {
 
         let mut args = submit_args("sim", bare_topology());
         args.block = true;
-        submit_impl(&inst, &machine, &db, &args, Some("h"), false).unwrap();
+        submit_impl(&inst, &machine, &db, &args, Some("h")).unwrap();
 
         // The compute node runs and records a completed build...
         let config_dir = cactus.join("configs/sim");
@@ -2520,6 +2516,41 @@ mod tests {
         assert!(err.contains("Build of sim failed"), "{err}");
         assert!(err.contains("build.out"), "{err}");
         assert!(err.contains("build.err"), "{err}");
+    }
+
+    /// A build that finishes between the wait's look at its record and its
+    /// question to the scheduler finished, with the outcome it recorded: the
+    /// scheduler's query here records it, and then does not list the job.
+    #[test]
+    fn a_build_that_ends_while_the_scheduler_is_asked_keeps_its_outcome() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cactus = tmp.path().join("inst/Cactus");
+        let mut machine =
+            fake_submit_machine(&tmp.path().join("mdb/fake"), &completing_make_body(&cactus, "sim"), "", false);
+        fs::create_dir_all(cactus.join("thornlists")).unwrap();
+        fs::write(cactus.join("thornlists").join(crate::installation::LIVE_THORNLIST), "A/B\n").unwrap();
+        let inst = Installation::new("et", tmp.path().join("inst"));
+        submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("h")).unwrap();
+
+        let config_dir = cactus.join("configs/sim");
+        let record = BuildAttempt::meta_path(&BuildAttempt::attempt_dir(&config_dir, 0));
+        let (queued, finished) = (tmp.path().join("queued.toml"), tmp.path().join("finished.toml"));
+        fs::copy(&record, &queued).unwrap();
+        let mut attempt = BuildAttempt::open(&config_dir, 0).unwrap();
+        attempt.meta.outcome = Some(BuildOutcomeRecord { exit_status: Some(0), complete: true });
+        attempt.store_meta().unwrap();
+        fs::rename(&record, &finished).unwrap();
+        fs::rename(&queued, &record).unwrap();
+        machine.meta.scheduler.get_status = Some(format!("cp '{}' '{}'", finished.display(), record.display()));
+        watch_build(&machine, &config_dir, 0, Watch::Block).unwrap();
+
+        // One that is gone and recorded nothing is still said to be.
+        let mut attempt = BuildAttempt::open(&config_dir, 0).unwrap();
+        attempt.meta.outcome = None;
+        attempt.store_meta().unwrap();
+        machine.meta.scheduler.get_status = Some("true".to_owned());
+        let err = format!("{:#}", watch_build(&machine, &config_dir, 0, Watch::Block).unwrap_err());
+        assert!(err.contains("ended without recording an outcome"), "{err}");
     }
 
     /// `build run` never queues anything, so `--block` has nothing to wait
@@ -2597,7 +2628,7 @@ mod tests {
         let db = Database::new();
 
         let err =
-            submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("h"), false).unwrap_err();
+            submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("h")).unwrap_err();
         assert!(format!("{err:#}").contains("SIMULATION_NAME"), "{err:#}");
     }
 
@@ -2615,7 +2646,7 @@ mod tests {
         let db = Database::new();
 
         let err =
-            submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("h"), false).unwrap_err();
+            submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("h")).unwrap_err();
         assert!(format!("{err:#}").contains("buildsubmitscript"), "{err:#}");
     }
 
@@ -2633,7 +2664,7 @@ mod tests {
         let db = Database::new();
 
         let err =
-            submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("h"), false).unwrap_err();
+            submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("h")).unwrap_err();
         assert!(format!("{err:#}").contains("[scheduler].submit"), "{err:#}");
     }
 
@@ -2654,7 +2685,7 @@ mod tests {
         let mut args = submit_args("sim", bare_topology());
         args.opts.flags.virtual_executable = Some(PathBuf::from("/bin/true"));
 
-        let err = submit_impl(&inst, &machine, &db, &args, Some("h"), false).unwrap_err();
+        let err = submit_impl(&inst, &machine, &db, &args, Some("h")).unwrap_err();
         assert!(format!("{err:#}").contains("--virtual-executable"), "{err:#}");
     }
 
@@ -2677,11 +2708,11 @@ mod tests {
         let inst = Installation::new("et", tmp.path().join("inst"));
         let db = Database::new();
 
-        submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("h"), false).unwrap();
+        submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("h")).unwrap();
 
         // A second submit is refused...
         let err =
-            submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("h"), false).unwrap_err();
+            submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("h")).unwrap_err();
         assert!(format!("{err:#}").contains("is already building (job "), "{err:#}");
 
         // ...and so is a foreground run of the same config.
@@ -2694,7 +2725,7 @@ mod tests {
         // submit proceeds, minting attempt 0001.
         let mut forced = submit_args("sim", bare_topology());
         forced.opts.flags.force = true;
-        submit_impl(&inst, &machine, &db, &forced, Some("h"), false).unwrap();
+        submit_impl(&inst, &machine, &db, &forced, Some("h")).unwrap();
         assert_eq!(BuildAttempt::latest_id(&cactus.join("configs/sim")).unwrap(), Some(1));
     }
 
@@ -2735,7 +2766,7 @@ mod tests {
 
         // Finished: a second foreground build and a submit both go ahead.
         foreground(false).unwrap();
-        submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("h"), false).unwrap();
+        submit_impl(&inst, &machine, &db, &submit_args("sim", bare_topology()), Some("h")).unwrap();
         assert!(!stopped.exists(), "the scheduler's stop ran on a foreground attempt's pid");
 
         // Killed before recording an outcome: the same, -f included.
@@ -2776,7 +2807,7 @@ mod tests {
         assert!(err.contains("cactup build <name>"), "{err}");
         let submitted = format!(
             "{:#}",
-            submit_impl(&inst, &machine, &db, &start_args(None, None), Some("h"), false).unwrap_err()
+            submit_impl(&inst, &machine, &db, &start_args(None, None), Some("h")).unwrap_err()
         );
         assert_eq!(submitted, err, "both start paths must give the same hint");
 

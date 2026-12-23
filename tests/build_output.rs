@@ -3,6 +3,7 @@
 //! through the cactup binary, on a machine whose `make` is a script and whose
 //! scheduler starts a job in the background.
 
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
@@ -74,8 +75,9 @@ impl World {
         text(&out.stdout).trim().to_owned()
     }
 
-    fn cactup(&self, args: &[&str]) -> Output {
-        Command::new(CACTUP)
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(CACTUP);
+        command
             .arg("--mdb-path")
             .arg(self.path("mdb"))
             .args(["--machine", "fake", "-K", "build-cache=off"])
@@ -84,9 +86,13 @@ impl World {
             .env("HOME", self.tmp.path())
             .env("CACTUP_HOME", self.path("cactup"))
             .env_remove("MAKEFLAGS")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .env_remove("GNUMAKEFLAGS")
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn cactup(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     /// `args` succeeds; what it printed.
@@ -147,6 +153,8 @@ fn jobs(said: &str) -> Vec<&str> {
 /// asked for, as `make` does.
 const FAKE_MAKE: &str = r#"#!/bin/sh
 echo "fake-make: $*"
+# Held, for a minute at most, while the file is there.
+for _ in $(seq 600); do [ -e "$0.hold" ] || break; sleep 0.1; done
 all=$*
 for target; do :; done
 case "$all" in
@@ -200,7 +208,26 @@ fn queueing() -> World {
 #[test]
 fn an_import_does_not_show_the_log_of_a_queued_build() {
     let w = queueing();
-    let said = w.imports(&[]);
+    // The build runs until the import has said that it waits.
+    w.write("bin/fakemake.hold", "");
+    let args = w.import(&[]);
+    let mut child = w
+        .command(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        if line.starts_with("Follow its log with ") {
+            std::fs::remove_file(w.path("bin/fakemake.hold")).unwrap();
+        }
+        said.push_str(&format!("{line}\n"));
+    }
+    let out = child.wait_with_output().unwrap();
+    said.push_str(&text(&out.stderr));
+    assert!(out.status.success(), "{said}");
     assert!(said.contains("Submitted build of bhns as job "), "{said}");
     assert!(!said.contains("fake-make"), "the log of a queued build: {said}");
     assert!(said.contains("Follow its log with `cactup -I bhns build log bhns -f`."), "{said}");
@@ -214,6 +241,25 @@ fn an_import_does_not_show_the_log_of_a_queued_build() {
     assert!(log.contains("fake-make: -j4 bhns\n"), "{log}");
 }
 
+/// An import whose queued build fails says where the build's output is, does
+/// not show it, and stops there.
+#[test]
+fn an_import_whose_queued_build_fails_names_the_logs() {
+    let w = queueing();
+    w.executable("bin/fakemake", "#!/bin/sh\necho 'no such thorn'\nexit 3\n");
+    let args = w.import(&["--submit"]);
+    let out = w.cactup(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    let attempt = "configs/bhns/.cactup-builds/0000";
+    assert!(said.contains("Build of bhns failed; see '"), "{said}");
+    assert!(said.contains(&format!("{attempt}/build.out'")) && said.contains(&format!("{attempt}/build.err'")), "{said}");
+    assert!(said.contains("Import stopped while building."), "{said}");
+    assert!(!said.contains("no such thorn"), "the log of a queued build: {said}");
+    assert!(w.build_out("bhns", 0).contains("no such thorn"));
+    assert!(!said.contains("Created simulation") && !w.path("cactup/simulations").exists(), "{said}");
+}
+
 /// An import whose build runs here shows it, as `build run` does.
 #[test]
 fn an_import_shows_a_build_that_runs_here() {
@@ -223,10 +269,10 @@ fn an_import_shows_a_build_that_runs_here() {
     assert_eq!(jobs(&said), ["Make jobs: 3"], "{said}");
 }
 
-/// Each way to build says the parallelism once; a config already up to date
+/// Each way to build says the parallelism; a config already up to date
 /// runs no make, and says none.
 #[test]
-fn every_build_says_its_parallelism_once() {
+fn every_build_says_its_parallelism() {
     let w = queueing();
     w.imports(&["-j", "2"]);
 
@@ -247,9 +293,10 @@ fn every_build_says_its_parallelism_once() {
     assert!(!said.contains("fake-make"), "{said}");
     assert_eq!(jobs(&w.build_out("bhns", 2)), ["Make jobs: 5"]);
 
-    // Followed: the log says it.
+    // Followed: at the submit, as the job may start much later, and in the log.
     let said = w.says(&["-I", "bhns", "build", "submit", "bhns", "-f", "--follow"]);
-    assert_eq!(jobs(&said), ["Make jobs: 4"], "{said}");
+    assert_eq!(jobs(&said), ["Make jobs: 4", "Make jobs: 4"], "{said}");
+    assert!(said.find("Make jobs: 4") < said.find("Following build"), "{said}");
     assert!(said.contains("fake-make: -j4 bhns\n"), "{said}");
 
     // All CPUs of the job: only the job can count them.

@@ -3344,20 +3344,24 @@ degenerating into a bare `make -j` (unbounded parallelism). It only takes effect
 where `@MAKEJOBS@` is referenced (the default make command and any machine that
 templates it).
 
-**Every build says its parallelism, once.** The first step of the build script
+**Every build says its parallelism.** The first step of the build script
 prints `Make jobs: N`, so the line comes from the shell that runs `make`: on
 the terminal and in `build.out` for a foreground build, in the job's log for a
 queued one. The value is read off the resolved make command
 (`build::MakeParallelism`), not off `--make-jobs`, since a machine whose
 `[build].make` has a `-j` of its own, or none, does not run with
-`--make-jobs`. `-j max`, or any other shell expression, is evaluated there. No
-`-j` is 1, shown with the environment's `MAKEFLAGS` when there is one; a bare
-`-j` is `unlimited`; a `-j` that cactup cannot read is shown as the machine
-gives it. `build submit` prints the same line when the job is submitted: a
-number is known then (`-j`, else `-c`, else `[build].make-jobs`), and an
-expression is "counted when the build starts". With `--follow` it leaves the
-line to the log that it streams. A build that runs no `make` (the config is up
-to date, `--virtual-executable`) prints none.
+`--make-jobs`. Only a command of plain words is read, with a number, `-j max`'s
+expression, `$(nproc)` or a variable as its `-j`, quoted or not (an expression
+is evaluated there); a bare `-j` is `unlimited`, and no `-j` is 1, or "as set by
+MAKEFLAGS" where the environment has one. Any other command is shown as it is
+("as set by …"): never a number that may be wrong. `build submit` prints the
+line too, with the job id, whatever happens next (`--follow` and `--block`
+included: the job may start much later than the user stays). A number is known
+then (`-j`, else `-c`, else `[build].make-jobs`); an expression is "counted
+when the build starts", and a command without `-j` is "1 unless the job sets
+MAKEFLAGS". A followed build therefore shows it twice, at the submit and in
+its log. A build that runs no `make` (the config is up to date,
+`--virtual-executable`) prints none.
 
 ### 7.7 Virtual / prebuilt executables
 
