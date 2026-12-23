@@ -136,10 +136,11 @@ pub struct BuildMeta {
     pub alias: String,
     pub config_dir: PathBuf,
     pub cactus_root: PathBuf,
-    /// NOT derivable from `cactus_root`: `fetch::source_heads` takes the
-    /// *installation* root and joins the thornlist's own recorded root
-    /// (which need not match `cactus_root`'s `!DEFINE ROOT`), so a compute
-    /// node re-deriving source heads needs this frozen separately.
+    /// What the targets of a thornlist are relative to, frozen because it is
+    /// NOT derivable from `cactus_root` (a `!DEFINE ROOT` may have several
+    /// components). `installation::frozen_site` makes the job's `Site` from
+    /// both, so a compute node re-derives source heads without reading the
+    /// installation.
     pub install_root: PathBuf,
     pub submitted: bool,
     /// The scheduler's job id, `restart::NO_JOB_ID` when submission failed,
