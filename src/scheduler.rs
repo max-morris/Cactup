@@ -439,6 +439,21 @@ impl Statuses {
     }
 }
 
+/// Run `ask`, a query about `jobs` jobs, under a progress line; `ask` counts
+/// the jobs answered.
+fn shown_asking<T>(jobs: usize, ask: impl FnOnce(&(dyn Fn(usize) + Sync)) -> T) -> T {
+    let (progress, renderer) = crate::manifest::setup_prodash_if_tty();
+    let asking = progress.add_child("ask the scheduler");
+    asking.init(Some(jobs), Some(prodash::unit::label("jobs")));
+    let asking = std::sync::Mutex::new(asking);
+    let answer = ask(&|n| asking.lock().expect("progress poisoned").inc_by(n));
+    drop(asking);
+    if let Some(renderer) = renderer {
+        renderer.shutdown_and_wait();
+    }
+    answer
+}
+
 /// Scheduler driver for one machine.
 pub struct Scheduler<'m> {
     meta: &'m Meta,
@@ -655,7 +670,18 @@ impl<'m> Scheduler<'m> {
     /// asking is only the best-effort check for a requeued job, and must not
     /// hold up a record that ended for good. Before the end it is the error.
     pub fn get_status_of(&self, job: JobRef<'_>, ended: bool) -> Res<JobStatus> {
-        match self.get_status(job) {
+        Self::taken_after_end(self.get_status(job), job, ended)
+    }
+
+    /// [`Self::get_status_of`] under a progress line, for a command that has
+    /// printed nothing yet.
+    pub fn get_status_shown(&self, job: JobRef<'_>, ended: bool) -> Res<JobStatus> {
+        let answer = shown_asking(1, |_| self.get_status(job));
+        Self::taken_after_end(answer, job, ended)
+    }
+
+    fn taken_after_end(answer: Res<JobStatus>, job: JobRef<'_>, ended: bool) -> Res<JobStatus> {
+        match answer {
             Err(e) if ended && e.downcast_ref::<FailedQuery>().is_some() => {
                 note_taken_as_ended(job.id);
                 Ok(JobStatus::Unknown)
@@ -689,6 +715,12 @@ impl<'m> Scheduler<'m> {
         self.job_ids() == JobIds::Scheduler
     }
 
+    /// Whether a job of a record made for machine `record_machine` is one of
+    /// this scheduler's, not another cluster's that shares the home.
+    pub fn serves(&self, record_machine: &str) -> bool {
+        self.machine.is_none_or(|machine| machine == record_machine)
+    }
+
     /// Whether a job of a record made for machine `record_machine`, whose
     /// record ended at `ended_at`, is still asked about: where a batch
     /// scheduler may requeue it ([`Self::may_requeue`]), only for a record of
@@ -699,7 +731,7 @@ impl<'m> Scheduler<'m> {
     /// and a record with no end time is taken as ended too.
     pub fn asks_after_end(&self, record_machine: &str, ended_at: Option<DateTime<Utc>>) -> bool {
         self.may_requeue()
-            && self.machine.is_none_or(|machine| machine == record_machine)
+            && self.serves(record_machine)
             && ended_at.is_some_and(|ended| Utc::now() - ended < REQUEUE_WINDOW)
     }
 
@@ -832,15 +864,7 @@ impl<'m> Scheduler<'m> {
     /// failing with "interrupted" on Ctrl-C rather than handing back the
     /// statuses it did not get.
     pub fn get_statuses_shown(&self, jobs: &[JobRef<'_>]) -> Res<Statuses> {
-        let (progress, renderer) = crate::manifest::setup_prodash_if_tty();
-        let asking = progress.add_child("ask the scheduler");
-        asking.init(Some(jobs.len()), Some(prodash::unit::label("jobs")));
-        let asking = std::sync::Mutex::new(asking);
-        let statuses = self.get_statuses_counted(jobs, &|n| asking.lock().expect("progress poisoned").inc_by(n));
-        drop(asking);
-        if let Some(renderer) = renderer {
-            renderer.shutdown_and_wait();
-        }
+        let statuses = shown_asking(jobs.len(), |done| self.get_statuses_counted(jobs, done));
         if gix::interrupt::is_triggered() {
             bail!("Interrupted");
         }

@@ -7,7 +7,7 @@ use crate::scheduler::{AfterEnd, EndedStop, JobRef, JobStatus, Scheduler, Shared
 use crate::sim::cache;
 use crate::testsuite::{active_results_id, list_results_ids, results_name, TestRun};
 use crate::Res;
-use anyhow::{bail, Context};
+use anyhow::{anyhow, bail, Context};
 use colored::Colorize;
 use std::fs;
 use std::path::PathBuf;
@@ -214,22 +214,26 @@ pub fn log_cmd(ctx: &Ctx, name: &str, mode: crate::tail::FollowMode) -> Res<()> 
         Some(id) => format!("{} {}", name.bold(), results_name(id)),
         None => name.bold().to_string(),
     };
-    crate::tail::tail_log(&sources, mode, &subject, || {
-        let machine = crate::commands::machine::resolve_for_log(ctx)?;
-        let sched = Scheduler::for_machine(&machine);
-        run_record(&run, &sched).has_ended(&sched)
+    let machine = crate::commands::machine::LogMachine::new(ctx);
+    crate::tail::tail_log(&sources, mode, &subject, &run.running_lock_path(), |progress| {
+        let run = TestRun::open(&run.dir).map_err(|_| anyhow!("its record cannot be read"))?;
+        run_record(&run).has_ended(|| machine.scheduler(), progress)
     })
 }
 
-/// What tells whether `run` is over (`test log`): its recorded end, unless
-/// the scheduler may have requeued its job ([`TestRun::pending_job`]). The
-/// heartbeat file outlives a run in the same directory, so what says that
-/// this one started is the status it records then.
-fn run_record<'a>(run: &'a TestRun, sched: &Scheduler) -> crate::tail::RunRecord<'a> {
+/// What tells whether `run` is over (`test log`). An interactive one has no
+/// job, its job id being a pid ([`TestRun::pending_job`]). The heartbeat file
+/// outlives a run in the same directory, so what says that this one started
+/// is the status it records then.
+fn run_record(run: &TestRun) -> crate::tail::RunRecord<'_> {
+    let meta = &run.meta;
     crate::tail::RunRecord {
-        started: run.meta.status.is_some(),
-        recorded_end: run.meta.timestamps.finished.is_some(),
-        job: run.pending_job(sched),
+        started: meta.status.is_some(),
+        recorded_end: meta.timestamps.finished.is_some(),
+        job: (meta.timestamps.submitted.is_some() && meta.job_id != crate::sim::restart::NO_JOB_ID)
+            .then(|| meta.job()),
+        machine: &meta.machine,
+        requeue_end: crate::scheduler::end_to_ask(meta.timestamps.finished, meta.timestamps.job_stopped),
         running_lock: run.running_lock_path(),
         heartbeat: run.heartbeat_path(),
     }

@@ -1,18 +1,18 @@
 //! Shared `log` machinery for `sim log`, `test log` and `build log`: print the
 //! trailing tail of a run's stdout/stderr, and — depending on [`FollowMode`] —
-//! keep streaming newly-appended bytes (`tail -f` style) until Ctrl-C. A run
-//! that has ended ([`RunRecord::has_ended`]) is not waited on.
+//! keep streaming newly-appended bytes (`tail -f` style) until the run has
+//! ended ([`RunRecord::has_ended`]) or Ctrl-C.
 //!
 //! [`LogTail`] is the reusable incremental-read poller behind every follow
-//! mode: [`follow_combined`] (both sources, headers on switch — also Part
-//! B's non-TTY fallback for the side-by-side TUI) and the single-source
-//! `--follow-out`/`--follow-err` loop in [`tail_log`] itself. [`PollBackoff`]
-//! paces how often those loops stat their files.
+//! mode: [`follow`] (one source raw, or both with headers on switch — the
+//! latter also Part B's non-TTY fallback for the side-by-side TUI) and the
+//! TUI's panes. [`PollBackoff`] paces how often they stat their files.
 
 use crate::lock::{mtime_age, LinkLock, HEARTBEAT_STALE_SECS};
-use crate::scheduler::{is_live, JobRef, JobStatus, Scheduler};
+use crate::mdb::meta::JobIds;
+use crate::scheduler::{JobRef, JobStatus, Scheduler};
 use crate::Res;
-use anyhow::{bail, Context};
+use anyhow::{anyhow, bail, Context};
 use colored::Colorize;
 use std::fs;
 use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
@@ -157,7 +157,7 @@ pub(crate) enum FollowMode {
     /// Static tail only — the original, unchanged behavior.
     None,
     /// Follow both stdout and stderr. On a TTY, Part B fronts this with a
-    /// full-screen side-by-side TUI; [`follow_combined`] is the combined
+    /// full-screen side-by-side TUI; [`follow`] is the combined
     /// `tail -f`-with-headers stream used as its non-TTY fallback (and, for
     /// now, Part A's whole implementation of this mode).
     Both,
@@ -184,57 +184,103 @@ impl FollowMode {
 }
 
 /// What a run (a build attempt, a simulation restart, a test run) recorded
-/// of itself, as far as telling whether it is over needs it.
+/// of itself, as far as telling whether it is over needs it. Read afresh for
+/// every [`Self::has_ended`].
 pub(crate) struct RunRecord<'a> {
-    /// The run recorded that it started.
+    /// The run recorded that it started (holding `running_lock` already).
     pub started: bool,
     /// The run (or the command that stopped it) recorded its end.
     pub recorded_end: bool,
-    /// The job that the state rules of the run's kind ask the scheduler about
-    /// (§10): after a recorded end, only one that may have been requeued.
+    /// The job that the run was submitted as; none for a foreground run.
     pub job: Option<JobRef<'a>>,
+    /// The machine that the record was made for.
+    pub machine: &'a str,
+    /// The recorded end after which the job may have been requeued
+    /// (`Scheduler::asks_after_end`); `None` where that is settled.
+    pub requeue_end: Option<chrono::DateTime<chrono::Utc>>,
     pub running_lock: PathBuf,
     pub heartbeat: PathBuf,
 }
 
 impl RunRecord<'_> {
-    /// Whether the run is over: nothing more will be written to its log. The
-    /// reaper's rule for a dead restart (`sim::restart::reap_stale`, §8.3):
-    /// `running.lock` is not held, the scheduler does not list the job, and
-    /// the run recorded its end or its heartbeat is stale. A run that never
-    /// started is not over: its log may still come. A state that cannot be
-    /// read is an error, never an end.
-    pub fn has_ended(&self, sched: &Scheduler) -> Res<bool> {
+    /// Whether the run is over: nothing more will be written to its log
+    /// (§8.6). While `running.lock` is held it is not, and nothing is asked.
+    /// Otherwise the scheduler has a say ([`Self::may_go_on`]): after the
+    /// recorded end only by listing the job, so that no answer is the end;
+    /// before it no answer is an error, never an end. `sched` finds this
+    /// host's scheduler, and is called only where there is a job to ask it
+    /// about; `progress` draws a progress line meanwhile.
+    pub fn has_ended<'s>(&self, sched: impl FnOnce() -> Res<Scheduler<'s>>, progress: bool) -> Res<bool> {
         if LinkLock::is_held_live(&self.running_lock)? {
             return Ok(false);
         }
-        // Another host's pid cannot be asked about here; its lock, above, says.
-        if let Some(job) = self.job
-            && sched.recorded_elsewhere(job).is_none()
-        {
-            let statuses = sched.get_statuses_shown(&[job])?;
-            let Some(&status) = statuses.get(job) else {
-                bail!("the status query for job {} failed", job.id);
-            };
-            let listed = match self.recorded_end {
-                true => is_live(status, true),
-                false => status != JobStatus::Unknown,
-            };
-            if listed {
-                return Ok(false);
+        match self.may_go_on(sched, progress) {
+            Err(e) if self.recorded_end && !gix::interrupt::is_triggered() => {
+                let job = self.job.map_or("", |job| job.id);
+                eprintln!(
+                    "{} cannot ask whether job {job} was queued again after its run ended: {e:#}\n\
+                     The run is taken to be over.",
+                    "note:".yellow()
+                );
+                Ok(true)
             }
+            other => Ok(!other?),
         }
-        let silent = || mtime_age(&self.heartbeat).is_some_and(|age| age.as_secs() >= HEARTBEAT_STALE_SECS);
-        Ok(self.recorded_end || (self.started && silent()))
     }
+
+    /// Whether the run, with its lock free, may still write.
+    fn may_go_on<'s>(&self, sched: impl FnOnce() -> Res<Scheduler<'s>>, progress: bool) -> Res<bool> {
+        // No scheduler knows of the run: it held its lock from its start to
+        // its end, so once started it is over.
+        let on_its_own = || match self.started || self.recorded_end {
+            true => Ok(false),
+            false => bail!("it has not started, and no job is recorded"),
+        };
+        let Some(job) = self.job else { return on_its_own() };
+        let sched = sched()?;
+        if self.recorded_end && !sched.asks_after_end(self.machine, self.requeue_end) {
+            return Ok(false);
+        }
+        if !sched.serves(self.machine) {
+            bail!("job {} was submitted on machine {}, which is not this one", job.id, self.machine);
+        }
+        if sched.recorded_elsewhere(job).is_some() {
+            return on_its_own();
+        }
+        let status = match progress {
+            true => sched.get_status_shown(job, self.recorded_end)?,
+            false => sched.get_status_of(job, self.recorded_end)?,
+        };
+        let silent = || mtime_age(&self.heartbeat).is_none_or(|age| age.as_secs() >= HEARTBEAT_STALE_SECS);
+        Ok(match status {
+            JobStatus::Queued | JobStatus::Holding | JobStatus::Running => true,
+            // Gone, or listed in a state no pattern reads: the ended job.
+            _ if self.recorded_end => false,
+            // Suspended, exiting: the scheduler still has it.
+            JobStatus::Error => true,
+            JobStatus::Unknown if sched.job_ids() == JobIds::Pids => false,
+            // The reaper's rule (§8.3): the scheduler may only have lost
+            // sight of a run that was alive just now.
+            JobStatus::Unknown if self.started => !silent(),
+            JobStatus::Unknown if sched.tells_failed_queries() => false,
+            JobStatus::Unknown => bail!("the scheduler does not list job {}, or could not be asked", job.id),
+        })
+    }
+}
+
+/// Say that the record of run `subject` could not be read (`e`), and where
+/// its log is looked for instead.
+pub(crate) fn note_unreadable_record(subject: &str, e: &anyhow::Error, sources: &[(&str, PathBuf); 2]) {
+    eprintln!(
+        "{} cannot read the record of {subject}: {e:#}\nIts log is taken to be '{}' and '{}'.",
+        "note:".yellow(),
+        sources[0].1.display(),
+        sources[1].1.display()
+    );
 }
 
 fn source_header(path: &Path, label: &str) -> colored::ColoredString {
     format!("==> {} ({}) <==", path.display(), label).bold()
-}
-
-fn print_source_header(path: &Path, label: &str) {
-    println!("{}", source_header(path, label));
 }
 
 /// Incremental reader over a single log file: remembers how far it has read
@@ -289,6 +335,13 @@ pub(crate) struct StaticTail {
     /// Byte offset the file had been read to — hand this straight to
     /// [`LogTail::new`] so the follow resumes on the first *unprinted* byte.
     pub offset: u64,
+}
+
+impl StaticTail {
+    /// The lines, each with its newline.
+    fn text(&self) -> String {
+        self.lines.iter().flat_map(|line| [line, "\n"]).collect()
+    }
 }
 
 /// Read the trailing backlog of `path`: at most `max_lines` lines taken from
@@ -367,244 +420,243 @@ fn sleep_interruptibly(interval: std::time::Duration, stop: &AtomicBool) {
     }
 }
 
+/// How often a follow asks whether its run has ended, while the output is
+/// quiet: far coarser than the output poll, since the answer may be a round
+/// trip to the scheduler (as often as `build submit --follow` asks).
+const ASK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long after a run is found to be over its last bytes may take to land:
+/// what its job script prints once cactup has recorded the end.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Print the trailing tail of each labeled source and, per `mode`, keep
-/// streaming appended bytes until Ctrl-C. `subject` is the already-formatted
-/// run descriptor used in the "no output yet" / "waiting" messages (e.g. the
-/// bolded name plus the restart/results directory). `sources[0]` is always
-/// `("stdout", ...)`, `sources[1]` `("stderr", ...)`.
+/// streaming appended bytes until the run is over or Ctrl-C ([`follow`]).
+/// `subject` is the already-formatted run descriptor used in messages (e.g.
+/// the bolded name plus the restart/results directory). `sources[0]` is
+/// always `("stdout", ...)`, `sources[1]` `("stderr", ...)`; `running_lock`
+/// is the run's.
 ///
-/// `ended` says whether the run is over ([`RunRecord::has_ended`]). It may
-/// ask the scheduler, so it is called only where the answer matters: before
-/// streaming (of a run that is over the whole log is printed instead, and
-/// that is all: a pipe behind it must not search a fragment), and where there
-/// is no log (an error once the run is over). An error from it is
-/// a state that could not be read: said, and the run taken as not over. It is
-/// asked once, up front: following a live run lasts until Ctrl-C.
+/// `ended` says whether the run is over ([`RunRecord::has_ended`], of the
+/// record as it is now; its argument: whether to draw a progress line). It
+/// may ask the scheduler, so it is called only where the answer matters:
+/// while a follow is quiet, and where there is no log (an error once the run
+/// is over). An error from it is a state that could not be read: said, and
+/// the run taken as not over.
 pub(crate) fn tail_log(
     sources: &[(&str, PathBuf); 2],
     mode: FollowMode,
     subject: &str,
-    ended: impl FnOnce() -> Res<bool>,
+    running_lock: &Path,
+    ended: impl FnMut(bool) -> Res<bool>,
 ) -> Res<()> {
-    tail_log_until(sources, mode, subject, ended, &gix::interrupt::IS_INTERRUPTED)
+    let out = &mut std::io::stdout();
+    tail_log_until(sources, mode, subject, running_lock, ended, out, &gix::interrupt::IS_INTERRUPTED)
 }
 
-/// [`tail_log`], streaming until `stop` is set.
+/// [`tail_log`] printing to `out`, following until `stop` is set.
 fn tail_log_until(
     sources: &[(&str, PathBuf); 2],
     mode: FollowMode,
     subject: &str,
-    ended: impl FnOnce() -> Res<bool>,
+    running_lock: &Path,
+    mut ended: impl FnMut(bool) -> Res<bool>,
+    out: &mut impl Write,
     stop: &AtomicBool,
 ) -> Res<()> {
-    let wanted = match mode {
-        FollowMode::Out => &sources[..1],
-        FollowMode::Err => &sources[1..],
-        FollowMode::None | FollowMode::Both => &sources[..],
-    };
-    let readable = || wanted.iter().any(|(_, path)| fs::File::open(path).is_ok());
-    let streams = match mode {
-        FollowMode::None => false,
-        FollowMode::Both => !std::io::stdout().is_terminal(),
-        FollowMode::Out | FollowMode::Err => true,
-    };
-    // Asked before anything is read, so that what is printed of a run found
-    // to be over is all that it wrote.
-    let over = (streams || !readable()) && is_over(subject, ended, stop)?;
-    if over && !readable() {
-        let paths: Vec<String> = wanted.iter().map(|(_, path)| format!("'{}'", path.display())).collect();
-        bail!("{subject} has no readable log\nLooked for {}", paths.join(" and "));
-    }
-    if over && streams {
-        let headers = mode == FollowMode::Both;
-        print_whole(wanted, headers, &mut std::io::stdout().lock(), stop)?;
-        eprintln!("{subject} has ended");
-        return Ok(());
-    }
-
-    // Out/Err modes stream a single source raw to stdout; headers and
-    // notices go to stderr instead, so stdout stays pipeable (e.g. into
-    // grep). Handled entirely separately from the combined tail below.
-    let single = match mode {
-        FollowMode::Out => Some(0),
-        FollowMode::Err => Some(1),
+    let tui = mode == FollowMode::Both && std::io::stdout().is_terminal();
+    let followed = match mode {
+        // Raw, with nothing else on stdout, so that it stays pipeable
+        // (e.g. into grep): headers and notices go to stderr.
+        FollowMode::Out => Some(&sources[..1]),
+        FollowMode::Err => Some(&sources[1..]),
+        FollowMode::Both if !tui => {
+            eprintln!("stdout is not a terminal; falling back to combined streaming");
+            Some(&sources[..])
+        }
         FollowMode::None | FollowMode::Both => None,
     };
-    if let Some(i) = single {
-        return follow_single(&sources[i], subject, stop);
+    if let Some(followed) = followed {
+        return follow(followed, subject, running_lock, ended, out, stop);
+    }
+
+    if !any_readable(sources) {
+        let answer = ended(true);
+        if stop.load(Ordering::Relaxed) {
+            bail!("Interrupted");
+        }
+        if is_over(subject, answer, &mut false) {
+            return Err(no_log(sources, subject));
+        }
     }
 
     // `Both` on a TTY gets the full-screen side-by-side TUI, which seeds
     // its own panes from each file's contents — it does *not* want the
     // static tail printed to the normal screen first (that would just sit
     // behind the alternate screen and reappear, stale, on exit).
-    if mode == FollowMode::Both && std::io::stdout().is_terminal() {
+    if tui {
         return tui::follow_tui(sources, subject);
     }
-    if mode == FollowMode::Both {
-        eprintln!("stdout is not a terminal; falling back to combined streaming");
-    }
 
-    // Print the trailing tail of each existing file, remembering where we
-    // stopped so --follow can resume from exactly the newly-appended bytes.
-    let mut offsets = [0u64; 2];
-    let mut last_src: Option<usize> = None;
     let mut shown = false;
-    for (i, (label, path)) in sources.iter().enumerate() {
+    for (label, path) in sources {
         // Only a file we can't open at all counts as "not there yet"; one
         // that merely holds non-UTF-8 bytes still gets shown.
         let Some(seed) = read_static_tail(path, TAIL_LINES) else { continue };
         shown = true;
-        print_source_header(path, label);
-        last_src = Some(i);
-        for line in &seed.lines {
-            println!("{line}");
+        if !put(out, format!("{}\n{}", source_header(path, label), seed.text()).as_bytes())? {
+            return Ok(());
         }
-        offsets[i] = seed.offset;
     }
-
-    if mode == FollowMode::None {
-        if !shown {
-            println!(
-                "No output yet for {subject} in '{}' or '{}'",
-                sources[0].1.display(),
-                sources[1].1.display()
-            );
-        }
-        return Ok(());
-    }
-
     if !shown {
-        eprintln!("Waiting for output from {subject} (Ctrl-C to stop)…");
+        println!(
+            "No output yet for {subject} in '{}' or '{}'",
+            sources[0].1.display(),
+            sources[1].1.display()
+        );
     }
-    follow_combined(sources, offsets, last_src, stop)
+    Ok(())
 }
 
-/// Print every readable file of `sources` whole, byte for byte, to `out`; with
-/// `headers`, each under its header line and ending in a newline. Only one
-/// bounded piece is held at a time, and `stop` is checked before each. A
-/// reader that has gone away (`| head`) ends it without an error.
-fn print_whole(sources: &[(&str, PathBuf)], headers: bool, out: &mut impl Write, stop: &AtomicBool) -> Res<()> {
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut put = |bytes: &[u8]| match out.write_all(bytes).and_then(|()| out.flush()) {
+fn any_readable(sources: &[(&str, PathBuf)]) -> bool {
+    sources.iter().any(|(_, path)| fs::File::open(path).is_ok())
+}
+
+/// The error of a run that is over and left none of `sources`.
+fn no_log(sources: &[(&str, PathBuf)], subject: &str) -> anyhow::Error {
+    let paths: Vec<String> = sources.iter().map(|(_, path)| format!("'{}'", path.display())).collect();
+    anyhow!("{subject} has no readable log\nLooked for {}", paths.join(" and "))
+}
+
+/// The `answer` of [`tail_log`]'s `ended`: a state that could not be read is
+/// no end, and is said on stderr, once per command (`noted`).
+fn is_over(subject: &str, answer: Res<bool>, noted: &mut bool) -> bool {
+    answer.unwrap_or_else(|e| {
+        if !std::mem::replace(noted, true) {
+            eprintln!("{} cannot tell whether {subject} has ended: {e:#}", "note:".yellow());
+        }
+        false
+    })
+}
+
+/// Write `bytes` to `out` at once. False where its reader has gone away
+/// (`| head`), which ends the output without an error.
+fn put(out: &mut impl Write, bytes: &[u8]) -> Res<bool> {
+    match out.write_all(bytes).and_then(|()| out.flush()) {
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(false),
         other => other.map(|()| true).context("Failed to write the log to stdout"),
-    };
-    for (label, path) in sources {
-        let Ok(mut file) = fs::File::open(path) else { continue };
-        if headers && !put(format!("{}\n", source_header(path, label)).as_bytes())? {
-            return Ok(());
-        }
-        let mut last = b'\n';
-        loop {
-            if stop.load(Ordering::Relaxed) {
-                bail!("Interrupted");
-            }
-            let n = match file.read(&mut buf) {
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                other => other.with_context(|| format!("Failed to read '{}'", path.display()))?,
-            };
-            let Some(&end) = buf[..n].last() else { break };
-            last = end;
-            if !put(&buf[..n])? {
-                return Ok(());
-            }
-        }
-        if headers && last != b'\n' && !put(b"\n")? {
-            return Ok(());
-        }
     }
-    Ok(())
 }
 
-/// The answer of [`tail_log`]'s `ended`: a state that could not be read is
-/// said on stderr and is no end. A Ctrl-C meanwhile fails the command.
-fn is_over(subject: &str, ended: impl FnOnce() -> Res<bool>, stop: &AtomicBool) -> Res<bool> {
-    let answer = ended();
-    if stop.load(Ordering::Relaxed) {
-        bail!("Interrupted");
+/// Copy `path` whole to `out`, byte for byte; with `lines`, ending in a
+/// newline. Only one bounded piece is held at a time, and `stop` is checked
+/// before each. The bytes read, or `None` where the reader has gone away.
+fn print_whole(path: &Path, lines: bool, out: &mut impl Write, stop: &AtomicBool) -> Res<Option<u64>> {
+    let Ok(mut file) = fs::File::open(path) else { return Ok(Some(0)) };
+    let mut buf = vec![0u8; 256 * 1024];
+    let (mut read, mut last) = (0, b'\n');
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            bail!("Interrupted");
+        }
+        let n = match file.read(&mut buf) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            other => other.with_context(|| format!("Failed to read '{}'", path.display()))?,
+        };
+        let Some(&end) = buf[..n].last() else { break };
+        (read, last) = (read + n as u64, end);
+        if !put(out, &buf[..n])? {
+            return Ok(None);
+        }
     }
-    Ok(answer.unwrap_or_else(|e| {
-        eprintln!("{} cannot tell whether {subject} has ended: {e:#}", "note:".yellow());
-        false
-    }))
+    Ok((!lines || last == b'\n' || put(out, b"\n")?).then_some(read))
 }
 
-/// Poll both sources for appended bytes and stream them (`tail -f` style),
-/// printing a source header whenever output switches files. Runs until
-/// `stop` is set (Ctrl-C). This is `FollowMode::Both`'s stream: Part A's whole
-/// implementation of that mode, and Part B's non-TTY fallback for the
-/// side-by-side TUI.
-fn follow_combined(
-    sources: &[(&str, PathBuf); 2],
-    offsets: [u64; 2],
-    mut last_src: Option<usize>,
+/// Stream `sources` to `out` (`tail -f` style) until the run is over and all
+/// that it wrote is printed, or `stop` is set (Ctrl-C). One source is
+/// streamed raw, its header on stderr; several each under a header, printed
+/// again whenever the output switches files.
+///
+/// A run that holds its lock is streamed from its last lines. Any other is
+/// printed whole first: it has most likely ended, and what searches the pipe
+/// must not be given a fragment. Only then, and from then on while the output
+/// is quiet, is `ended` asked, so nothing waits for the scheduler to be seen.
+fn follow(
+    sources: &[(&str, PathBuf)],
+    subject: &str,
+    running_lock: &Path,
+    mut ended: impl FnMut(bool) -> Res<bool>,
+    out: &mut impl Write,
     stop: &AtomicBool,
 ) -> Res<()> {
-    let mut tails = [
-        LogTail::new(sources[0].1.clone(), offsets[0]),
-        LogTail::new(sources[1].1.clone(), offsets[1]),
-    ];
-    let mut backoff = PollBackoff::new();
+    let headers = sources.len() > 1;
+    let live = LinkLock::is_held_live(running_lock).unwrap_or(false);
+    let mut tails = Vec::new();
+    let mut last_src = None;
+    for (i, (label, path)) in sources.iter().enumerate() {
+        if !headers {
+            eprintln!("{}", source_header(path, label));
+        } else if fs::File::open(path).is_ok() {
+            if !put(out, format!("{}\n", source_header(path, label)).as_bytes())? {
+                return Ok(());
+            }
+            last_src = Some(i);
+        }
+        let printed = match live {
+            true => match read_static_tail(path, TAIL_LINES) {
+                Some(seed) => put(out, seed.text().as_bytes())?.then_some(seed.offset),
+                None => Some(0),
+            },
+            false => print_whole(path, headers, out, stop)?,
+        };
+        let Some(offset) = printed else { return Ok(()) };
+        tails.push(LogTail::new(path.clone(), offset));
+    }
 
-    while !stop.load(Ordering::Relaxed) {
+    // Print what was appended since: whether there was any, or `None` where
+    // the reader has gone away.
+    let mut print_new = || -> Res<Option<bool>> {
         let mut had_data = false;
         for (i, (label, path)) in sources.iter().enumerate() {
-            let Some(buf) = tails[i].poll() else { continue };
+            let Some(mut buf) = tails[i].poll() else { continue };
             had_data = true;
-            if last_src != Some(i) {
-                print_source_header(path, label);
-                last_src = Some(i);
+            if headers && last_src.replace(i) != Some(i) {
+                buf.splice(..0, format!("{}\n", source_header(path, label)).into_bytes());
             }
-            let mut stdout = std::io::stdout();
-            let _ = stdout.write_all(&buf);
-            let _ = stdout.flush();
+            if !put(out, &buf)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(had_data))
+    };
+    let mut backoff = PollBackoff::new();
+    let mut asked: Option<std::time::Instant> = None;
+    let mut noted = false;
+    while !stop.load(Ordering::Relaxed) {
+        let Some(had_data) = print_new()? else { return Ok(()) };
+        if !had_data && asked.is_none_or(|at| at.elapsed() >= ASK_INTERVAL) {
+            let nothing_yet = asked.is_none() && !any_readable(sources);
+            let answer = ended(nothing_yet);
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            asked = Some(std::time::Instant::now());
+            if is_over(subject, answer, &mut noted) {
+                sleep_interruptibly(SETTLE, stop);
+                if print_new()?.is_some() && !any_readable(sources) {
+                    return Err(no_log(sources, subject));
+                }
+                eprintln!("{subject} has ended");
+                return Ok(());
+            }
+            if nothing_yet {
+                eprintln!("Waiting for output from {subject} (Ctrl-C to stop)…");
+            }
         }
         backoff.note(had_data);
         sleep_interruptibly(backoff.interval(), stop);
     }
-    println!();
-    Ok(())
-}
-
-/// `FollowMode::Out` / `FollowMode::Err`: print the static tail and then
-/// stream appended bytes of a single source raw to stdout (flushing after
-/// each write), with no headers ever on stdout. Headers and the "waiting"
-/// notice go to stderr. Runs until `stop` is set (Ctrl-C).
-fn follow_single(source: &(&str, PathBuf), subject: &str, stop: &AtomicBool) -> Res<()> {
-    let (label, path) = source;
-    eprintln!("{}", format!("==> {} ({}) <==", path.display(), label).bold());
-
-    let offset = match read_static_tail(path, TAIL_LINES) {
-        // The file is there — print its backlog and follow from the end of
-        // what we printed, even if some of its bytes decoded lossily.
-        Some(seed) => {
-            for line in &seed.lines {
-                println!("{line}");
-            }
-            seed.offset
-        }
-        // Genuinely absent: nothing to print, and the follow starts at the
-        // top of whatever eventually shows up.
-        None => {
-            eprintln!("Waiting for output from {subject} (Ctrl-C to stop)…");
-            0
-        }
-    };
-
-    let mut tail = LogTail::new(path.clone(), offset);
-    let mut backoff = PollBackoff::new();
-    while !stop.load(Ordering::Relaxed) {
-        let had_data = if let Some(buf) = tail.poll() {
-            let mut stdout = std::io::stdout();
-            let _ = stdout.write_all(&buf);
-            let _ = stdout.flush();
-            true
-        } else {
-            false
-        };
-        backoff.note(had_data);
-        sleep_interruptibly(backoff.interval(), stop);
+    if headers {
+        println!();
     }
     Ok(())
 }
@@ -1040,8 +1092,8 @@ mod tests {
     }
 
     /// When a run is over: by its lock, what the scheduler says of its job,
-    /// its recorded end and its heartbeat, in that order. A query without an
-    /// answer is an error, whatever else is recorded.
+    /// its recorded end and its heartbeat. A query without an answer is no
+    /// end before the run recorded one, and no reason to wait after it.
     #[test]
     fn a_run_is_over_only_where_every_sign_says_so() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1055,138 +1107,195 @@ mod tests {
             started,
             recorded_end,
             job: job.then(|| JobRef::bare("42")),
+            machine: "fake",
+            requeue_end: recorded_end.then(chrono::Utc::now),
             running_lock: running_lock.clone(),
             heartbeat: heartbeat.clone(),
         };
         let says = |answer: &str| machine("scheduler", &format!("echo '{answer}'"));
         let (gone, queued, running, done, silent) =
             (says("no such job"), says("42 PD"), says("42 R"), says("42 CD"), says("timed out"));
-        let ended = |run: &RunRecord, meta: &crate::mdb::meta::Meta| run.has_ended(&Scheduler::new(meta));
+        let ended =
+            |run: &RunRecord, meta: &crate::mdb::meta::Meta| run.has_ended(|| Ok(Scheduler::named(meta, "fake")), false);
+        let no_machine = |run: &RunRecord| run.has_ended(|| bail!("claimed by two"), false);
 
         // Its end recorded: over, unless the scheduler lists its job (queued
         // again, starting again or leaving). A state read by no pattern is
         // the ended job.
-        assert!(ended(&run(true, true, false), &silent).unwrap(), "nothing to ask about");
-        assert!(ended(&run(true, true, true), &gone).unwrap());
-        assert!(ended(&run(true, true, true), &done).unwrap());
-        assert!(!ended(&run(true, true, true), &queued).unwrap());
-        assert!(!ended(&run(true, true, true), &running).unwrap());
-        assert!(ended(&run(true, true, true), &silent).is_err(), "no answer taken for an end");
+        for (meta, over) in [(&gone, true), (&done, true), (&silent, true), (&queued, false), (&running, false)] {
+            assert_eq!(ended(&run(true, true, true), meta).unwrap(), over, "{:?}", meta.scheduler.get_status);
+        }
+        assert!(no_machine(&run(true, true, true)).unwrap());
+        let long_ago = RunRecord { requeue_end: None, ..run(true, true, true) };
+        assert!(ended(&long_ago, &queued).unwrap(), "past the requeue window");
 
-        // No end recorded: over only where it started, went silent and its
-        // job is gone from the queue in every state.
-        assert!(!ended(&run(true, false, true), &gone).unwrap(), "no heartbeat file, none stale");
-        beat(HEARTBEAT_STALE_SECS + 60);
-        assert!(ended(&run(true, false, true), &gone).unwrap(), "killed");
-        assert!(ended(&run(true, false, false), &silent).unwrap(), "killed in the foreground");
-        assert!(!ended(&run(false, false, true), &gone).unwrap(), "never started");
-        assert!(!ended(&run(true, false, true), &done).unwrap());
-        assert!(!ended(&run(true, false, true), &queued).unwrap());
-        assert!(ended(&run(true, false, true), &silent).is_err(), "no answer taken for an end");
+        // A foreground run: the scheduler is never looked for. Its heartbeat
+        // says nothing that its free lock does not.
         beat(0);
+        assert!(no_machine(&run(true, true, false)).unwrap());
+        assert!(no_machine(&run(true, false, false)).unwrap(), "interrupted");
+        assert!(no_machine(&run(false, false, false)).is_err(), "about to start, or its submission is under way");
+
+        // A submitted run without a recorded end: over once its job is gone,
+        // and, where it started, it has gone silent too.
         assert!(!ended(&run(true, false, true), &gone).unwrap(), "it was alive just now");
+        beat(HEARTBEAT_STALE_SECS + 60);
+        for (started, meta, over) in [
+            (true, &gone, true),
+            (false, &gone, true),
+            (true, &done, false),
+            (true, &queued, false),
+            (false, &queued, false),
+        ] {
+            assert_eq!(ended(&run(started, false, true), meta).unwrap(), over, "{:?}", meta.scheduler.get_status);
+        }
+        for started in [true, false] {
+            assert!(ended(&run(started, false, true), &silent).is_err(), "no answer taken for an end");
+            assert!(no_machine(&run(started, false, true)).is_err());
+        }
+        // Where the machine cannot tell an unknown job from a failed query,
+        // a run that never started may still be in the queue.
+        let mut vague = says("timed out");
+        vague.scheduler.unknown_job_pattern = None;
+        assert!(ended(&run(true, false, true), &vague).unwrap());
+        assert!(ended(&run(false, false, true), &vague).is_err());
 
         // Its lock held: running, whatever else is recorded, and nothing asked.
         let _held = LinkLock::acquire(&running_lock).unwrap();
-        assert!(!ended(&run(true, true, false), &gone).unwrap());
-        assert!(!ended(&run(true, true, true), &silent).unwrap());
+        for job in [true, false] {
+            assert!(!no_machine(&run(true, true, job)).unwrap());
+        }
     }
 
-    /// Another host's pid is never asked about: the run's own signs decide.
+    /// A job of another machine, or a pid of another host, is never asked
+    /// about: the run's own signs decide.
     #[test]
-    fn a_run_on_another_host_is_judged_by_its_own_signs() {
+    fn a_run_from_elsewhere_is_judged_by_its_own_signs() {
         let tmp = tempfile::tempdir().unwrap();
         let asked = tmp.path().join("asked");
-        let meta = machine("pids", &format!("touch {}", asked.display()));
-        let run = |recorded_end: bool| RunRecord {
-            started: true,
-            recorded_end,
-            job: Some(JobRef::new("42", Some("some-other-host"), Some(7), None)),
-            running_lock: tmp.path().join("running.lock"),
-            heartbeat: tmp.path().join("heartbeat"),
+        let ended = |job_ids: &str, here: &str, started: bool, recorded_end: bool| {
+            let meta = machine(job_ids, &format!("touch {}", asked.display()));
+            let run = RunRecord {
+                started,
+                recorded_end,
+                job: Some(JobRef::new("42", Some("some-other-host"), Some(7), None)),
+                machine: "fake",
+                requeue_end: recorded_end.then(chrono::Utc::now),
+                running_lock: tmp.path().join("running.lock"),
+                heartbeat: tmp.path().join("heartbeat"),
+            };
+            run.has_ended(|| Ok(Scheduler::named(&meta, here)), false)
         };
-        assert!(run(true).has_ended(&Scheduler::new(&meta)).unwrap());
-        assert!(!run(false).has_ended(&Scheduler::new(&meta)).unwrap());
+        assert!(ended("pids", "fake", true, true).unwrap());
+        assert!(ended("pids", "fake", true, false).unwrap(), "started, and its lock is free");
+        assert!(ended("pids", "fake", false, false).is_err());
+        assert!(ended("scheduler", "other", true, true).unwrap());
+        let err = ended("scheduler", "other", true, false).unwrap_err().to_string();
+        assert!(err.contains("job 42 was submitted on machine fake"), "{err}");
         assert!(!asked.exists());
     }
 
-    /// Whether `tail_log` streams (still running after a while, back once
-    /// `stop` is set) for a run of which `ended` says this.
-    fn streams(dir: &Path, mode: FollowMode, ended: fn() -> Res<bool>) -> bool {
-        let sources = [("stdout", dir.join("out")), ("stderr", dir.join("err"))];
-        let stop = Arc::new(AtomicBool::new(false));
-        let (send, recv) = std::sync::mpsc::channel();
-        let flag = Arc::clone(&stop);
-        std::thread::spawn(move || {
-            send.send(tail_log_until(&sources, mode, "sim attempt 0000", ended, &flag)).unwrap();
-        });
-        // Long enough for one that returns by itself on a loaded machine.
-        let by_itself = std::time::Duration::from_secs(if ended().unwrap_or(false) { 30 } else { 1 });
-        match recv.recv_timeout(by_itself) {
-            Ok(done) => {
-                done.unwrap();
-                false
-            }
-            Err(_) => {
-                stop.store(true, Ordering::Relaxed);
-                recv.recv_timeout(std::time::Duration::from_secs(30)).expect("stops on Ctrl-C").unwrap();
-                true
-            }
+    /// A run's two log files in a directory, for [`tail_log_until`].
+    struct Logs {
+        tmp: tempfile::TempDir,
+        sources: [(&'static str, PathBuf); 2],
+    }
+
+    impl Logs {
+        fn new() -> Logs {
+            let tmp = tempfile::tempdir().unwrap();
+            let sources = [("stdout", tmp.path().join("out")), ("stderr", tmp.path().join("err"))];
+            Logs { tmp, sources }
+        }
+
+        fn lock(&self) -> PathBuf {
+            self.tmp.path().join("running.lock")
+        }
+
+        /// What is printed, and how it ended.
+        fn tail(
+            &self,
+            mode: FollowMode,
+            stop: &AtomicBool,
+            ended: impl FnMut(bool) -> Res<bool>,
+        ) -> (String, Res<()>) {
+            let mut out = Vec::new();
+            let result = tail_log_until(&self.sources, mode, "sim attempt 0002", &self.lock(), ended, &mut out, stop);
+            (String::from_utf8_lossy(&out).into_owned(), result)
         }
     }
 
+    /// A follow goes on over every answer but "over", and then returns with
+    /// all that was written before it.
     #[test]
-    fn only_a_run_known_to_be_over_is_not_streamed() {
-        let tmp = tempfile::tempdir().unwrap();
-        for name in ["out", "err"] {
-            fs::write(tmp.path().join(name), "a line\n").unwrap();
-        }
-        for mode in [FollowMode::Out, FollowMode::Err] {
-            assert!(!streams(tmp.path(), mode, || Ok(true)), "{mode:?}: waited on a finished run");
-            assert!(streams(tmp.path(), mode, || Ok(false)), "{mode:?}: left a live run");
-            assert!(streams(tmp.path(), mode, || bail!("no answer")), "{mode:?}: no answer taken for an end");
+    fn a_follow_returns_once_the_run_is_over_and_not_before() {
+        let logs = Logs::new();
+        let long: String = (0..300).map(|n| format!("line {n}\n")).collect();
+        fs::write(&logs.sources[0].1, &long).unwrap();
+        for held in [false, true] {
+            let lock = held.then(|| LinkLock::acquire(&logs.lock()).unwrap());
+            fs::write(&logs.sources[0].1, &long).unwrap();
+            let mut asked = 0;
+            let (out, result) = logs.tail(FollowMode::Out, &AtomicBool::new(false), |_| {
+                asked += 1;
+                if asked < 3 {
+                    return if asked == 1 { bail!("no answer") } else { Ok(false) };
+                }
+                let mut log = fs::File::options().append(true).open(&logs.sources[0].1).unwrap();
+                log.write_all(b"the last line\n").unwrap();
+                Ok(true)
+            });
+            result.unwrap();
+            assert_eq!(asked, 3);
+            assert!(out.ends_with("line 299\nthe last line\n"), "{out}");
+            // A live run from its last lines, any other whole.
+            assert_eq!(out.starts_with("line 0\n"), !held);
+            assert_eq!(out.starts_with("line 200\n"), held);
+            drop(lock);
         }
         // No flag: the tail, with nothing asked.
-        let sources = [("stdout", tmp.path().join("out")), ("stderr", tmp.path().join("err"))];
-        let asked = || panic!("asked for nothing");
-        tail_log_until(&sources, FollowMode::None, "x", asked, &AtomicBool::new(false)).unwrap();
+        let (out, result) = logs.tail(FollowMode::None, &AtomicBool::new(false), |_| panic!("asked for nothing"));
+        result.unwrap();
+        assert!(out.contains("line 201\n") && !out.contains("line 200\n"), "{out}");
     }
 
     /// No log: an error once the run is over, naming the files looked for;
     /// before that the output may still come.
     #[test]
     fn a_missing_log_is_an_error_only_once_the_run_is_over() {
-        let tmp = tempfile::tempdir().unwrap();
-        let sources = [("stdout", tmp.path().join("out")), ("stderr", tmp.path().join("err"))];
-        let tail = |mode, ended: fn() -> Res<bool>| {
-            tail_log_until(&sources, mode, "sim attempt 0002", ended, &AtomicBool::new(false))
-        };
-        let err = tail(FollowMode::None, || Ok(true)).unwrap_err().to_string();
-        assert!(err.contains("sim attempt 0002 has no readable log"), "{err}");
-        assert!(err.contains("out' and '"), "{err}");
-        tail(FollowMode::None, || Ok(false)).unwrap();
-        tail(FollowMode::None, || bail!("no answer")).unwrap();
+        let logs = Logs::new();
+        let tail = |mode, ended: fn(bool) -> Res<bool>| logs.tail(mode, &AtomicBool::new(false), ended).1;
+        for mode in [FollowMode::None, FollowMode::Both] {
+            let err = tail(mode, |_| Ok(true)).unwrap_err().to_string();
+            assert!(err.contains("sim attempt 0002 has no readable log"), "{err}");
+            assert!(err.contains("out' and '"), "{err}");
+        }
+        tail(FollowMode::None, |_| Ok(false)).unwrap();
+        tail(FollowMode::None, |_| bail!("no answer")).unwrap();
 
         // One of the two is enough, unless the other one was asked for.
-        fs::write(&sources[0].1, "a line\n").unwrap();
-        tail(FollowMode::None, || Ok(true)).unwrap();
-        tail(FollowMode::Out, || Ok(true)).unwrap();
-        let err = tail(FollowMode::Err, || Ok(true)).unwrap_err().to_string();
+        fs::write(&logs.sources[0].1, "a line\n").unwrap();
+        tail(FollowMode::None, |_| Ok(true)).unwrap();
+        tail(FollowMode::Out, |_| Ok(true)).unwrap();
+        let err = tail(FollowMode::Err, |_| Ok(true)).unwrap_err().to_string();
         assert!(err.contains("Looked for '") && !err.contains(" and "), "{err}");
     }
 
-    /// Ctrl-C while the run's state is being read stops the command there.
+    /// Ctrl-C while the run's state is being read stops the command there:
+    /// the end of a follow, a failure where nothing was printed.
     #[test]
     fn an_interrupt_while_asking_is_not_streamed_past() {
-        let tmp = tempfile::tempdir().unwrap();
-        let sources = [("stdout", tmp.path().join("out")), ("stderr", tmp.path().join("err"))];
-        let stop = AtomicBool::new(false);
-        let asked = || {
-            stop.store(true, Ordering::Relaxed);
-            bail!("no answer")
+        let logs = Logs::new();
+        let interrupted = |mode| {
+            let stop = AtomicBool::new(false);
+            logs.tail(mode, &stop, |_| {
+                stop.store(true, Ordering::Relaxed);
+                bail!("no answer")
+            })
+            .1
         };
-        let err = tail_log_until(&sources, FollowMode::Out, "x", asked, &stop).unwrap_err();
-        assert_eq!(err.to_string(), "Interrupted");
+        interrupted(FollowMode::Out).unwrap();
+        assert_eq!(interrupted(FollowMode::None).unwrap_err().to_string(), "Interrupted");
     }
 
     /// A finished run's log is printed whole and byte for byte; two of them
@@ -1194,27 +1303,28 @@ mod tests {
     /// printed is a fragment); a reader that has gone away does not.
     #[test]
     fn a_finished_log_is_printed_whole() {
-        let tmp = tempfile::tempdir().unwrap();
-        let sources = [("stdout", tmp.path().join("out")), ("stderr", tmp.path().join("err"))];
+        let logs = Logs::new();
         let mut long: Vec<u8> = (0..60_000).flat_map(|n| format!("line {n}\n").into_bytes()).collect();
         long.extend(b"\xff no newline");
-        fs::write(&sources[0].1, &long).unwrap();
-        fs::write(&sources[1].1, "oops\n").unwrap();
-        let go = AtomicBool::new(false);
+        fs::write(&logs.sources[0].1, &long).unwrap();
+        fs::write(&logs.sources[1].1, "oops\n").unwrap();
+        let follow_into = |mode, out: &mut dyn Write, stop: bool| {
+            let mut out = out;
+            tail_log_until(&logs.sources, mode, "x", &logs.lock(), |_| Ok(true), &mut out, &AtomicBool::new(stop))
+        };
 
         let mut raw = Vec::new();
-        print_whole(&sources[..1], false, &mut raw, &go).unwrap();
+        follow_into(FollowMode::Out, &mut raw, false).unwrap();
         assert!(raw == long, "not byte for byte");
 
         let mut both = Vec::new();
-        print_whole(&sources, true, &mut both, &go).unwrap();
+        follow_into(FollowMode::Both, &mut both, false).unwrap();
         let both = String::from_utf8_lossy(&both);
         let headers: Vec<&str> = both.lines().filter(|l| l.contains("==> ")).collect();
         assert!(headers.len() == 2 && headers[0].contains("(stdout)") && headers[1].contains("(stderr)"), "{headers:?}");
         assert!(both.contains("line 0\n") && both.ends_with("oops\n"));
 
-        let mut cut = Vec::new();
-        let err = print_whole(&sources, false, &mut cut, &AtomicBool::new(true)).unwrap_err();
+        let err = follow_into(FollowMode::Out, &mut Vec::new(), true).unwrap_err();
         assert_eq!(err.to_string(), "Interrupted");
 
         struct Closed;
@@ -1226,6 +1336,6 @@ mod tests {
                 Ok(())
             }
         }
-        print_whole(&sources, false, &mut Closed, &go).unwrap();
+        follow_into(FollowMode::Out, &mut Closed, false).unwrap();
     }
 }

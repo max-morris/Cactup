@@ -19,7 +19,7 @@ use crate::sim::vars::{
     resolve_topology, set_machine_vars, set_topology_vars, set_wall_only_vars, warn_about_layout, Placement,
 };
 use crate::Res;
-use anyhow::{bail, Context};
+use anyhow::{anyhow, bail, Context};
 use chrono::Utc;
 use colored::Colorize;
 use std::fs;
@@ -98,7 +98,7 @@ fn added_package_hint(installation: &Installation, name: Option<&str>) {
     let Ok(Some(id)) = BuildAttempt::latest_id(&config_dir) else { return };
     let Ok(attempt) = BuildAttempt::open(&config_dir, id) else { return };
     let mut text = String::new();
-    for (_, path) in build_log_sources(&attempt) {
+    for (_, path) in build_log_sources(&attempt.dir, Some(&attempt.meta)) {
         text.push_str(&log_tail(&path, 64 * 1024));
         text.push('\n');
     }
@@ -870,7 +870,7 @@ fn elapsed(d: std::time::Duration) -> String {
 /// `--follow` streaming its output as it grows, `--block` without it (§7.9).
 /// Either way a line names the job and its state while nothing else shows
 /// ([`WaitLine`]): a queued build can wait an hour before its first line.
-/// Deliberately NOT `tail::tail_log` — that streams until Ctrl-C only, and
+/// Deliberately NOT `tail::tail_log` — that says nothing of the outcome, and
 /// its side-by-side mode needs a tty, neither of which fits "watch my build
 /// finish" — but built from the same two primitives it is itself built from:
 /// `LogTail` polls the two output files, `PollBackoff` paces how often
@@ -1505,36 +1505,37 @@ fn show_impl(
 
 // ---- build log ------------------------------------------------------------
 
-/// Where `build log` reads stdout/stderr from: the frozen `STDOUT_FILE`/
-/// `STDERR_FILE` vars when present (mirrors `sim log`/`test log`), else the
-/// attempt's own conventional `build.{out,err}`.
-fn build_log_sources(attempt: &BuildAttempt) -> [(&'static str, PathBuf); 2] {
-    let mut out = attempt.out_path();
-    let mut err = attempt.err_path();
-    if let Some(toml::Value::String(s)) = attempt.meta.vars.get("STDOUT_FILE") {
-        out = PathBuf::from(s);
-    }
-    if let Some(toml::Value::String(s)) = attempt.meta.vars.get("STDERR_FILE") {
-        err = PathBuf::from(s);
-    }
-    [("stdout", out), ("stderr", err)]
+/// Where `build log` reads the stdout/stderr of the attempt in `dir` from:
+/// the frozen `STDOUT_FILE`/`STDERR_FILE` vars when its record (`meta`) has
+/// them (mirrors `sim log`/`test log`), else the attempt's own conventional
+/// `build.{out,err}`.
+fn build_log_sources(dir: &Path, meta: Option<&BuildMeta>) -> [(&'static str, PathBuf); 2] {
+    let path = |var: &str, default: &str| match meta.and_then(|meta| meta.vars.get(var)) {
+        Some(toml::Value::String(s)) => PathBuf::from(s),
+        _ => dir.join(default),
+    };
+    [("stdout", path("STDOUT_FILE", "build.out")), ("stderr", path("STDERR_FILE", "build.err"))]
 }
 
-/// What tells whether `attempt` is over (`build log`): its recorded outcome
-/// is its end, unless the scheduler may have requeued its job
-/// ([`requeue_query`]).
-fn run_record<'a>(attempt: &'a BuildAttempt, sched: &Scheduler) -> crate::tail::RunRecord<'a> {
+/// What tells whether `attempt` is over (`build log`). A foreground one has
+/// no job, its job id being a pid ([`pending_job_query`]).
+fn run_record(attempt: &BuildAttempt) -> crate::tail::RunRecord<'_> {
+    let meta = &attempt.meta;
     crate::tail::RunRecord {
-        started: attempt.meta.timestamps.started.is_some(),
-        recorded_end: attempt.meta.outcome.is_some(),
-        job: requeue_query(&attempt.meta, sched),
+        started: meta.timestamps.started.is_some(),
+        recorded_end: meta.outcome.is_some(),
+        job: (meta.submitted && meta.job_id != NO_JOB_ID).then(|| meta.job()),
+        machine: &meta.machine,
+        requeue_end: crate::scheduler::end_to_ask(meta.timestamps.finished, meta.timestamps.job_stopped),
         running_lock: attempt.running_lock_path(),
         heartbeat: attempt.heartbeat_path(),
     }
 }
 
 /// `cactup build log [<name>] [--attempt N]`: tail an attempt's
-/// stdout/stderr, the latest one's by default.
+/// stdout/stderr, the latest one's by default. One whose record cannot be
+/// read is still that attempt: its output is looked for where it is by
+/// default, never in an older one.
 fn log(ctx: &Ctx, name: Option<String>, attempt: Option<u32>, mode: crate::tail::FollowMode) -> Res<()> {
     let inst = Installation::resolve(ctx)?;
     let name = match name {
@@ -1543,13 +1544,17 @@ fn log(ctx: &Ctx, name: Option<String>, attempt: Option<u32>, mode: crate::tail:
     };
     let config_dir = inst.cactus_root()?.join("configs").join(&name);
     let id = chosen_attempt(&name, &BuildAttempt::scan(&config_dir)?, attempt)?;
-    let attempt = BuildAttempt::open(&config_dir, id)?;
-    let sources = build_log_sources(&attempt);
+    let dir = BuildAttempt::attempt_dir(&config_dir, id);
     let subject = format!("{} attempt {}", name.bold(), BuildAttempt::dir_name(id));
-    crate::tail::tail_log(&sources, mode, &subject, || {
-        let machine = machine::resolve_for_log(ctx)?;
-        let sched = Scheduler::for_machine(&machine);
-        run_record(&attempt, &sched).has_ended(&sched)
+    let attempt = BuildAttempt::open(&config_dir, id);
+    let sources = build_log_sources(&dir, attempt.as_ref().ok().map(|a| &a.meta));
+    if let Err(e) = &attempt {
+        crate::tail::note_unreadable_record(&subject, e, &sources);
+    }
+    let machine = machine::LogMachine::new(ctx);
+    crate::tail::tail_log(&sources, mode, &subject, &dir.join("running.lock"), |progress| {
+        let attempt = BuildAttempt::open(&config_dir, id).map_err(|_| anyhow!("its record cannot be read"))?;
+        run_record(&attempt).has_ended(|| machine.scheduler(), progress)
     })
 }
 
@@ -3436,7 +3441,7 @@ mod tests {
         let config_dir = cactus.join("configs/sim");
         let mut attempt = make_attempt(&config_dir, &cactus, "sim", 0, NO_JOB_ID, false, None);
 
-        let sources = build_log_sources(&attempt);
+        let sources = build_log_sources(&attempt.dir, Some(&attempt.meta));
         assert_eq!(sources, [("stdout", attempt.out_path()), ("stderr", attempt.err_path())]);
 
         let custom_out = tmp.path().join("elsewhere.out");
@@ -3450,7 +3455,7 @@ mod tests {
             .vars
             .insert("STDERR_FILE".to_owned(), toml::Value::String(custom_err.display().to_string()));
 
-        let sources = build_log_sources(&attempt);
+        let sources = build_log_sources(&attempt.dir, Some(&attempt.meta));
         assert_eq!(sources, [("stdout", custom_out), ("stderr", custom_err)]);
     }
 

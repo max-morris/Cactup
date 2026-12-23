@@ -195,18 +195,15 @@ pub struct Restart {
 
 impl Restart {
     pub fn load(sim_dir: &Path, id: u32) -> Res<Restart> {
-        Self::find(sim_dir, id)?.ok_or_else(|| {
-            let path = restart_dir(sim_dir, id).join(".cactup").join("restart.toml");
-            anyhow::anyhow!("Restart {} has no metadata at '{}'", dir_name(id), path.display())
-        })
-    }
-
-    /// [`Self::load`], `None` where the restart has no record at all. A
-    /// record that cannot be read, or is a newer cactup's, is still an error.
-    pub fn find(sim_dir: &Path, id: u32) -> Res<Option<Restart>> {
         let dir = restart_dir(sim_dir, id);
-        let meta = format::read(&dir.join(".cactup").join("restart.toml"), &RESTART)?;
-        Ok(meta.map(|meta| Restart { id, dir, meta }))
+        let path = dir.join(".cactup").join("restart.toml");
+        if !path.is_file() {
+            bail!("Restart {} has no metadata at '{}'", dir_name(id), path.display());
+        }
+        let Some(meta) = format::read(&path, &RESTART)? else {
+            bail!("Restart {} has no metadata at '{}'", dir_name(id), path.display());
+        };
+        Ok(Restart { id, dir, meta })
     }
 
     pub fn store(&self) -> Res<()> {

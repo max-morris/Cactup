@@ -1,6 +1,6 @@
 //! Full-screen side-by-side TUI for `FollowMode::Both` when stdout is a
 //! terminal: stdout live-tails in the left pane, stderr in the right, each
-//! independently scrollable. [`crate::tail::follow_combined`] is the
+//! independently scrollable. [`crate::tail::follow`] is the
 //! non-TTY fallback ([`follow_tui`] is only ever entered after that check).
 //!
 //! This module is split into two halves on purpose: plain data/state
@@ -864,7 +864,7 @@ type Backend = CrosstermBackend<std::io::Stdout>;
 /// Entry point for `FollowMode::Both` on a TTY: a full-screen side-by-side
 /// TUI of stdout (left) and stderr (right). Callers must have already
 /// checked `stdout().is_terminal()`; the non-TTY fallback is
-/// [`crate::tail::follow_combined`].
+/// [`crate::tail::follow`].
 pub(crate) fn follow_tui(sources: &[(&str, PathBuf); 2], subject: &str) -> Res<()> {
     debug_assert!(std::io::stdout().is_terminal());
     let stop = super::install_sigint_flag()?;
