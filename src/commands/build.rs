@@ -701,6 +701,7 @@ fn submit_impl(
         if let Some(parallelism) = &parallelism {
             println!("{parallelism}");
         }
+        print_log_command(&inst.alias, &name);
         let waiting = WaitLine::start(&name, None);
         let mut record = |job: &crate::scheduler::JobRecord| -> Res<()> {
             let _lock = BuildAttempt::record_lock(&BuildAttempt::attempt_dir(&config_dir, attempt_id))?;
@@ -755,6 +756,11 @@ fn submit_impl(
 /// round-trip, and nothing about watching output needs it more than a few
 /// times a minute.
 const FOLLOW_JOB_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How to see the output of a build that is waited for without it.
+fn print_log_command(alias: &str, config: &str) {
+    println!("Follow its log with `cactup -I {} build log {} -f`.", paste_word(alias), paste_word(config));
+}
 
 fn detached_message(job_id: &str) {
     println!("Detached; job {job_id} is still in the queue.");
@@ -1004,11 +1010,7 @@ fn watch_build(machine: &Machine, config_dir: &Path, attempt_id: u32, mode: Watc
                 config_name.bold()
             );
             if mode == Watch::Block {
-                println!(
-                    "Follow its log with `cactup -I {} build log {} -f`.",
-                    paste_word(&attempt.meta.alias),
-                    paste_word(&config_name)
-                );
+                print_log_command(&attempt.meta.alias, &config_name);
             }
             if !output_started {
                 let wait = WaitLine::start(&config_name, Some(&job_id));
@@ -2519,7 +2521,7 @@ mod tests {
     }
 
     /// A build that finishes between the wait's look at its record and its
-    /// question to the scheduler finished, with the outcome it recorded: the
+    /// question to the scheduler finished, with its recorded outcome: the
     /// scheduler's query here records it, and then does not list the job.
     #[test]
     fn a_build_that_ends_while_the_scheduler_is_asked_keeps_its_outcome() {

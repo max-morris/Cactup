@@ -3353,7 +3353,10 @@ queued one. The value is read off the resolved make command
 `--make-jobs`. Only a command of plain words is read, with a number, `-j max`'s
 expression, `$(nproc)` or a variable as its `-j`, quoted or not (an expression
 is evaluated there); a bare `-j` is `unlimited`, and no `-j` is 1, or "as set by
-MAKEFLAGS" where the environment has one. Any other command is shown as it is
+MAKEFLAGS" where the environment has one. The flesh's own `TJOBS` and `FJOBS`
+are a `-j` on the makes that it runs: in the environment they are named in
+place of a number ("as set by TJOBS=8"), and a command that has them is not
+read. Any other command is shown as it is
 ("as set by …"): never a number that may be wrong. `build submit` prints the
 line too, with the job id, whatever happens next (`--follow` and `--block`
 included: the job may start much later than the user stays). A number is known
@@ -3713,9 +3716,9 @@ by polling the attempt until it reports an outcome — reusing the exact loop
 without the output streaming. Neither route is silent (§2.4): from the moment
 it is known the build is queued, one progress line names the job, the state
 the scheduler last gave and the time waited (`--follow` draws it until the
-output starts), the polling `--block` also prints the `build log` command that
-shows the build's output, and the native route says before it submits that the command
-holds until the job ends, since `sbatch --wait` may report the job id only at
+output starts), `--block` on either route also prints the `build log` command
+that shows the build's output, and the native route says before it submits
+that the command holds until the job ends, since `sbatch --wait` may report the job id only at
 the end. Ctrl-C detaches without
 touching the queued job, exactly as `--follow` does. Both routes derive the
 verdict identically, from the attempt's own recorded outcome and never a
@@ -5206,8 +5209,10 @@ kind of install-time provenance, `simfile`, beside `release` and `thornlist`;
 --simfile` under the file's name (or `--alias`), `cactup build` of a config of
 that name — in the foreground, or, on a machine that queues builds, submitted
 with the plain `submit` and waited for, as the polling `build submit --block`
-waits (§7.9): the job is named at once, with the command that shows its log,
-and a line shows its state and the time waited. The output of a queued build
+waits (§7.9). `import` takes every build flag of `cactup build` except
+`--thornlist` and passes them to the build (the build's `--universe` is
+`--build-universe` there). The queued job is named at once, with the command
+that shows its log, and a line shows its state and the time waited. The output of a queued build
 is not shown, as `sim submit` shows none of the simulation's: on this terminal
 it would read as a build on the login node. A build in the foreground shows
 its output, as `sim run` does. The import has to wait, since the simulation is
