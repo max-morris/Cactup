@@ -1752,69 +1752,103 @@ pub fn reconcile_make_jobs(flags: &mut TopologyFlags, make_jobs: Option<MakeJobs
 
 /// How many jobs a build's `make` runs with (§7.6), read off the resolved
 /// make command itself: a machine whose `[build].make` has a `-j` of its own,
-/// or none, does not run with `--make-jobs`.
+/// or none, does not run with `--make-jobs`. Only a command of plain words is
+/// read; whatever else it is, it is [`Self::Unread`], never a guess.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MakeParallelism {
-    /// Known now: a count, `unlimited`, or the command that sets it.
+    /// A count, or `unlimited` for a bare `-j`.
     Known(String),
     /// A shell expression, `-j max`'s above all: only the shell that builds
     /// can tell, on the node and in the universe that it runs in.
     Counted(String),
-    /// No `-j`: one job, unless the environment's `MAKEFLAGS` says otherwise.
+    /// No `-j`: one job, unless the job's `MAKEFLAGS` says otherwise.
     NotGiven,
+    /// A command that does not plainly say: shown as it is.
+    Unread(String),
 }
 
 impl MakeParallelism {
     pub fn of(make: &str) -> MakeParallelism {
-        let words = shell_words(make);
-        let mut found = None;
-        for (i, word) in words.iter().enumerate() {
-            let value = match word.strip_prefix("--jobs") {
-                Some("") => "",
-                Some(rest) => match rest.strip_prefix('=') {
-                    Some(value) => value,
-                    None => continue,
-                },
-                // Alone or after make's short flags that take no value.
-                None => match word
-                    .strip_prefix('-')
-                    .and_then(|w| w.trim_start_matches(|c| "bBdeikLmnpqrRsStvw".contains(c)).strip_prefix('j'))
-                {
-                    Some(value) => value,
-                    None => continue,
-                },
+        let unread = || MakeParallelism::Unread(make.to_owned());
+        // `-j max`'s expression has blanks: one character in its place.
+        const MAX: &str = "\u{1}";
+        let command = make.replace(MAX_MAKEJOBS, MAX);
+        let words: Vec<&str> = command.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
+        let plain = |w: &str| w.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./~-".contains(&b));
+        let is_make = |w: &&str| w.ends_with("make");
+        // The value of a `-j`: a number or an expression, in quotes or not.
+        let value_of = |word: &str| {
+            let quoted = |q: char| word.strip_prefix(q).and_then(|w| w.strip_suffix(q));
+            let (value, literal) = match (quoted('"'), quoted('\'')) {
+                (Some(value), _) => (value, false),
+                (_, Some(value)) => (value, true),
+                _ => (word, false),
             };
-            // `-j 4`: make takes the next word when it is a number.
-            let next = words.get(i + 1).filter(|w| w.starts_with(|c: char| c.is_ascii_digit() || c == '$'));
-            let value = match (value, next) {
-                ("", Some(next)) => next,
-                _ => value,
+            let variable = |v: &str| {
+                let name = v.strip_prefix("${").and_then(|v| v.strip_suffix('}')).or(v.strip_prefix('$'));
+                name.is_some_and(|n| {
+                    n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                        && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })
             };
-            let balanced = |open, close| value.matches(open).count() == value.matches(close).count();
-            found = if value.is_empty() {
-                Some(MakeParallelism::Known("unlimited".to_owned()))
-            } else if value.chars().all(|c| c.is_ascii_digit()) {
+            if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
                 Some(MakeParallelism::Known(value.to_owned()))
-            } else if value.starts_with('$')
-                && !value.contains(['\'', '"', '`', '\\', '\n'])
-                && balanced('(', ')')
-                && balanced('{', '}')
-            {
+            } else if !literal && value == MAX {
+                Some(MakeParallelism::Counted(MAX_MAKEJOBS.to_owned()))
+            } else if !literal && (value == "$(nproc)" || variable(value)) {
                 Some(MakeParallelism::Counted(value.to_owned()))
             } else {
                 None
+            }
+        };
+
+        let mut found = None;
+        let mut at = 0;
+        while let Some(&word) = words.get(at) {
+            at += 1;
+            let value = match word.strip_prefix("--jobs=").or(word.strip_prefix("-j")) {
+                Some(value) => value,
+                None if word == "--jobs" => "",
+                // `-kj4`, `--job=4`: a `-j` too, in a form not read here. And
+                // flags for make in the command itself.
+                None if (word.starts_with('-') && !word.starts_with("--") && word.contains('j'))
+                    || ["--j=", "--jo=", "--job="].iter().any(|flag| word.starts_with(flag))
+                    || word.starts_with("MAKEFLAGS=")
+                    || word.starts_with("GNUMAKEFLAGS=")
+                    || !plain(word) =>
+                {
+                    return unread();
+                }
+                None => continue,
             };
+            // Two of them, or one that is another command's.
+            if found.is_some() || !words[..at - 1].iter().any(is_make) {
+                return unread();
+            }
+            found = Some(match (value, words.get(at)) {
+                ("", None) => MakeParallelism::Known("unlimited".to_owned()),
+                // make takes the next word when it is a number.
+                ("", Some(&next)) => match value_of(next) {
+                    Some(value) => {
+                        at += 1;
+                        value
+                    }
+                    None if plain(next) && !next.starts_with(|c: char| c.is_ascii_digit()) => {
+                        MakeParallelism::Known("unlimited".to_owned())
+                    }
+                    None => return unread(),
+                },
+                (value, _) => match value_of(value) {
+                    Some(value) => value,
+                    None => return unread(),
+                },
+            });
         }
         match found {
             Some(found) => found,
-            // A `-j` that is there but not read, as in `sh -c 'make -j4'`.
-            None if make
-                .split(|c: char| c.is_whitespace() || c == '\'' || c == '"')
-                .any(|w| w.starts_with("-j") || w.starts_with("--jobs")) =>
-            {
-                MakeParallelism::Known(format!("as set by `{make}`"))
-            }
-            None => MakeParallelism::NotGiven,
+            None if words.iter().any(is_make) => MakeParallelism::NotGiven,
+            // A script, say, with a `-j` of its own.
+            None => unread(),
         }
     }
 
@@ -1823,7 +1857,8 @@ impl MakeParallelism {
         match self {
             MakeParallelism::Known(jobs) => format!("Make jobs: {jobs}"),
             MakeParallelism::Counted(_) => "Make jobs: counted when the build starts".to_owned(),
-            MakeParallelism::NotGiven => "Make jobs: 1".to_owned(),
+            MakeParallelism::NotGiven => "Make jobs: 1 unless the job sets MAKEFLAGS".to_owned(),
+            MakeParallelism::Unread(make) => format!("Make jobs: as set by `{make}`"),
         }
     }
 
@@ -1831,41 +1866,18 @@ impl MakeParallelism {
     /// evaluated where `make` is about to run. It never stops a build.
     fn step(&self) -> String {
         match self {
-            MakeParallelism::Known(_) => format!("echo {} || true", sh_quote(Path::new(&self.at_submit()))),
+            MakeParallelism::Known(_) | MakeParallelism::Unread(_) => {
+                format!("echo {} || true", sh_quote(Path::new(&self.at_submit())))
+            }
             MakeParallelism::Counted(value) => {
                 format!("( jobs={value} || true; echo \"Make jobs: ${{jobs:-unlimited}}\" ) || true")
             }
-            MakeParallelism::NotGiven => {
-                "echo \"Make jobs: 1${MAKEFLAGS:+ (MAKEFLAGS=$MAKEFLAGS)}\" || true".to_owned()
-            }
+            MakeParallelism::NotGiven => "( flags=\"${GNUMAKEFLAGS-}${MAKEFLAGS-}\"; \
+                 [ -z \"$flags\" ] || flags=\"as set by MAKEFLAGS ($flags)\"; \
+                 echo \"Make jobs: ${flags:-1}\" ) || true"
+                .to_owned(),
         }
     }
-}
-
-/// The words of a shell command line, unexpanded: split at blanks and
-/// operators outside quotes, `$(…)` and `${…}`.
-fn shell_words(line: &str) -> Vec<String> {
-    let mut words = vec![String::new()];
-    let (mut depth, mut quote) = (0usize, None);
-    for c in line.chars() {
-        match quote {
-            Some(open) if c == open => quote = None,
-            Some(_) => {}
-            None => match c {
-                '\'' | '"' | '`' => quote = Some(c),
-                '(' | '{' => depth += 1,
-                ')' | '}' => depth = depth.saturating_sub(1),
-                _ if depth == 0 && (c.is_whitespace() || ";|&<>".contains(c)) => {
-                    words.push(String::new());
-                    continue;
-                }
-                _ => {}
-            },
-        }
-        words.last_mut().expect("never empty").push(c);
-    }
-    words.retain(|w| !w.is_empty());
-    words
 }
 
 /// Everything `build submit` resolves before `prepare` runs and must freeze
@@ -3551,31 +3563,62 @@ mod tests {
         );
     }
 
-    /// The parallelism is read off the make command, the last `-j` winning,
-    /// and never made up: a value that is not understood is shown as given.
+    /// The parallelism is read off a plain make command, and never made up:
+    /// a command that does not plainly say is shown as it is.
     #[test]
     fn the_parallelism_of_a_make_command() {
-        use MakeParallelism::{Counted, Known, NotGiven};
-        let known = |s: &str| Known(s.to_owned());
+        use MakeParallelism::{Counted, Known, NotGiven, Unread};
+        let (known, counted) = (|s: &str| Known(s.to_owned()), |s: &str| Counted(s.to_owned()));
         for (make, want) in [
             ("make -j4", known("4")),
-            ("nice make -j 12 VERBOSE=yes", known("12")),
+            ("nice -n 10 /opt/bin/gmake -j 12 VERBOSE=yes", known("12")),
             ("gmake --jobs=3", known("3")),
-            ("make --jobs 3", known("3")),
-            ("make -kj2", known("2")),
-            ("make -j2 -j8", known("8")),
+            ("make --jobs 3 -s", known("3")),
+            // Quoted: the shell takes the quotes off.
+            ("make -j \"4\"", known("4")),
+            ("make -j '4'", known("4")),
+            ("make -j\"4\"", known("4")),
+            ("make --jobs \"4\"", known("4")),
+            ("make -j \"$(nproc)\"", counted("$(nproc)")),
             ("make -j", known("unlimited")),
             ("make -j VERBOSE=yes", known("unlimited")),
             ("make", NotGiven),
-            ("srun -J job --job-name x nice make", NotGiven),
-            (&format!("make -j{MAX_MAKEJOBS}"), Counted(MAX_MAKEJOBS.to_owned())),
-            (&format!("make -j {MAX_MAKEJOBS} -s"), Counted(MAX_MAKEJOBS.to_owned())),
-            ("make -j${N:-a b}", Counted("${N:-a b}".to_owned())),
-            ("make -j`nproc`", known("as set by `make -j`nproc``")),
-            ("make -j$(echo \")\")", known("as set by `make -j$(echo \")\")`")),
-            ("sh -c 'make -j4 $0'", known("as set by `sh -c 'make -j4 $0'`")),
+            ("srun -J x --jobid=7 --job-name x nice make", NotGiven),
+            (&format!("make -j{MAX_MAKEJOBS}"), counted(MAX_MAKEJOBS)),
+            (&format!("make -j {MAX_MAKEJOBS} -s"), counted(MAX_MAKEJOBS)),
+            (&format!("make -j \"{MAX_MAKEJOBS}\""), counted(MAX_MAKEJOBS)),
+            ("make -j${N}", counted("${N}")),
+            ("make -j $N", counted("$N")),
         ] {
             assert_eq!(MakeParallelism::of(make), want, "{make}");
+        }
+        for make in [
+            "make -j `nproc`",
+            "make -j`nproc`",
+            "make -j '$(nproc)'",
+            "make -j \"4",
+            "make -j ''",
+            "make -j$(nproc --all)",
+            "make -j$(($(nproc) / 2))",
+            "make -j${N:-4}",
+            "make -j$1",
+            "make -j 2>&1",
+            "make -j4 2>&1",
+            "make -j4 | tee log",
+            "make -j2 -j8",
+            "make -kj2",
+            "make --job=4",
+            "make -j4x",
+            "make -j 4x",
+            "make clean -j2\nmake",
+            "make $OPTS",
+            "MAKEFLAGS=-j9 make",
+            "env GNUMAKEFLAGS=-j9 make -j4",
+            "parallel -j2 make",
+            "sh -c 'make -j4 $0'",
+            "./build.sh",
+        ] {
+            assert_eq!(MakeParallelism::of(make), Unread(make.to_owned()), "{make}");
         }
     }
 
@@ -3584,22 +3627,24 @@ mod tests {
     #[test]
     fn the_build_scripts_parallelism_line() {
         let says = |make: &str, env: &[(&str, &str)]| {
-            let script = format!("set -e\n{}\necho on", MakeParallelism::of(make).step());
+            let script = format!("set -eu\n{}\necho on", MakeParallelism::of(make).step());
             let mut sh = std::process::Command::new("sh");
-            sh.args(["-c", &script]).env_remove("MAKEFLAGS").env_remove("N").envs(env.iter().copied());
-            let out = sh.output().unwrap();
+            sh.args(["-c", &script]).env_remove("MAKEFLAGS").env_remove("GNUMAKEFLAGS").env_remove("N");
+            let out = sh.envs(env.iter().copied()).output().unwrap();
             assert!(out.status.success() && out.stderr.is_empty(), "{script}: {out:?}");
             String::from_utf8(out.stdout).unwrap().strip_suffix("\non\n").unwrap().to_owned()
         };
         assert_eq!(says("make -j4", &[]), "Make jobs: 4");
-        assert_eq!(says("make -j$(echo 6)", &[]), "Make jobs: 6");
-        assert_eq!(says("make -j$N", &[("N", "5")]), "Make jobs: 5");
+        assert_eq!(says("make -j \"$N\"", &[("N", "5")]), "Make jobs: 5");
         // What make then gets is a bare `-j`.
-        assert_eq!(says("make -j$N", &[]), "Make jobs: unlimited");
-        assert_eq!(says("make -j$(false)", &[]), "Make jobs: unlimited");
+        assert_eq!(says("make -j$N", &[("N", "")]), "Make jobs: unlimited");
         assert_eq!(says("sh -c 'make -j4'", &[]), "Make jobs: as set by `sh -c 'make -j4'`");
         assert_eq!(says("nice make", &[]), "Make jobs: 1");
-        assert_eq!(says("nice make", &[("MAKEFLAGS", "-j9")]), "Make jobs: 1 (MAKEFLAGS=-j9)");
+        assert_eq!(says("nice make", &[("MAKEFLAGS", "-j9")]), "Make jobs: as set by MAKEFLAGS (-j9)");
+        assert_eq!(says("nice make", &[("GNUMAKEFLAGS", "-j9")]), "Make jobs: as set by MAKEFLAGS (-j9)");
+        // A `-j` on the command line wins over them.
+        assert_eq!(says("make -j4", &[("MAKEFLAGS", "-j9")]), "Make jobs: 4");
+        assert!(MakeParallelism::of("nice make").at_submit().contains("unless"));
     }
 
     #[test]
