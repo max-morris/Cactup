@@ -1,0 +1,44 @@
+Manage configs
+
+Usage: cactup config <verb> [config] [options]
+
+Examples:
+  cactup build myconfig       Create the config "myconfig" and build it
+  cactup config use myconfig  Make "myconfig" the active config
+
+Common commands:
+  list    List configs
+  show    Show a config
+  use     Set the active config
+
+Other commands:
+  delete  Delete a config and its build
+  delta   Show source changes since a config was built
+
+Options:
+  -h, --help  Print help (see more with '--help')
+
+Global options:
+  -v, --verbose
+          Show more detail
+  -I, --installation <ALIAS>
+          Target this installation for one command instead of the active one
+  -K, --knob <NAME=VALUE>
+          Override a knob for this command only (repeatable)
+      --machine <NAME>
+          Use this machine, skipping discovery entirely
+      --hostname <HOSTNAME>
+          Hostname for machine discovery (default: ~/.hostname, else the system FQDN)
+      --mdb-path <PATH>
+          Override the system MDB location
+      --manifest-url <MANIFEST_URL>
+          Einstein Toolkit manifest repository to read releases from [default:
+          https://bitbucket.org/einsteintoolkit/manifest.git]
+      --trace
+          Print every shell command that cactup runs to stderr
+      --risky-allow-untrusted-artifacts
+          Accept untrusted and unreviewed code without asking
+      --no-validate-certs
+          Skip all HTTPS certificate validation
+
+Run `cactup config <verb> --help` for the options of a verb.

@@ -154,6 +154,13 @@ CLI:
   <h3><code>cactup sim submit</code></h3>
   <p class="cli-about">Submit a simulation to the queue…</p>
   <div class="cli-longabout">…long help paragraphs (may be omitted)…</div>
+  <!-- only for a command with subcommands, from src/cli/tables.rs -->
+  <pre class="cli-usage"><code>cactup sim &lt;verb&gt; …</code></pre>
+  <table class="ref-table cli-examples">…</table>
+  <!-- one per group: "Common command" and "Other command", or "Command" -->
+  <table class="ref-table cli-commands">
+    <tbody><tr><td><a href="#cmd-cactup-sim-submit"><code>submit</code></a></td><td>…</td></tr></tbody>
+  </table>
   <table class="ref-table cli-args">
     <thead><tr><th>Argument</th><th>Description</th></tr></thead>
     <tbody>
@@ -166,7 +173,10 @@ CLI:
 The Argument cell is built from the `CliArg` model: join `-s`/`--long` with
 `, `, append the value placeholder `<VALUE_NAME>` (uppercased field name when
 `value_name` is absent) for value-taking args, and render positionals as
-`<NAME>`. Append `(default: X)`, `(global)`, `(repeatable)` hints (in a
+`<NAME>`, or `[NAME]` when optional, with `...` for a list. Arguments with a
+help heading follow the others below a `<tr class="cli-heading">` naming it.
+Hidden arguments and commands are left out. Append `(default: X)`,
+`(global)`, `(repeatable)` hints (in a
 `<span class="hint">`) to the Description as applicable. Example above assumes
 this two-column shape.
 

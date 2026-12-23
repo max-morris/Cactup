@@ -257,7 +257,7 @@ fn parse_make_jobs(s: &str) -> Result<MakeJobs, String> {
 #[command(version = crate::build_info::LONG_VERSION)]
 #[command(about = "The best way to install Cactus", long_about = None)]
 pub(crate) struct Args {
-    #[clap(flatten)]
+    #[clap(flatten, next_help_heading = "Global options")]
     pub globals: GlobalOpts,
     #[clap(subcommand)]
     pub command: Commands,
@@ -296,30 +296,13 @@ impl Args {
 
 #[derive(clap::Args, Debug, Clone)]
 pub(crate) struct GlobalOpts {
+    // In the order of the help: what is used most comes first.
     /// Show more detail
     #[clap(short, long, global = true)]
     pub verbose: bool,
-    /// Print every shell command that cactup runs to stderr.
-    #[clap(long, global = true)]
-    pub trace: bool,
-    /// Einstein Toolkit manifest repository to read releases from
-    #[clap(long, global = true, default_value = "https://bitbucket.org/einsteintoolkit/manifest.git")]
-    pub manifest_url: String,
-    // §2.2
-    /// Override the system MDB location.
-    #[clap(long, global = true, value_name = "PATH")]
-    pub mdb_path: Option<PathBuf>,
-    // §4.3
-    /// Use this machine, skipping discovery entirely.
-    #[clap(long, global = true, value_name = "NAME")]
-    pub machine: Option<String>,
     /// Target this installation for one command instead of the active one.
     #[clap(short = 'I', long, global = true, value_name = "ALIAS")]
     pub installation: Option<String>,
-    // §4.3
-    /// Hostname for machine discovery (default: ~/.hostname, else the system FQDN).
-    #[clap(long, global = true, value_name = "HOSTNAME")]
-    pub hostname: Option<String>,
     // §5.1
     /// Override a knob for this command only (repeatable)
     ///
@@ -334,6 +317,24 @@ pub(crate) struct GlobalOpts {
         action = ArgAction::Append
     )]
     pub knob: Vec<KnobOverride>,
+    // §4.3
+    /// Use this machine, skipping discovery entirely.
+    #[clap(long, global = true, value_name = "NAME")]
+    pub machine: Option<String>,
+    // §4.3
+    /// Hostname for machine discovery (default: ~/.hostname, else the system FQDN).
+    #[clap(long, global = true, value_name = "HOSTNAME")]
+    pub hostname: Option<String>,
+    // §2.2
+    /// Override the system MDB location.
+    #[clap(long, global = true, value_name = "PATH")]
+    pub mdb_path: Option<PathBuf>,
+    /// Einstein Toolkit manifest repository to read releases from
+    #[clap(long, global = true, default_value = "https://bitbucket.org/einsteintoolkit/manifest.git")]
+    pub manifest_url: String,
+    /// Print every shell command that cactup runs to stderr.
+    #[clap(long, global = true)]
+    pub trace: bool,
     /// Accept untrusted and unreviewed code without asking
     ///
     /// Covers a stack or package at a branch tip (@head, @master), or a
@@ -361,21 +362,21 @@ pub(crate) struct GlobalOpts {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum Commands {
-    /// List available Einstein Toolkit releases
+    /// List Einstein Toolkit releases
     Releases {
         #[clap(short, long, help = "List all releases instead of only the few most recent.")]
         all: bool,
     },
-    /// List Einstein Toolkit installations on this machine (same as `installation list`)
+    /// List installations (same as `inst list`)
     List,
     /// Show the active installation, config and machine
     Show,
-    /// Set the active Einstein Toolkit installation (same as `installation use`)
+    /// Set the active installation (same as `inst use`)
     Use {
         #[clap(help = "The alias of the installation to activate.")]
         alias: String,
     },
-    /// Install an Einstein Toolkit release
+    /// Install a Cactus release, stack or thornlist
     Install(InstallArgs),
     // §8.9
     /// Reproduce a .sim file
@@ -387,11 +388,11 @@ pub(crate) enum Commands {
     #[command(mut_arg("allocation", |a| a.short(None)))]
     Import(ImportArgs),
     // §8.13
-    /// Make a bundle for a machine without internet access
+    /// Bundle downloads for a machine without internet access
     #[clap(subcommand)]
     Bundle(BundleCommand),
     // §8.11
-    /// Add Cactarium packages to the active installation
+    /// Add Cactarium packages
     ///
     /// Each version is added at the commit recorded for it by Cactarium.
     Add {
@@ -475,15 +476,15 @@ pub(crate) enum Commands {
     #[clap(subcommand)]
     Claims(ClaimsCommand),
     // Plan §4.7
-    /// Write or register a package's cactarium.toml
+    /// Write or register a cactarium.toml
     #[clap(subcommand)]
     Package(PackageCommand),
     // §8.10
-    /// Work with Cactarium stacks
+    /// Write or publish a Cactarium stack
     #[clap(subcommand)]
     Stack(StackCommand),
     // §8.10
-    /// Ask Cactarium to check a package or stack for new releases now
+    /// Ask Cactarium to check for new releases
     Refresh {
         /// The package or stack: owner/name.
         target: String,
@@ -501,17 +502,25 @@ pub(crate) enum Commands {
         #[clap(long, value_name = "TOKEN")]
         token: Option<String>,
     },
-    /// Manage Einstein Toolkit installations
-    #[clap(subcommand)]
-    Installation(InstallationCommand),
-    /// Short for `installation`
-    #[clap(subcommand)]
+    /// Manage installations
+    ///
+    /// An installation is one Cactus source tree with its configs and
+    /// simulations. Make one with `cactup install`.
+    ///
+    /// `cactup installation` is the same command.
+    #[clap(subcommand, visible_alias = "installation")]
     Inst(InstallationCommand),
     // §7
-    /// Manage Cactus configurations in the active installation
+    /// Manage configs
+    ///
+    /// A config is one build of Cactus, with its own thornlist and options.
+    /// Make one with `cactup build`.
     #[clap(subcommand)]
     Config(ConfigCommand),
-    /// Build a config, or manage build attempts (--help for the build cache)
+    /// Build a config, or manage builds
+    ///
+    /// Without a verb, builds here or submits to the queue, as the machine
+    /// prefers.
     ///
     /// The build cache reuses objects compiled by earlier builds. These
     /// machine-global knobs control it:
@@ -548,15 +557,15 @@ pub(crate) enum Commands {
         command: Option<BuildCommand>,
     },
     // §8
-    /// Manage simulations
+    /// Create, run and manage simulations
     #[clap(subcommand)]
     Sim(SimCommand),
     // §11
-    /// Run thorn test suites against a built config
+    /// Run thorn test suites
     #[clap(subcommand)]
     Test(TestCommand),
     // §5
-    /// Print or set machine-global default values
+    /// Print or set default values
     ///
     /// Standard knobs (allocation, queue, mail, …) always exist. Custom knobs
     /// are read by @KNOB(name)@ in parfiles, scripts and optionlists. Create
@@ -575,11 +584,11 @@ pub(crate) enum Commands {
         command: Option<KnobCommand>,
     },
     // §4
-    /// Inspect and manage machine definitions
+    /// Manage machine definitions
     #[clap(subcommand)]
     Machine(MachineCommand),
     // §16, §5
-    /// Print one random piece of cactup wisdom (--help for how to configure)
+    /// Print a piece of cactup wisdom
     ///
     /// Wisdom may also appear after a command. Two machine-global knobs
     /// control this:
@@ -599,11 +608,11 @@ pub(crate) enum Commands {
     #[clap(verbatim_doc_comment)]
     Wisdom,
     // §18.5
-    /// Inspect and look after the build cache
+    /// Inspect and clean the build cache
     #[clap(subcommand)]
     Cache(CacheCommand),
     // §17, §5
-    /// Update cactup and its machine database (--help for how to configure)
+    /// Update cactup and its machine database
     ///
     /// Installs the newest published build in $CACTUP_HOME/bin (default
     /// ~/.cactup/bin) and refreshes the machine database. Older builds are
@@ -656,15 +665,18 @@ pub(crate) enum KnobCommand {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum InstallationCommand {
-    /// List Einstein Toolkit installations on this machine
+    /// List installations
     List,
-    /// Show the active installation, or a named one, in detail
-    Show { alias: Option<String> },
-    /// Set the active Einstein Toolkit installation
+    /// Show an installation
+    Show {
+        /// Installation to show (default: the active one).
+        alias: Option<String>,
+    },
+    /// Set the active installation
     Use { alias: String },
-    /// Update repos, or move to a new thornlist or release
+    /// Update the sources, or move to another release
     Refetch(RefetchArgs),
-    /// Show how the source trees have diverged from the last fetch
+    /// Show source changes since the last fetch
     Delta {
         /// Installation to inspect (default: the active one).
         alias: Option<String>,
@@ -681,7 +693,7 @@ pub(crate) enum InstallationCommand {
         force: bool,
     },
     // §3.1
-    /// Copy an installation to a new name
+    /// Copy an installation
     ///
     /// Configs, builds, simulations and test runs are not copied.
     Cp {
@@ -822,6 +834,11 @@ impl UniverseFlags {
         args
     }
 }
+
+/// For what is declared after a `#[clap(flatten, next_help_heading = …)]` in
+/// the same struct, or in one that flattens it: the heading would hold for it
+/// too.
+const NO_HEADING: Option<&str> = None;
 
 // §8.5
 /// The TOPOLOGY flag set, shared by `sim submit/run` and `test run/submit`.
@@ -1019,17 +1036,18 @@ impl BuildOpts {
 #[derive(clap::Args, Debug)]
 pub(crate) struct BuildStartArgs {
     /// The config to build (default: the active config).
+    #[clap(value_name = "CONFIG")]
     pub name: Option<String>,
     #[clap(flatten)]
     pub opts: BuildOpts,
-    #[clap(flatten)]
+    #[clap(flatten, next_help_heading = "Job options (queued builds)")]
     pub topology: TopologyFlags,
     // §8.3.1
     /// Config directory, for compute-node runs (requires --attempt-id).
-    #[clap(long, value_name = "PATH", requires = "attempt_id")]
+    #[clap(long, value_name = "PATH", requires = "attempt_id", help_heading = NO_HEADING)]
     pub config_dir: Option<PathBuf>,
     /// Build attempt to run, for compute-node runs (requires --config-dir).
-    #[clap(long, value_name = "N", requires = "config_dir")]
+    #[clap(long, value_name = "N", requires = "config_dir", help_heading = NO_HEADING)]
     pub attempt_id: Option<u32>,
     // §7.9. Lives here rather than on `BuildSubmitArgs` so the bare `cactup
     // build` — which only decides between running and submitting once it has
@@ -1037,7 +1055,7 @@ pub(crate) struct BuildStartArgs {
     // is concerned and then rejects it by hand, which is what lets the error
     // say *why* there was no queue wait to do.
     /// Wait for the queued build to finish (submit only).
-    #[clap(long)]
+    #[clap(long, help_heading = NO_HEADING)]
     pub block: bool,
 }
 
@@ -1051,7 +1069,7 @@ pub(crate) struct BuildSubmitArgs {
     // terminal for the whole build, so there is nothing to stream alongside
     // it. A flag pair whose combinability depends on the MDB entry is worse
     // than one that simply never combines — and `--follow` already waits.
-    #[clap(long, conflicts_with = "block")]
+    #[clap(long, conflicts_with = "block", help_heading = NO_HEADING)]
     pub follow: bool,
 }
 
@@ -1074,25 +1092,25 @@ impl Commands {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum BuildCommand {
-    /// Build a config in the active installation
+    /// Build here
     Run(BuildStartArgs),
     /// Submit a build to the queue
     Submit(BuildSubmitArgs),
-    /// List build attempts in the active installation
+    /// List builds
     List {
         #[clap(long, help = "Show extended per-attempt details.")]
         long: bool,
         #[clap(long, help = "List build attempts across every installation.")]
         all: bool,
     },
-    /// Show one config's most recent build attempt in detail
+    /// Show a config's newest build
     Show {
         /// Config to inspect (default: the active config).
         name: Option<String>,
         #[clap(long, help = "Show extended per-attempt details.")]
         long: bool,
     },
-    /// Tail the build's stdout/stderr
+    /// Print a build's output
     Log {
         /// Config to inspect (default: the active config).
         name: Option<String>,
@@ -1103,14 +1121,14 @@ pub(crate) enum BuildCommand {
         #[clap(short = 'e', long, help = "Stream only stderr (tail -f style), until Ctrl-C.")]
         follow_err: bool,
     },
-    /// Stop a running/queued build
+    /// Stop a running or queued build
     Stop {
         /// Config to stop (default: the active config).
         name: Option<String>,
         #[clap(short, long, help = "Kill the build process directly instead of a graceful stop.")]
         force: bool,
     },
-    /// Remove old build attempts, keeping only the most recent ones
+    /// Remove old build attempts
     Prune {
         /// Config to prune (default: the active config).
         name: Option<String>,
@@ -1239,20 +1257,23 @@ pub(crate) enum CacheCommand {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum ConfigCommand {
-    /// List configs in the active installation
+    /// List configs
     List,
-    /// Show a config's metadata (default: the active config)
-    Show { name: Option<String> },
-    /// Set the installation's active config
+    /// Show a config
+    Show {
+        /// Config to show (default: the active config).
+        name: Option<String>,
+    },
+    /// Set the active config
     Use { name: String },
     // §7.1
-    /// Remove a config build and its metadata
+    /// Delete a config and its build
     Delete {
         name: String,
         #[clap(short, long, help = "Delete even if simulations were built from this config.")]
         force: bool,
     },
-    /// Show how the source trees have diverged since this config was built
+    /// Show source changes since a config was built
     Delta {
         /// Config to inspect (default: the active config).
         name: Option<String>,
@@ -1745,23 +1766,23 @@ pub(crate) enum SimCommand {
         sim_dir: Option<PathBuf>,
     },
     // §8.3
-    /// Submit a simulation to the queue (creates it if given a parfile)
+    /// Submit a simulation to the queue
     Submit(SimStartArgs),
     // §8.4
-    /// Run a simulation interactively, bypassing the queue
+    /// Run a simulation here, without the queue
     Run(SimRunArgs),
     // §8.6
-    /// Stop a running/queued simulation
+    /// Stop a running or queued simulation
     Stop {
         sim: String,
         #[clap(short, long, help = "Kill the job through the scheduler instead of stopping it gracefully.")]
         force: bool,
     },
     // §8.6
-    /// Clean up a simulation's aborted restarts
+    /// Clean up aborted restarts
     Clean { sim: String },
     // §8.9 (Cactarium .sim files)
-    /// Export a simulation as a .sim file
+    /// Write a simulation as a .sim file
     ///
     /// Records its parfile and the exact sources and build that it ran on.
     Export(SimExportArgs),
@@ -1772,7 +1793,7 @@ pub(crate) enum SimCommand {
     /// branch's tip today.
     Pack(SimPackArgs),
     // §8.10
-    /// Publish a .sim file to Cactarium as a version of owner/name
+    /// Publish a .sim file to Cactarium
     Publish {
         /// The .sim file; it must be fully specified.
         file: PathBuf,
@@ -1783,7 +1804,7 @@ pub(crate) enum SimCommand {
         version: Option<String>,
     },
     // §8.9
-    /// Unpack a .sim file into a thornlist and a parfile
+    /// Write the thornlist and parfile of a .sim file
     ///
     /// Pins become !REPO_COMMIT lines in the thornlist.
     Unpack {
@@ -1797,7 +1818,7 @@ pub(crate) enum SimCommand {
         force: bool,
     },
     // §8.7
-    /// Move a simulation to TRASH/
+    /// Move a simulation to the trash
     Delete {
         sim: String,
         #[clap(short, long, help = "Permanently delete instead of moving to TRASH/.")]
@@ -1811,7 +1832,7 @@ pub(crate) enum SimCommand {
         #[clap(long, help = "List simulations across every installation.")]
         all: bool,
     },
-    /// Show one simulation in detail
+    /// Show a simulation
     Show {
         sim: String,
         #[clap(long, help = "Show extended per-restart details.")]
@@ -1821,7 +1842,7 @@ pub(crate) enum SimCommand {
         #[clap(long, value_name = "N", requires = "output_dir", help = "With --output-dir, select the Nth restart instead of the active one.")]
         restart_id: Option<u32>,
     },
-    /// Tail the simulation's stdout/stderr
+    /// Print a simulation's output
     Log {
         sim: String,
         #[clap(short, long, conflicts_with_all = ["follow_out", "follow_err"], help = "Side-by-side live TUI of stdout and stderr, until Ctrl-C.")]
@@ -1871,7 +1892,7 @@ pub(crate) struct SimStartArgs {
     pub start_flags: StartFlags,
     #[clap(flatten)]
     pub universe: UniverseFlags,
-    #[clap(flatten)]
+    #[clap(flatten, next_help_heading = "Job options")]
     pub topology: TopologyFlags,
 }
 
@@ -1919,25 +1940,25 @@ pub(crate) struct SimRunArgs {
     #[clap(flatten)]
     pub start: SimStartArgs,
     /// Launch under the debugger (@RUNDEBUG@/@DEBUGGER@).
-    #[clap(long)]
+    #[clap(long, help_heading = NO_HEADING)]
     pub debug: bool,
     // §8.3.1, §8.8
     /// Restart to run, for compute-node runs (requires --sim-dir).
-    #[clap(long, value_name = "N", requires = "sim_dir")]
+    #[clap(long, value_name = "N", requires = "sim_dir", help_heading = NO_HEADING)]
     pub restart_id: Option<u32>,
     // §8.3.1
     /// Absolute simulation directory, for compute-node runs (requires --restart-id).
-    #[clap(long, value_name = "PATH", requires = "restart_id")]
+    #[clap(long, value_name = "PATH", requires = "restart_id", help_heading = NO_HEADING)]
     pub sim_dir: Option<PathBuf>,
 }
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum TestCommand {
     // §11.6
-    /// Run the test suite interactively
+    /// Run tests here
     Run(TestStartArgs),
     // §11.6
-    /// Submit the test suite to the queue
+    /// Submit tests to the queue
     Submit(TestStartArgs),
     // §11.5
     /// Remove test output left in the Cactus tree
@@ -1953,9 +1974,9 @@ pub(crate) enum TestCommand {
         all: bool,
     },
     // §11.7
-    /// Show one test run
+    /// Show a test run
     Show { name: String },
-    /// Tail the test run's stdout/stderr
+    /// Print a test run's output
     Log {
         name: String,
         #[clap(short, long, conflicts_with_all = ["follow_out", "follow_err"], help = "Side-by-side live TUI of stdout and stderr, until Ctrl-C.")]
@@ -1966,14 +1987,14 @@ pub(crate) enum TestCommand {
         follow_err: bool,
     },
     // §11.7
-    /// Stop a queue-submitted test run
+    /// Stop a submitted test run
     Stop {
         name: String,
         #[clap(short, long)]
         force: bool,
     },
     // §11.7
-    /// Move a test run to the test-home TRASH/
+    /// Move a test run to the trash
     Delete {
         name: String,
         #[clap(short, long)]
@@ -2009,7 +2030,7 @@ pub(crate) struct TestStartArgs {
     pub silent: bool,
     #[clap(flatten)]
     pub universe: UniverseFlags,
-    #[clap(flatten)]
+    #[clap(flatten, next_help_heading = "Job options")]
     pub topology: TopologyFlags,
     // §11.3
     /// Tests to run (default: all)
@@ -2017,13 +2038,14 @@ pub(crate) struct TestStartArgs {
     /// Test names, thorns (Thorn or arrangement/Thorn), Thorn/test pairs, or
     /// arrangements. A name that is both an arrangement and a thorn selects
     /// the arrangement.
+    #[clap(help_heading = NO_HEADING)]
     pub tests: Vec<String>,
     // §11.6
     /// Absolute test-run directory, for compute-node runs (requires --results-id).
-    #[clap(long, value_name = "PATH", requires = "results_id")]
+    #[clap(long, value_name = "PATH", requires = "results_id", help_heading = NO_HEADING)]
     pub test_dir: Option<PathBuf>,
     /// Results id to run, for compute-node runs (requires --test-dir).
-    #[clap(long, value_name = "N", requires = "test_dir")]
+    #[clap(long, value_name = "N", requires = "test_dir", help_heading = NO_HEADING)]
     pub results_id: Option<u32>,
 }
 
@@ -2168,7 +2190,7 @@ mod tests {
             vec!["cactup", "knob", "wisdom-frequency", "chatty"],
             vec!["cactup", "wisdom"],
         ] {
-            if let Err(e) = Args::try_parse_from(&argv) {
+            if let Err(e) = crate::cli::try_parse_from(argv.iter().map(OsString::from)) {
                 panic!("failed to parse {argv:?}: {e}");
             }
         }
@@ -2524,8 +2546,7 @@ mod tests {
     /// the positional THORNLIST that can follow it on the same command line.
     fn refetch_args(argv: &[&str]) -> RefetchArgs {
         match Args::try_parse_from(argv).unwrap_or_else(|e| panic!("failed to parse {argv:?}: {e}")).command {
-            Commands::Inst(InstallationCommand::Refetch(args))
-            | Commands::Installation(InstallationCommand::Refetch(args)) => args,
+            Commands::Inst(InstallationCommand::Refetch(args)) => args,
             other => panic!("expected a refetch command, got {other:?}"),
         }
     }

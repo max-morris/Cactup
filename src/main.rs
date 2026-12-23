@@ -3,6 +3,7 @@ mod build;
 mod build_info;
 mod bundle;
 mod cactarium;
+mod cli;
 mod closure;
 mod commands;
 mod cow;
@@ -37,10 +38,9 @@ mod walltime;
 #[cfg(test)]
 mod wisdom_parse;
 
-use crate::args::{Args, BuildCommand, Commands, SimCommand, TestCommand};
+use crate::args::{BuildCommand, Commands, SimCommand, TestCommand};
 use crate::commands::Ctx;
 use crate::database::Db;
-use clap::Parser;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -158,7 +158,7 @@ fn run() -> Res<()> {
     if let Some(notice) = args::retired_flag_notice(&argv) {
         anyhow::bail!(notice);
     }
-    let args = Args::parse_from(argv);
+    let args = cli::parse(argv);
     shell::set_trace(args.globals.trace);
     tls::set_validate_certs(!args.globals.no_validate_certs);
     // The `-K` overlay (§5.1), `-a`/`--mail`/`-M` included: every DB
@@ -255,7 +255,7 @@ fn run() -> Res<()> {
         Commands::Stack(crate::args::StackCommand::Publish { definition, target, version, thornlist }) => {
             commands::import::publish_stack(&ctx, &definition, &target, &version, thornlist.as_deref())
         }
-        Commands::Installation(cmd) | Commands::Inst(cmd) => commands::installation::dispatch(&ctx, cmd),
+        Commands::Inst(cmd) => commands::installation::dispatch(&ctx, cmd),
         Commands::Config(cmd) => commands::config::dispatch(&ctx, cmd),
         Commands::Build { start, command } => commands::build::dispatch(&ctx, *start, command),
         Commands::Sim(cmd) => commands::sim::dispatch(&ctx, cmd),

@@ -236,7 +236,7 @@ copies, rewritten on every build, so your edits there would be overwritten:
   is the one Cactus compiles from.
 - `<installation root>/installation-source.th` — the pristine as-fetched copy
   of the thornlist, written at install time and updated by `cactup
-  installation refetch`. It's the baseline that cactup diffs the live thornlist
+  inst refetch`. It's the baseline that cactup diffs the live thornlist
   against to detect hand edits; don't edit it directly.
 
 (Both names are recent: the pristine and the live copy used to share one name,
@@ -345,7 +345,7 @@ was last built with — repos now on another commit, repos edited in place, the
 files involved (`--verbose` for all of them) — and what a rebuild would do
 about it. It only reads; it never builds.
 
-Its sibling `cactup installation delta` uses a different baseline: the last
+Its sibling `cactup inst delta` uses a different baseline: the last
 **fetch** rather than the last build. Use that one to answer "what have I
 changed since cactup put these sources here", including untracked files, which
 builds ignore but `refetch --prune` does not.
@@ -831,19 +831,7 @@ installation rather than a job.
 
 {{cactup:cli command="build"}}
 
-{{cactup:cli command="build run"}}
-
-{{cactup:cli command="build submit"}}
-
-{{cactup:cli command="config list"}}
-
-{{cactup:cli command="config show"}}
-
-{{cactup:cli command="config use"}}
-
-{{cactup:cli command="config delete"}}
-
-{{cactup:cli command="config delta"}}
+{{cactup:cli command="config"}}
 
 ## Troubleshooting
 

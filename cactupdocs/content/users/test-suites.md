@@ -298,21 +298,7 @@ This catches compiler issues, broken thorns, and configuration problems before l
 
 ## Full command reference
 
-{{cactup:cli command="test run"}}
-
-{{cactup:cli command="test submit"}}
-
-{{cactup:cli command="test clean"}}
-
-{{cactup:cli command="test list"}}
-
-{{cactup:cli command="test show"}}
-
-{{cactup:cli command="test log"}}
-
-{{cactup:cli command="test stop"}}
-
-{{cactup:cli command="test delete"}}
+{{cactup:cli command="test"}}
 
 ## Examples
 
