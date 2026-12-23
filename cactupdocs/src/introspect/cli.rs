@@ -5,9 +5,20 @@ use anyhow::{anyhow, Result};
 use std::collections::HashMap;
 use std::path::Path;
 use syn::{
-    parse_file, Attribute, ExprLit, Field, Fields, GenericArgument, Lit, Meta,
+    parse_file, Attribute, Expr, ExprLit, Field, Fields, GenericArgument, Lit, Meta,
     PathArguments, Type, TypePath, Variant,
 };
+
+/// Which commands lead a list, usage lines and examples: the same table that
+/// cactup's own help is made from.
+#[path = "../../../src/cli/tables.rs"]
+mod tables;
+
+/// The structs and enums of `args.rs` by name, for resolving field types.
+struct Types<'a> {
+    structs: HashMap<String, &'a syn::ItemStruct>,
+    enums: HashMap<String, &'a syn::ItemEnum>,
+}
 
 /// Parse `<repo_root>/src/args.rs` and build the command tree.
 pub fn introspect(repo_root: &Path) -> Result<CliModel> {
@@ -15,295 +26,157 @@ pub fn introspect(repo_root: &Path) -> Result<CliModel> {
     let source = std::fs::read_to_string(&args_path)?;
     let file = parse_file(&source)?;
 
-    // Collect all structs and enums by name for resolution
-    let mut structs: HashMap<String, &syn::ItemStruct> = HashMap::new();
-    let mut enums: HashMap<String, &syn::ItemEnum> = HashMap::new();
-
+    let mut types = Types { structs: HashMap::new(), enums: HashMap::new() };
     for item in &file.items {
         match item {
             syn::Item::Struct(s) => {
-                structs.insert(s.ident.to_string(), s);
+                types.structs.insert(s.ident.to_string(), s);
             }
             syn::Item::Enum(e) => {
-                enums.insert(e.ident.to_string(), e);
+                types.enums.insert(e.ident.to_string(), e);
             }
             _ => {}
         }
     }
 
     // Find the root command (struct with #[derive(Parser)])
-    let root_struct = structs
+    let root_struct = types
+        .structs
         .values()
         .find(|s| has_derive_parser(&s.attrs))
         .ok_or_else(|| anyhow!("No struct with #[derive(Parser)] found in args.rs"))?;
 
-    let root_command = process_struct(root_struct, "cactup", vec!["cactup".to_string()], &structs, &enums)?;
+    let mut root = CliCommand {
+        name: "cactup".to_string(),
+        path: vec!["cactup".to_string()],
+        ..CliCommand::default()
+    };
+    root.about = clap_metas(&root_struct.attrs).iter().find_map(|m| str_value(m, "about"));
+    add_fields(&mut root, &root_struct.fields, &types)?;
+    group(&mut root);
 
-    Ok(CliModel { root: root_command })
+    Ok(CliModel { root })
+}
+
+/// Order the subcommands as the help does, and add what it says beyond the
+/// clap definitions, at every level.
+fn group(cmd: &mut CliCommand) {
+    if cmd.subcommands.is_empty() {
+        return;
+    }
+    let path = &cmd.path[1..];
+    let common = tables::entry(tables::COMMON, path).unwrap_or_default();
+    for sub in &mut cmd.subcommands {
+        sub.common = common.contains(&sub.name.as_str());
+    }
+    cmd.subcommands.sort_by(|a, b| (!a.common, &a.name).cmp(&(!b.common, &b.name)));
+    cmd.usage = tables::usage(path);
+    cmd.examples = tables::entry(tables::EXAMPLES, path)
+        .unwrap_or_default()
+        .iter()
+        .map(|(line, what)| (line.to_string(), what.to_string()))
+        .collect();
+    cmd.subcommands.iter_mut().for_each(group);
 }
 
 fn has_derive_parser(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        if let Meta::List(list) = &attr.meta
-            && list.path.is_ident("derive")
-            && let Ok(metas) = parse_clap_metas(list)
-        {
-            return metas.iter().any(|m| {
-                if let Meta::Path(p) = m {
-                    p.is_ident("Parser")
-                } else {
-                    false
-                }
-            });
-        }
-        false
+        matches!(&attr.meta, Meta::List(list) if list.path.is_ident("derive")
+            && parse_clap_metas(list).iter().any(|m| is_word(m, "Parser")))
     })
 }
 
-fn process_struct(
-    s: &syn::ItemStruct,
-    name: &str,
-    path: Vec<String>,
-    structs: &HashMap<String, &syn::ItemStruct>,
-    enums: &HashMap<String, &syn::ItemEnum>,
-) -> Result<CliCommand> {
-    let (about, long_about) = extract_doc(&s.attrs);
-
-    let mut args = Vec::new();
-    let mut subcommands = Vec::new();
-
-    if let Fields::Named(fields) = &s.fields {
-        for field in &fields.named {
-            if let Some(flatten_struct_name) = get_flatten_attr(field) {
-                if let Some(flatten_struct) = structs.get(&flatten_struct_name) {
-                    let flattened = expand_flattened_struct(flatten_struct, structs)?;
-                    args.extend(flattened);
-                }
-            } else if is_subcommand_field(field) {
-                let type_name = extract_type_name(&field.ty)?;
-                if let Some(enum_def) = enums.get(&type_name) {
-                    for variant in &enum_def.variants {
-                        let subcommand = process_subcommand_variant(
-                            variant,
-                            &path,
-                            structs,
-                            enums,
-                        )?;
-                        subcommands.push(subcommand);
+/// Add the arguments and subcommands declared by `fields` to `cmd`.
+fn add_fields(cmd: &mut CliCommand, fields: &Fields, types: &Types) -> Result<()> {
+    let Fields::Named(fields) = fields else { return Ok(()) };
+    for field in &fields.named {
+        let metas = clap_metas(&field.attrs);
+        if metas.iter().any(|m| is_word(m, "subcommand")) {
+            if let Some(def) = types.enums.get(&extract_type_name(&field.ty)?) {
+                add_subcommands(cmd, def, types)?;
+            }
+        } else if metas.iter().any(|m| is_word(m, "flatten")) {
+            if let Some(def) = types.structs.get(&extract_type_name(&field.ty)?) {
+                let first = cmd.args.len();
+                add_fields(cmd, &def.fields, types)?;
+                // `next_help_heading` holds for what has none of its own.
+                if let Some(heading) = metas.iter().find_map(|m| str_value(m, "next_help_heading")) {
+                    for arg in &mut cmd.args[first..] {
+                        arg.heading.get_or_insert_with(|| heading.clone());
                     }
                 }
-            } else {
-                if let Some(arg) = field_to_arg(field)? {
-                    args.push(arg);
-                }
             }
+        } else if let Some(arg) = field_to_arg(field, &metas)? {
+            cmd.args.push(arg);
         }
     }
-
-    Ok(CliCommand {
-        name: name.to_string(),
-        path,
-        about,
-        long_about,
-        args,
-        subcommands,
-    })
+    Ok(())
 }
 
-// No `enums` parameter: subcommands inside a flattened struct are not
-// expanded here, so nothing in this recursion ever needs the enum table.
-fn expand_flattened_struct(
-    s: &syn::ItemStruct,
-    structs: &HashMap<String, &syn::ItemStruct>,
-) -> Result<Vec<CliArg>> {
-    let mut args = Vec::new();
-
-    if let Fields::Named(fields) = &s.fields {
-        for field in &fields.named {
-            if let Some(flatten_struct_name) = get_flatten_attr(field) {
-                if let Some(flatten_struct) = structs.get(&flatten_struct_name) {
-                    let flattened = expand_flattened_struct(flatten_struct, structs)?;
-                    args.extend(flattened);
-                }
-            } else if is_subcommand_field(field) {
-                // Subcommands in flattened structs are not expanded here
-            } else {
-                if let Some(arg) = field_to_arg(field)? {
-                    args.push(arg);
-                }
-            }
+fn add_subcommands(cmd: &mut CliCommand, def: &syn::ItemEnum, types: &Types) -> Result<()> {
+    for variant in &def.variants {
+        if let Some(sub) = process_subcommand_variant(variant, &cmd.path, types)? {
+            cmd.subcommands.push(sub);
         }
     }
-
-    Ok(args)
+    Ok(())
 }
 
+/// The command declared by a variant; `None` for a hidden one.
 fn process_subcommand_variant(
     variant: &Variant,
     parent_path: &[String],
-    structs: &HashMap<String, &syn::ItemStruct>,
-    enums: &HashMap<String, &syn::ItemEnum>,
-) -> Result<CliCommand> {
-    let variant_name = to_kebab_case(&variant.ident.to_string());
+    types: &Types,
+) -> Result<Option<CliCommand>> {
+    let metas = clap_metas(&variant.attrs);
+    if is_hidden(&metas) {
+        return Ok(None);
+    }
+    let name = metas
+        .iter()
+        .find_map(|m| str_value(m, "name"))
+        .unwrap_or_else(|| to_kebab_case(&variant.ident.to_string()));
     let (about, long_about) = extract_doc(&variant.attrs);
-
     let mut path = parent_path.to_vec();
-    path.push(variant_name.clone());
+    path.push(name.clone());
+    let aliases = metas.iter().filter_map(|m| str_value(m, "visible_alias")).collect();
+    let mut cmd = CliCommand { name, path, aliases, about, long_about, ..CliCommand::default() };
 
     match &variant.fields {
-        Fields::Unit => {
-            Ok(CliCommand {
-                name: variant_name,
-                path,
-                about,
-                long_about,
-                args: vec![],
-                subcommands: vec![],
-            })
-        }
-        Fields::Named(fields) => {
-            let mut args = Vec::new();
-            let mut subcommands = Vec::new();
-
-            for field in &fields.named {
-                if let Some(flatten_struct_name) = get_flatten_attr(field) {
-                    if let Some(flatten_struct) = structs.get(&flatten_struct_name) {
-                        let flattened = expand_flattened_struct(flatten_struct, structs)?;
-                        args.extend(flattened);
-                    }
-                } else if is_subcommand_field(field) {
-                    let type_name = extract_type_name(&field.ty)?;
-                    if let Some(enum_def) = enums.get(&type_name) {
-                        for sub_variant in &enum_def.variants {
-                            let subcommand =
-                                process_subcommand_variant(sub_variant, &path, structs, enums)?;
-                            subcommands.push(subcommand);
-                        }
-                    }
-                } else {
-                    if let Some(arg) = field_to_arg(field)? {
-                        args.push(arg);
-                    }
-                }
-            }
-
-            Ok(CliCommand {
-                name: variant_name,
-                path,
-                about,
-                long_about,
-                args,
-                subcommands,
-            })
-        }
-        Fields::Unnamed(fields) => {
-            if fields.unnamed.len() == 1 {
-                let field_type = &fields.unnamed[0].ty;
-                let type_name = extract_type_name(field_type)?;
-
-                // Check if it's an Args struct or a Subcommand enum
-                if let Some(args_struct) = structs.get(&type_name) {
-                    // It's an Args struct - expand its fields
-                    let mut args = Vec::new();
-                    let mut subcommands = Vec::new();
-
-                    if let Fields::Named(struct_fields) = &args_struct.fields {
-                        for struct_field in &struct_fields.named {
-                            if let Some(flatten_struct_name) = get_flatten_attr(struct_field) {
-                                if let Some(flatten_struct) = structs.get(&flatten_struct_name) {
-                                    let flattened =
-                                        expand_flattened_struct(flatten_struct, structs)?;
-                                    args.extend(flattened);
-                                }
-                            } else if is_subcommand_field(struct_field) {
-                                let sub_type_name = extract_type_name(&struct_field.ty)?;
-                                if let Some(sub_enum) = enums.get(&sub_type_name) {
-                                    for sub_variant in &sub_enum.variants {
-                                        let subcommand = process_subcommand_variant(
-                                            sub_variant,
-                                            &path,
-                                            structs,
-                                            enums,
-                                        )?;
-                                        subcommands.push(subcommand);
-                                    }
-                                }
-                            } else {
-                                if let Some(arg) = field_to_arg(struct_field)? {
-                                    args.push(arg);
-                                }
-                            }
-                        }
-                    }
-
-                    Ok(CliCommand {
-                        name: variant_name,
-                        path,
-                        about,
-                        long_about,
-                        args,
-                        subcommands,
-                    })
-                } else if let Some(subcommand_enum) = enums.get(&type_name) {
-                    // It's a Subcommand enum - expand its variants as nested subcommands
-                    let mut subcommands = Vec::new();
-                    for sub_variant in &subcommand_enum.variants {
-                        let subcommand =
-                            process_subcommand_variant(sub_variant, &path, structs, enums)?;
-                        subcommands.push(subcommand);
-                    }
-
-                    Ok(CliCommand {
-                        name: variant_name,
-                        path,
-                        about,
-                        long_about,
-                        args: vec![],
-                        subcommands,
-                    })
-                } else {
-                    Err(anyhow!("Unknown type for newtype variant: {}", type_name))
-                }
+        Fields::Unit => {}
+        named @ Fields::Named(_) => add_fields(&mut cmd, named, types)?,
+        Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
+            let type_name = extract_type_name(&fields.unnamed[0].ty)?;
+            // Either an Args struct or a Subcommand enum.
+            if let Some(def) = types.structs.get(&type_name) {
+                add_fields(&mut cmd, &def.fields, types)?;
+            } else if let Some(def) = types.enums.get(&type_name) {
+                add_subcommands(&mut cmd, def, types)?;
             } else {
-                Err(anyhow!("Unsupported: multiple unnamed fields in variant"))
+                return Err(anyhow!("Unknown type for newtype variant: {}", type_name));
             }
         }
+        Fields::Unnamed(_) => return Err(anyhow!("Unsupported: multiple unnamed fields in variant")),
     }
-}
 
-fn get_flatten_attr(field: &Field) -> Option<String> {
-    for attr in &field.attrs {
-        if let Meta::List(list) = &attr.meta
-            && list.path.is_ident("clap")
-            && let Ok(metas) = parse_clap_metas(list)
+    // `mut_arg("allocation", |a| a.short(None))`: the one change that a
+    // variant makes to a flattened argument.
+    for meta in &metas {
+        if let Meta::List(list) = meta
+            && list.path.is_ident("mut_arg")
         {
-            for meta in metas {
-                if let Meta::Path(p) = meta && p.is_ident("flatten") {
-                    // Return the type name to signal that this is a flatten field
-                    return extract_type_name(&field.ty).ok();
-                }
+            let tokens = list.tokens.to_string().replace(' ', "");
+            let without_short = tokens
+                .strip_suffix(",|a|a.short(None)")
+                .ok_or_else(|| anyhow!("Unsupported: mut_arg({tokens})"))?;
+            for arg in cmd.args.iter_mut().filter(|a| format!("{:?}", a.name) == without_short) {
+                arg.short = None;
             }
         }
     }
-    None
-}
 
-fn is_subcommand_field(field: &Field) -> bool {
-    for attr in &field.attrs {
-        if let Meta::List(list) = &attr.meta
-            && list.path.is_ident("clap")
-            && let Ok(metas) = parse_clap_metas(list)
-        {
-            for meta in metas {
-                if let Meta::Path(p) = meta && p.is_ident("subcommand") {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    Ok(Some(cmd))
 }
-
 
 /// The innermost type name, looking through `Option<…>` and `Box<…>`: an
 /// optional subcommand beside positionals (`build`, `knob`) is declared as
@@ -322,44 +195,98 @@ fn extract_type_name(ty: &Type) -> Result<String> {
     Err(anyhow!("Cannot extract type name"))
 }
 
-fn field_to_arg(field: &Field) -> Result<Option<CliArg>> {
-    if get_flatten_attr(field).is_some() || is_subcommand_field(field) {
+/// The argument declared by a field; `None` for one that the help never shows:
+/// hidden, or not an argument at all (`skip`).
+fn field_to_arg(field: &Field, metas: &[Meta]) -> Result<Option<CliArg>> {
+    if is_hidden(metas) || metas.iter().any(|m| m.path().is_ident("skip")) {
         return Ok(None);
     }
 
-    let field_name = field
+    let name = field
         .ident
         .as_ref()
         .ok_or_else(|| anyhow!("Unnamed field"))?
         .to_string();
 
-    let (short, long) = extract_short_long(&field_name, &field.attrs)?;
+    // A bare `short` or `long` takes it from the field's name.
+    let long = metas
+        .iter()
+        .find_map(|m| str_value(m, "long"))
+        .or_else(|| metas.iter().any(|m| is_word(m, "long")).then(|| to_kebab_case(&name)));
+    let short = metas
+        .iter()
+        .find_map(|m| match value(m, "short") {
+            Some(Lit::Char(c)) => Some(c.value()),
+            _ => None,
+        })
+        .or_else(|| metas.iter().any(|m| is_word(m, "short")).then(|| name.chars().next()).flatten());
     let (takes_value, required, multiple) = analyze_type(&field.ty);
-    let default = extract_default_value(&field.attrs);
-    let global = is_global(&field.attrs);
-    let positional = short.is_none() && long.is_none();
-    let value_name = extract_value_name(&field.attrs);
-    let (help, long_help) = extract_help(&field.attrs, &extract_doc(&field.attrs));
-
-    let required = required && !positional && default.is_none();
+    let default = metas.iter().find_map(|m| str_value(m, "default_value"));
+    let required = (required && default.is_none()) || is_true(metas, "required");
+    let (doc, long_help) = extract_doc(&field.attrs);
 
     Ok(Some(CliArg {
-        name: field_name,
+        positional: short.is_none() && long.is_none(),
+        heading: metas.iter().find_map(|m| str_value(m, "help_heading")),
+        value_name: metas.iter().find_map(|m| str_value(m, "value_name")),
+        global: is_true(metas, "global"),
+        help: metas.iter().find_map(|m| str_value(m, "help")).or(doc),
+        name,
         short,
         long,
-        value_name,
-        positional,
         required,
         takes_value,
         multiple,
         default,
-        global,
-        help,
         long_help,
     }))
 }
 
-fn parse_clap_metas(list: &syn::MetaList) -> Result<Vec<Meta>> {
+/// Every item of a definition's clap attributes, in any of their spellings.
+fn clap_metas(attrs: &[Attribute]) -> Vec<Meta> {
+    let mut metas = Vec::new();
+    for attr in attrs {
+        if let Meta::List(list) = &attr.meta
+            && ["clap", "command", "arg"].iter().any(|name| list.path.is_ident(name))
+        {
+            metas.extend(parse_clap_metas(list));
+        }
+    }
+    metas
+}
+
+/// `NAME = LITERAL`.
+fn value<'a>(meta: &'a Meta, name: &str) -> Option<&'a Lit> {
+    match meta {
+        Meta::NameValue(nv) if nv.path.is_ident(name) => match &nv.value {
+            Expr::Lit(ExprLit { lit, .. }) => Some(lit),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn str_value(meta: &Meta, name: &str) -> Option<String> {
+    match value(meta, name) {
+        Some(Lit::Str(s)) => Some(s.value()),
+        _ => None,
+    }
+}
+
+/// `NAME` by itself.
+fn is_word(meta: &Meta, name: &str) -> bool {
+    matches!(meta, Meta::Path(path) if path.is_ident(name))
+}
+
+fn is_true(metas: &[Meta], name: &str) -> bool {
+    metas.iter().any(|m| matches!(value(m, name), Some(Lit::Bool(b)) if b.value()))
+}
+
+fn is_hidden(metas: &[Meta]) -> bool {
+    is_true(metas, "hide")
+}
+
+fn parse_clap_metas(list: &syn::MetaList) -> Vec<Meta> {
     let mut metas = Vec::new();
     let mut item = proc_macro2::TokenStream::new();
 
@@ -377,7 +304,7 @@ fn parse_clap_metas(list: &syn::MetaList) -> Result<Vec<Meta>> {
     }
     push_meta(&mut metas, item);
 
-    Ok(metas)
+    metas
 }
 
 /// Keep whatever parses and ignore the rest: a clap attribute may hold items
@@ -390,55 +317,6 @@ fn push_meta(metas: &mut Vec<Meta>, tokens: proc_macro2::TokenStream) {
     if let Ok(meta) = syn::parse2::<Meta>(tokens) {
         metas.push(meta);
     }
-}
-
-fn extract_short_long(field_name: &str, attrs: &[Attribute]) -> Result<(Option<char>, Option<String>)> {
-    let mut short = None;
-    let mut long = None;
-
-    for attr in attrs {
-        if let Meta::List(list) = &attr.meta {
-            if !list.path.is_ident("clap") {
-                continue;
-            }
-
-            // Try to parse all Meta items in the clap attribute
-            if let Ok(metas) = parse_clap_metas(list) {
-                for meta in metas {
-                    if let Meta::NameValue(nv) = meta {
-                        if nv.path.is_ident("short") {
-                            if let syn::Expr::Lit(ExprLit {
-                                lit: Lit::Char(lit_char),
-                                ..
-                            }) = &nv.value
-                            {
-                                short = Some(lit_char.value());
-                            }
-                        } else if nv.path.is_ident("long")
-                            && let syn::Expr::Lit(ExprLit { lit: Lit::Str(lit_str), .. }) =
-                                &nv.value
-                        {
-                            long = Some(lit_str.value());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // If no long was found, default to kebab-case of field name
-    if long.is_none() {
-        long = Some(to_kebab_case(field_name));
-    }
-
-    // If no short was found but we have a long, default to first char
-    if short.is_none() && long.is_some()
-        && let Some(first_char) = long.as_ref().and_then(|s| s.chars().next())
-    {
-        short = Some(first_char);
-    }
-
-    Ok((short, long))
 }
 
 fn analyze_type(ty: &Type) -> (bool, bool, bool) {
@@ -475,83 +353,6 @@ fn analyze_type(ty: &Type) -> (bool, bool, bool) {
         }
     }
     (true, true, false)
-}
-
-fn extract_default_value(attrs: &[Attribute]) -> Option<String> {
-    for attr in attrs {
-        if let Meta::List(list) = &attr.meta
-            && list.path.is_ident("clap")
-            && let Ok(metas) = parse_clap_metas(list)
-        {
-            for meta in metas {
-                if let Meta::NameValue(nv) = meta
-                    && nv.path.is_ident("default_value")
-                    && let syn::Expr::Lit(ExprLit { lit: Lit::Str(lit_str), .. }) = &nv.value
-                {
-                    return Some(lit_str.value());
-                }
-            }
-        }
-    }
-    None
-}
-
-fn is_global(attrs: &[Attribute]) -> bool {
-    for attr in attrs {
-        if let Meta::List(list) = &attr.meta
-            && list.path.is_ident("clap")
-            && let Ok(metas) = parse_clap_metas(list)
-        {
-            for meta in metas {
-                if let Meta::NameValue(nv) = meta
-                    && nv.path.is_ident("global")
-                    && let syn::Expr::Lit(ExprLit { lit: Lit::Bool(lit_bool), .. }) = &nv.value
-                {
-                    return lit_bool.value();
-                }
-            }
-        }
-    }
-    false
-}
-
-fn extract_value_name(attrs: &[Attribute]) -> Option<String> {
-    for attr in attrs {
-        if let Meta::List(list) = &attr.meta
-            && list.path.is_ident("clap")
-            && let Ok(metas) = parse_clap_metas(list)
-        {
-            for meta in metas {
-                if let Meta::NameValue(nv) = meta
-                    && nv.path.is_ident("value_name")
-                    && let syn::Expr::Lit(ExprLit { lit: Lit::Str(lit_str), .. }) = &nv.value
-                {
-                    return Some(lit_str.value());
-                }
-            }
-        }
-    }
-    None
-}
-
-fn extract_help(attrs: &[Attribute], doc: &(Option<String>, Option<String>)) -> (Option<String>, Option<String>) {
-    for attr in attrs {
-        if let Meta::List(list) = &attr.meta
-            && list.path.is_ident("clap")
-            && let Ok(metas) = parse_clap_metas(list)
-        {
-            for meta in metas {
-                if let Meta::NameValue(nv) = meta
-                    && nv.path.is_ident("help")
-                    && let syn::Expr::Lit(ExprLit { lit: Lit::Str(lit_str), .. }) = &nv.value
-                {
-                    let help = lit_str.value();
-                    return (Some(help), doc.1.clone());
-                }
-            }
-        }
-    }
-    (doc.0.clone(), doc.1.clone())
 }
 
 fn extract_doc(attrs: &[Attribute]) -> (Option<String>, Option<String>) {
@@ -742,5 +543,61 @@ mod tests {
             Some("wall-time".to_string()),
             "wall_time should have long flag 'wall-time'"
         );
+    }
+
+    fn command<'a>(root: &'a CliCommand, path: &str) -> &'a CliCommand {
+        path.split(' ').fold(root, |cmd, name| {
+            cmd.subcommands.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no {path}"))
+        })
+    }
+
+    fn root() -> CliCommand {
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        introspect(&repo_root).unwrap().root
+    }
+
+    /// The reference lists commands as cactup's help does.
+    #[test]
+    fn commands_are_grouped_and_sorted_like_the_help() {
+        let root = root();
+        let names = |cmd: &CliCommand, common| -> Vec<String> {
+            cmd.subcommands.iter().filter(|c| c.common == common).map(|c| c.name.clone()).collect()
+        };
+        assert_eq!(names(&root, true), ["build", "config", "inst", "install", "show", "sim", "test"]);
+        assert!(names(&root, false).is_sorted() && names(&root, false).contains(&"import".to_string()));
+        assert!(root.subcommands[0].common && !root.subcommands.last().unwrap().common);
+        assert_eq!(command(&root, "inst").aliases, ["installation"]);
+        assert!(!root.examples.is_empty());
+        assert_eq!(command(&root, "sim").usage, ["cactup sim <verb> [simulation] [options]"]);
+        assert_eq!(command(&root, "cache").usage, ["cactup cache <verb> [arguments] [options]"]);
+        assert!(names(command(&root, "cache"), true).is_empty());
+        assert!(command(&root, "sim submit").usage.is_empty());
+    }
+
+    /// Only what the help shows, spelled as it parses.
+    #[test]
+    fn arguments_are_what_the_help_shows() {
+        let root = root();
+        let arg = |path: &str, name: &str| {
+            command(&root, path).args.iter().find(|a| a.name == name).cloned()
+        };
+        // Hidden, and fields that are no arguments at all.
+        assert!(arg("update", "mdb_from").is_none());
+        assert!(arg("install", "bundle").is_none() && arg("install", "inputs_settled").is_none());
+        // Positionals, and options with no short form.
+        let sim = arg("sim show", "sim").unwrap();
+        assert!(sim.positional && sim.required && sim.short.is_none() && sim.long.is_none());
+        assert!(!arg("sim submit", "parfile").unwrap().required);
+        assert!(arg("add", "packages").unwrap().required);
+        let trace = root.args.iter().find(|a| a.name == "trace").unwrap();
+        assert_eq!((trace.short, trace.long.as_deref()), (None, Some("trace")));
+        // Flattened with `#[command(flatten)]`.
+        assert!(arg("sim export", "describe").is_none() && arg("sim export", "summary").is_some());
+        // Headings, and the `mut_arg` on `import`.
+        assert_eq!(arg("sim submit", "nodes").unwrap().heading.as_deref(), Some("Job options"));
+        assert_eq!(arg("sim submit", "config").unwrap().heading, None);
+        assert_eq!(arg("import", "alias").unwrap().short, Some('a'));
+        assert_eq!(arg("import", "allocation").unwrap().short, None);
+        assert_eq!(arg("sim submit", "allocation").unwrap().short, Some('a'));
     }
 }

@@ -1,0 +1,92 @@
+Build a config, or manage builds
+
+Usage: cactup build [config] [options]
+       cactup build <verb> [config] [options]
+
+Examples:
+  cactup build myconfig --flavor debug  Build "myconfig" with the flavor "debug"
+  cactup build log myconfig -f          Follow its newest build
+
+Common commands:
+  list    List builds
+  log     Print a build's output
+  run     Build here
+  show    Show a config's newest build
+  stop    Stop a running or queued build
+  submit  Submit a build to the queue
+
+Other commands:
+  prune   Remove old build attempts
+
+Arguments:
+  [CONFIG]  The config to build (default: the active config)
+
+Options:
+  -f, --force                     Rebuild from scratch, even if up to date
+      --flavor <FLAVOR>           Build flavor (required if the machine has several and no default)
+      --optionlist <PATH>         Build with this optionlist file instead of the machine's
+      --debug                     Debug build
+      --optimize                  Optimized build
+      --unsafe                    Unsafe (fast-math style) build
+      --profile                   Profiling build
+      --reconfig                  Reconfigure and rebuild, even if up to date
+      --clean                     Clean the config before building
+  -j, --make-jobs <N|max>         Parallel make jobs (default: the machine's make-jobs, else 1)
+      --virtual-executable <EXE>  Copy a prebuilt cactus_<config> into place, skipping
+                                  configure/make
+      --ignore-machine            Rebuild a config that was built for another machine, at your own
+                                  risk
+      --thornlist <PATH>          Thornlist to build (default: the one that this config was last
+                                  built from)
+      --universe <UNIVERSE>       Run inside the named universe, overriding any default
+      --no-universe               Force the host context, overriding any default universe
+      --config-dir <PATH>         Config directory, for compute-node runs (requires --attempt-id)
+      --attempt-id <N>            Build attempt to run, for compute-node runs (requires
+                                  --config-dir)
+      --block                     Wait for the queued build to finish (submit only)
+  -h, --help                      Print help (see more with '--help')
+
+Job options (queued builds):
+  -a, --allocation <ACCOUNT>        Account to charge (default: the allocation knob)
+  -q, --queue <QUEUE>               Scheduler queue (default: the queue knob, else the machine's
+                                    default)
+  -m, --mail <ADDRESS>              Notification address (default: the mail knob)
+  -M, --mail-type <TYPE>            Notification type (default: the mail-type knob, else the
+                                    machine's)
+  -n, --nodes <N>                   Node count (default: as many as the tasks need)
+  -T, --tasks <N>                   Total tasks (MPI ranks)
+  -t, --tpn <N>                     Tasks per node (default: fill the node)
+  -c, --cpus <N>                    CPUs (threads) per task (default: `default-cpus-per-task`, else
+                                    1)
+  -g, --gpu                         Use GPUs (default: inferred from the queue's gpu flag)
+  -G, --gpus-per-task <N>           GPUs per task on a GPU run (default: `default-gpus-per-task`,
+                                    else 1)
+  -J, --job-name <NAME>             Job name (default: the simulation name)
+  -w, --wall-time <(DD-)?HH:MM:SS>  Walltime for the whole simulation
+  -o, --out <FILE>                  stdout filename (default: template default)
+  -e, --err <FILE>                  stderr filename (default: template default)
+
+Global options:
+  -v, --verbose
+          Show more detail
+  -I, --installation <ALIAS>
+          Target this installation for one command instead of the active one
+  -K, --knob <NAME=VALUE>
+          Override a knob for this command only (repeatable)
+      --machine <NAME>
+          Use this machine, skipping discovery entirely
+      --hostname <HOSTNAME>
+          Hostname for machine discovery (default: ~/.hostname, else the system FQDN)
+      --mdb-path <PATH>
+          Override the system MDB location
+      --manifest-url <MANIFEST_URL>
+          Einstein Toolkit manifest repository to read releases from [default:
+          https://bitbucket.org/einsteintoolkit/manifest.git]
+      --trace
+          Print every shell command that cactup runs to stderr
+      --risky-allow-untrusted-artifacts
+          Accept untrusted and unreviewed code without asking
+      --no-validate-certs
+          Skip all HTTPS certificate validation
+
+Run `cactup build <verb> --help` for the options of a verb.

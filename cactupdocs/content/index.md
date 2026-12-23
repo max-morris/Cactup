@@ -50,7 +50,7 @@ cactup list          # List the releases you've installed
 Once installed, explore the user guide to build configs and run simulations.
 To refresh an existing installation — pick up a thornlist edit or move it to
 a newer release — see [Installing Releases](users/installing-releases.html)
-for `cactup installation refetch`.
+for `cactup inst refetch`.
 
 ## What is cactup?
 

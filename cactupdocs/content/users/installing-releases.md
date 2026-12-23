@@ -154,12 +154,11 @@ prompts.
 cactup show
 ```
 
-For installation-specific detail, use `cactup installation show` (or the
-short form `cactup inst show`). With no alias it shows the active
-installation; give an alias to inspect any other one:
+For installation-specific detail, use `cactup inst show`. With no alias it
+shows the active installation; give an alias to inspect any other one:
 
 ```sh
-cactup installation show
+cactup inst show
 cactup inst show myrelease
 ```
 
@@ -280,10 +279,10 @@ know a link stands for its file.
 
 ## Updating an installation (refetch)
 
-`cactup installation refetch` (or `cactup inst refetch`) re-runs the
-component fetch natively — no `GetComponents`, no perl. Use it to pick up
-newly added thorns, switch to a different Einstein Toolkit release, or adopt
-a different thornlist file entirely, without reinstalling from scratch.
+`cactup inst refetch` re-runs the component fetch natively — no
+`GetComponents`, no perl. Use it to pick up newly added thorns, switch to a
+different Einstein Toolkit release, or adopt a different thornlist file
+entirely, without reinstalling from scratch.
 
 ### Picking up thornlist edits
 
@@ -450,7 +449,7 @@ cactup inst delta              # the active installation
 cactup inst delta myrelease    # a named one
 ```
 
-`cactup installation delta` compares the source trees against what the last
+`cactup inst delta` compares the source trees against what the last
 fetch left behind: repos now on a different branch or commit, files that you
 have modified, and untracked files (which builds ignore but `--prune` does not).
 It only reads — nothing is fetched, locked, or written — so it is the quickest
@@ -459,15 +458,15 @@ way to see what a refetch would have to contend with before running one.
 For the other baseline — what has changed since a *config was built*, and what
 rebuilding would cost — use `cactup config delta`.
 
-{{cactup:cli command="installation refetch"}}
+{{cactup:cli command="inst refetch"}}
 
-{{cactup:cli command="installation delta"}}
+{{cactup:cli command="inst delta"}}
 
-{{cactup:cli command="installation delete"}}
+{{cactup:cli command="inst delete"}}
 
-{{cactup:cli command="installation cp"}}
+{{cactup:cli command="inst cp"}}
 
-{{cactup:cli command="installation reify"}}
+{{cactup:cli command="inst reify"}}
 
 ## Global flags for installation commands
 
@@ -475,7 +474,7 @@ rebuilding would cost — use `cactup config delta`.
 
 {{cactup:cli command="list"}}
 
-{{cactup:cli command="installation show"}}
+{{cactup:cli command="inst show"}}
 
 {{cactup:cli command="use"}}
 

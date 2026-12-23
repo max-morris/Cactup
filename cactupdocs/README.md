@@ -4,7 +4,7 @@ A static documentation site generator for the Cactup project.
 
 ## What it does
 
-CactupDocs introspects the `Cactup` crate's command-line interface (defined in `../src/args.rs` via clap) and machine database schema (defined in `../src/mdb/` via serde), merges the result with hand-authored Markdown from the `content/` directory, and generates a complete static documentation site.
+CactupDocs introspects the `Cactup` crate's command-line interface (defined in `../src/args.rs` via clap; the grouping, usage lines and examples come from `../src/cli/tables.rs`) and machine database schema (defined in `../src/mdb/` via serde), merges the result with hand-authored Markdown from the `content/` directory, and generates a complete static documentation site.
 
 ## Building locally
 

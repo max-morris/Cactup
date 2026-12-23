@@ -1,0 +1,52 @@
+Create, run and manage simulations
+
+Usage: cactup sim <verb> [simulation] [options]
+
+Examples:
+  cactup sim submit bbh bbh.par  Create the simulation "bbh" and submit it
+  cactup sim run bbh             Run an existing simulation here
+
+Common commands:
+  list     List simulations
+  log      Print a simulation's output
+  run      Run a simulation here, without the queue
+  show     Show a simulation
+  stop     Stop a running or queued simulation
+  submit   Submit a simulation to the queue
+
+Other commands:
+  clean    Clean up aborted restarts
+  create   Create a simulation from a parfile
+  delete   Move a simulation to the trash
+  export   Write a simulation as a .sim file
+  pack     Make a .sim file from a thornlist and a parfile
+  publish  Publish a .sim file to Cactarium
+  unpack   Write the thornlist and parfile of a .sim file
+
+Options:
+  -h, --help  Print help (see more with '--help')
+
+Global options:
+  -v, --verbose
+          Show more detail
+  -I, --installation <ALIAS>
+          Target this installation for one command instead of the active one
+  -K, --knob <NAME=VALUE>
+          Override a knob for this command only (repeatable)
+      --machine <NAME>
+          Use this machine, skipping discovery entirely
+      --hostname <HOSTNAME>
+          Hostname for machine discovery (default: ~/.hostname, else the system FQDN)
+      --mdb-path <PATH>
+          Override the system MDB location
+      --manifest-url <MANIFEST_URL>
+          Einstein Toolkit manifest repository to read releases from [default:
+          https://bitbucket.org/einsteintoolkit/manifest.git]
+      --trace
+          Print every shell command that cactup runs to stderr
+      --risky-allow-untrusted-artifacts
+          Accept untrusted and unreviewed code without asking
+      --no-validate-certs
+          Skip all HTTPS certificate validation
+
+Run `cactup sim <verb> --help` for the options of a verb.

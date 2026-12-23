@@ -1,0 +1,47 @@
+Run thorn test suites
+
+Usage: cactup test <verb> [arguments] [options]
+
+Examples:
+  cactup test run                       Run every test of the active config
+  cactup test submit McLachlan/ML_BSSN  Submit the tests of one thorn
+
+Common commands:
+  list    List test runs
+  log     Print a test run's output
+  run     Run tests here
+  show    Show a test run
+  stop    Stop a submitted test run
+  submit  Submit tests to the queue
+
+Other commands:
+  clean   Remove test output left in the Cactus tree
+  delete  Move a test run to the trash
+
+Options:
+  -h, --help  Print help (see more with '--help')
+
+Global options:
+  -v, --verbose
+          Show more detail
+  -I, --installation <ALIAS>
+          Target this installation for one command instead of the active one
+  -K, --knob <NAME=VALUE>
+          Override a knob for this command only (repeatable)
+      --machine <NAME>
+          Use this machine, skipping discovery entirely
+      --hostname <HOSTNAME>
+          Hostname for machine discovery (default: ~/.hostname, else the system FQDN)
+      --mdb-path <PATH>
+          Override the system MDB location
+      --manifest-url <MANIFEST_URL>
+          Einstein Toolkit manifest repository to read releases from [default:
+          https://bitbucket.org/einsteintoolkit/manifest.git]
+      --trace
+          Print every shell command that cactup runs to stderr
+      --risky-allow-untrusted-artifacts
+          Accept untrusted and unreviewed code without asking
+      --no-validate-certs
+          Skip all HTTPS certificate validation
+
+Run `cactup test <verb> --help` for the options of a verb.

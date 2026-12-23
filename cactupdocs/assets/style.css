@@ -364,6 +364,8 @@ blockquote {
 }
 .cli-about, .mdb-about { color: var(--text-muted); margin-top: .1rem; }
 .cli-longabout { font-size: .92rem; }
+.cli-heading th { padding-top: 1rem; }
+.cli-commands thead th:first-child, .cli-examples thead th:first-child { width: 1%; white-space: nowrap; }
 
 /* ---------- Callouts ---------- */
 .callout {

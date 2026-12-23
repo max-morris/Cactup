@@ -33,7 +33,7 @@ These were settled during design review and are treated as fixed below.
 | D10 | Pre-existing simfactory simulation dirs | **Greenfield / ignore.** cactup manages only simulations it created. A directory is recognized as a cactup simulation **iff** it contains `.cactup/simulation.toml`. cactup neither reads nor migrates legacy `SIMFACTORY/` simulations. |
 | D11 | Global-DB locking | **Brief lock around DB access only.** The exclusive lock is held only while reading/mutating/persisting the database — never across a compile or a simulation run. Per-simulation coordination uses the simulation's own on-disk state, not the global lock (see §2.3). |
 | D12 | Build flavor ↔ queue compatibility | **The flavor declares where its binary may run** (`[cactup.runs-on]`: `queues` and `gpu`). `sim submit`/`sim run` and `test run`/`test submit` enforce it; a `build submit` job's queue is never checked against it, since that job runs `make`, not the binary (see §4.4, §7.4, §7.9). |
-| D13 | Linking & system libraries | **Fully static MUSL binary.** cactup deploys to clusters as a single copyable binary: the release artifact targets `x86_64-unknown-linux-musl` and must stay fully statically linked (`ldd`: "statically linked"). No crate that binds a system shared library (no openssl/native-tls — reqwest uses rustls; no libgit2 — git is pure-Rust gix; no pkg-config'd C deps); C code a dependency compiles in statically at cargo-build time is fine. Our own code never uses the `libc` crate directly — OS facts come from `/proc` or std (e.g. §2.3's pid probing). What neither offers, the build cache's compiler wrapper (§18.4) gets from `rustix`: sending a signal to another process and waiting on it by pid (`kill(2)`, `waitpid(2)`). `rustix` makes Linux system calls itself, without libc, so the binary stays static: the point is not to depend on the system's C library, not to avoid system calls std happens not to wrap. |
+| D13 | Linking & system libraries | **Fully static MUSL binary.** cactup deploys to clusters as a single copyable binary: the release artifact targets `x86_64-unknown-linux-musl` and must stay fully statically linked (`ldd`: "statically linked"). No crate that binds a system shared library (no openssl/native-tls — reqwest uses rustls; no libgit2 — git is pure-Rust gix; no pkg-config'd C deps); C code a dependency compiles in statically at cargo-build time is fine. Our own code never uses the `libc` crate directly — OS facts come from `/proc` or std (e.g. §2.3's pid probing). What neither offers, the build cache's compiler wrapper (§18.4) gets from `rustix`: sending a signal to another process and waiting on it by pid (`kill(2)`, `waitpid(2)`). The help gets the width of the terminal from it. `rustix` makes Linux system calls itself, without libc, so the binary stays static: the point is not to depend on the system's C library, not to avoid system calls std happens not to wrap. |
 | D14 | Distribution, self-update & MDB generations | **CI builds, publishes and deploys; installed binaries keep themselves current.** Every passing `master` push builds static musl binaries for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (reused unchanged when no build input changed), publishes `mdb/` as the `mdb` git branch, and deploys docs + binaries + `cactup-init.sh` + `latest.json` to GitHub Pages. A binary is a **dist** build iff CI stamped it (`CACTUP_DIST=1`, build id, date); any local cargo build is a **dev** build (repo `mdb/`, no sync, no self-update). Dist builds clone the MDB into `~/.cactup/mdb`, sync the newest commit of their own **MDB generation** (warning loudly when a newer generation exists), and update themselves per the `autoupdate` knob (`auto`/`notify`/`off`). Each build lives at `~/.cactup/bin/cactup-<build>` behind a `bin/cactup` symlink and substitutes that path for `@CACTUP@`, so a job runs the exact build it was submitted with. The published MDB is the one on-disk artifact with a compatibility promise, and the generation is its only mechanism (§17). |
 | D15 | Shared build cache | **A compiler wrapper inside cactup, over an instance-wide store.** Objects one installation or configuration of an instance built are reused by the others whenever, and only when, compiling afresh would produce the same bytes. No existing compiler cache fits (none handles Fortran module files, and none shares a directory between hosts over NFS without POSIX locks), so cactup is its own: it stands in front of Cactus's object compiles, injected by a makefile fragment that leaves the optionlist and `config-data` untouched. The cache may only ever cost a miss: anything it does not fully understand compiles as if it were not there. Objects will be keyed by the cactup machine and by the host that compiles them, so that one filesystem spanning several architectures never mixes them, and nothing will be evicted automatically. On by default (knob `build-cache`, `serve`; decision 34); §18 says what it caches and how. |
 
@@ -701,9 +701,8 @@ cactup installation reify <alias> [PATH…]         (make a symbolic copy's file
                                                    has is removed; all of them:
                                                    `linked-to` goes. Holds its own
                                                    and the source's fetch locks)
-cactup inst …                      (short form of `installation`, a duplicate
-                                    clap variant routed identically, so the docs
-                                    generator renders both)
+cactup inst …                      (the name shown in the help;
+                                    `installation` is its alias)
 cactup list [--all]                (top-level equivalent of `installation list`)
 cactup use <alias>                 (top-level equivalent of `installation use`)
 
@@ -770,6 +769,29 @@ cactup machine forget                             (clear the cached detected mac
 Most simulation/config commands operate on the **active installation** and its
 **active config** unless overridden. `config`/`sim` commands fail fast if no
 installation is active.
+
+**Help.** The grammar is `cactup <subject> <verb> [name] [options]`, beside
+plain commands (`install`, `import`, `show`, …). Every command with subcommands
+gets a help page of cactup's own, written by `src/cli/mod.rs` over the clap
+tree: usage lines, examples, "Common commands" and "Other commands"
+(alphabetical in each), arguments, options, and the global options under a
+heading of their own. A row says `<verb>` after a command that needs one and
+`[verb]` after one that also works alone (`build`, `knob`). Which commands are
+common, the usage lines and the examples are the tables of `src/cli/tables.rs`;
+everything else comes from the clap definitions, so a new command appears under
+"Other commands" with no entry anywhere. A command without an entry in the
+common table has one list, "Commands". `-h`, `--help`, `cactup help X` and a bare
+command that needs a verb show the same page (`--help` with the long texts of
+the clap definitions). It is laid out for the width of
+the terminal, at most 100 columns, and 100 when there is none. The
+documentation generator reads the same tables. The layout runs on every start,
+compute nodes included, and does no I/O beyond asking for that width (D11).
+What parses is defined by `src/args.rs` alone.
+
+`main` parses through `cli::parse`, never `Args::parse`. The tests of
+`src/cli` hold the tables to the tree, parse every example and every cactup
+line of the job scripts in `mdb/`, and compare six pages with
+`fixtures/help/*.txt` (`CACTUP_BLESS=1` rewrites them).
 
 **Retired flags.** A flag that has been renamed stays *reserved* where it was
 once accepted: it is never declared to clap — so no help text, completion, or

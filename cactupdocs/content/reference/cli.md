@@ -9,7 +9,9 @@ The reference below is **generated directly from cactup's command definitions**,
 
 ## Full command reference
 
-Global options (available on every subcommand) are listed first, followed by every command with its arguments and flags.
+Most commands read `cactup <subject> <verb> [name] [options]`: `cactup sim submit bbh`, `cactup config list`. `cactup installation` is another spelling of `cactup inst`.
+
+The common commands come first, in this page as in `cactup --help`. `cactup <command> --help` prints the same for one command.
 
 {{cactup:cli}}
 
@@ -58,7 +60,7 @@ knobs with `@KNOB(name)@`; see [Running Simulations](../users/running-simulation
   they were before cactup brought it forward from MDB generation `N`. Kept
   until you remove them.
 - `~/.cactup/refetch-backups/<alias>/<timestamp>/` — files backed up before
-  `cactup installation refetch --overwrite-modified` (or `-f`, or a targeted
+  `cactup inst refetch --overwrite-modified` (or `-f`, or a targeted
   `--overwrite <name>`) fetches over a repo with local changes.
 - Install prefix (default `~/.cactup/cacti/`) — Cactus source trees and builds; override with `--install-prefix`.
 - `<installation root>/.cactup/fetch-state.toml` — per-repo record of what
@@ -68,7 +70,7 @@ knobs with `@KNOB(name)@`; see [Running Simulations](../users/running-simulation
   installation's live thornlist, taken before `refetch --replace-thornlist`
   (or `-f`) overwrites it.
 - `<installation root>/Cactus/repos/` — the fetched component repos backing
-  the arrangement symlinks under `Cactus/arrangements/`. `cactup installation
+  the arrangement symlinks under `Cactus/arrangements/`. `cactup inst
   delta` reports how these differ from the last fetch; `cactup config delta`
   reports how they differ from a config's last build.
 - `<installation root>/Cactus/configs/<name>/cactup-config.toml` — a config's
