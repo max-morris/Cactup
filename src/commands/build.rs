@@ -32,9 +32,9 @@ pub fn dispatch(ctx: &Ctx, start: BuildStartArgs, command: Option<BuildCommand>)
         Some(BuildCommand::Run(args)) => run(ctx, args),
         Some(BuildCommand::Submit(args)) => submit(ctx, args),
         Some(BuildCommand::List { long, all }) => list(ctx, long, all),
-        Some(BuildCommand::Show { name, long }) => show(ctx, name, long),
-        Some(BuildCommand::Log { name, follow, follow_out, follow_err }) => {
-            log(ctx, name, crate::tail::FollowMode::from_flags(follow, follow_out, follow_err))
+        Some(BuildCommand::Show { name, attempt, long }) => show(ctx, name, attempt, long),
+        Some(BuildCommand::Log { name, attempt, follow, follow_out, follow_err }) => {
+            log(ctx, name, attempt, crate::tail::FollowMode::from_flags(follow, follow_out, follow_err))
         }
         Some(BuildCommand::Stop { name, force }) => stop(ctx, name, force),
         Some(BuildCommand::Prune { name, keep }) => prune(ctx, name, keep),
@@ -1371,14 +1371,35 @@ fn list_impl(machine: &Machine, installations: &[Installation], all: bool, long:
 
 // ---- build show ---------------------------------------------------------
 
-/// `cactup build show [<name>]`: the config's build-attempt history.
-fn show(ctx: &Ctx, name: Option<String>, long: bool) -> Res<()> {
-    let machine = machine::resolve(ctx)?;
-    let installation = Installation::resolve(ctx)?;
-    show_impl(&machine, &installation, name.as_deref(), long)
+/// The attempt that `--attempt N` (`wanted`) selects among `ids`, those of
+/// config `name`: N, or without the flag the latest.
+fn chosen_attempt(name: &str, ids: &[u32], wanted: Option<u32>) -> Res<u32> {
+    let Some(&latest) = ids.last() else {
+        bail!("Config \"{name}\" has no build attempts yet");
+    };
+    match wanted {
+        Some(n) if !ids.contains(&n) => {
+            bail!("Config \"{name}\" has no build attempt {n}\nAttempts: {}", super::number_ranges(ids))
+        }
+        wanted => Ok(wanted.unwrap_or(latest)),
+    }
 }
 
-fn show_impl(machine: &Machine, inst: &Installation, name: Option<&str>, long: bool) -> Res<()> {
+/// `cactup build show [<name>] [--attempt N]`: the config's build-attempt
+/// history, one attempt of it in detail.
+fn show(ctx: &Ctx, name: Option<String>, attempt: Option<u32>, long: bool) -> Res<()> {
+    let machine = machine::resolve(ctx)?;
+    let installation = Installation::resolve(ctx)?;
+    show_impl(&machine, &installation, name.as_deref(), attempt, long)
+}
+
+fn show_impl(
+    machine: &Machine,
+    inst: &Installation,
+    name: Option<&str>,
+    wanted: Option<u32>,
+    long: bool,
+) -> Res<()> {
     reconcile_finished_builds(inst)?;
 
     let name = match name {
@@ -1390,15 +1411,22 @@ fn show_impl(machine: &Machine, inst: &Installation, name: Option<&str>, long: b
         bail!("No config named \"{name}\" in this installation (see `cactup config list`)");
     }
 
-    println!("{}", name.bold());
     let ids = BuildAttempt::scan(&config_dir)?;
-    if ids.is_empty() {
+    if ids.is_empty() && wanted.is_none() {
+        println!("{}", name.bold());
         println!("  state: {}", state_str(BuildDisplayState::NeverBuilt));
         println!(
             "  no build attempts yet (see `cactup build {name}` or `cactup build submit {name}`)"
         );
         return Ok(());
     }
+
+    let shown = chosen_attempt(&name, &ids, wanted)?;
+    // One attempt asked for must have a readable record.
+    if wanted.is_some() {
+        BuildAttempt::open(&config_dir, shown)?;
+    }
+    println!("{}", name.bold());
 
     // Load the whole history first, so every attempt's live status comes out
     // of one batched query instead of a scheduler round-trip each (§10).
@@ -1413,7 +1441,7 @@ fn show_impl(machine: &Machine, inst: &Installation, name: Option<&str>, long: b
     let statuses = sched.get_statuses_shown(&queries)?;
 
     let latest_id = *ids.last().expect("checked non-empty above");
-    match loaded.last().expect("checked non-empty above") {
+    match &loaded[ids.iter().position(|&id| id == shown).expect("chosen among them")] {
         Ok(attempt) => {
             let lock_live = LinkLock::is_held_live(&attempt.running_lock_path())?;
             let query = pending_job_query(&attempt.meta).map(|j| statuses.get(j).copied());
@@ -1492,21 +1520,37 @@ fn build_log_sources(attempt: &BuildAttempt) -> [(&'static str, PathBuf); 2] {
     [("stdout", out), ("stderr", err)]
 }
 
-/// `cactup build log [<name>]`: tail the latest attempt's stdout/stderr.
-fn log(ctx: &Ctx, name: Option<String>, mode: crate::tail::FollowMode) -> Res<()> {
+/// What tells whether `attempt` is over (`build log`): its recorded outcome
+/// is its end, unless the scheduler may have requeued its job
+/// ([`requeue_query`]).
+fn run_record<'a>(attempt: &'a BuildAttempt, sched: &Scheduler) -> crate::tail::RunRecord<'a> {
+    crate::tail::RunRecord {
+        started: attempt.meta.timestamps.started.is_some(),
+        recorded_end: attempt.meta.outcome.is_some(),
+        job: requeue_query(&attempt.meta, sched),
+        running_lock: attempt.running_lock_path(),
+        heartbeat: attempt.heartbeat_path(),
+    }
+}
+
+/// `cactup build log [<name>] [--attempt N]`: tail an attempt's
+/// stdout/stderr, the latest one's by default.
+fn log(ctx: &Ctx, name: Option<String>, attempt: Option<u32>, mode: crate::tail::FollowMode) -> Res<()> {
     let inst = Installation::resolve(ctx)?;
     let name = match name {
         Some(n) => n,
         None => inst.meta()?.active_config()?.to_owned(),
     };
     let config_dir = inst.cactus_root()?.join("configs").join(&name);
-    let Some(id) = BuildAttempt::latest_id(&config_dir)? else {
-        bail!("Config \"{name}\" has no build attempts yet");
-    };
+    let id = chosen_attempt(&name, &BuildAttempt::scan(&config_dir)?, attempt)?;
     let attempt = BuildAttempt::open(&config_dir, id)?;
     let sources = build_log_sources(&attempt);
     let subject = format!("{} attempt {}", name.bold(), BuildAttempt::dir_name(id));
-    crate::tail::tail_log(&sources, mode, &subject)
+    crate::tail::tail_log(&sources, mode, &subject, || {
+        let machine = machine::resolve_for_log(ctx)?;
+        let sched = Scheduler::for_machine(&machine);
+        run_record(&attempt, &sched).has_ended(&sched)
+    })
 }
 
 // ---- build stop -------------------------------------------------------

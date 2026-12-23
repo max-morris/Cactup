@@ -57,6 +57,13 @@ For detailed per-restart information:
 cactup sim show mysim --long
 ```
 
+For one restart (numbered from 0) in detail, with its job, its layout and
+the paths of its output files:
+
+```sh
+cactup sim show mysim --restart 2
+```
+
 ## Output directory
 
 Get the output directory for the current (active) restart:
@@ -76,7 +83,7 @@ head $OUTDIR/output.txt # View partial output
 Get the output directory for a specific restart (numbered from 0):
 
 ```sh
-cactup sim show mysim --output-dir --restart-id 2
+cactup sim show mysim --output-dir --restart 2
 ```
 
 This prints the directory for restart #2 (the 3rd checkpoint/restart cycle).
@@ -88,6 +95,17 @@ View the last 100 lines of stdout/stderr:
 ```sh
 cactup sim log mysim
 ```
+
+This is the output of the active restart, or of the latest when none is
+active. Pick an earlier one by its number:
+
+```sh
+cactup sim log mysim --restart 1
+```
+
+A number that does not exist is an error listing the ones that do. If two
+restarts were given the same output file (`-o FILE`/`-e FILE` on `sim submit`),
+both show that file as the last one left it.
 
 Follow a running simulation with `-f`/`--follow`. This opens a full-screen,
 side-by-side terminal UI: stdout live-tailing in the left pane, stderr in
@@ -225,6 +243,22 @@ cactup sim log mysim --follow-out | grep ERROR
 
 `--follow`, `--follow-out`, and `--follow-err` are mutually exclusive.
 
+A live run is streamed until you press `Ctrl-C`, starting from its last 100
+lines. Of a run that has already ended, `--follow-out` and `--follow-err`
+print the whole file and return, so a search covers all of it:
+
+```sh
+cactup sim log mysim --restart 1 --follow-out | grep ERROR
+```
+
+`--follow` does the same with both files when its output is piped; in a
+terminal it opens the split-pane view of a finished run too. A run counts as
+ended once it recorded its end and the scheduler does not list its job (it may
+have been queued again), or once it has gone silent and its job is gone. When
+cactup cannot tell, it says so and streams until `Ctrl-C`. A run that has
+ended without leaving a log is an error naming the files that cactup looked
+for.
+
 ## Output files
 
 Simulation output is written to a directory per restart. What you'll find there:
@@ -262,6 +296,7 @@ Show one config's most recent build attempt in detail:
 ```sh
 cactup build show myconfig
 cactup build show myconfig --long
+cactup build show myconfig --attempt 2     # an earlier attempt
 ```
 
 This is the place to look for a build's outcome: whether it's still
@@ -277,6 +312,13 @@ Stream a build's output the same way `sim log` streams a simulation's —
 
 ```sh
 cactup build log myconfig --follow
+```
+
+Pick an earlier attempt by its number:
+
+```sh
+cactup build log myconfig --attempt 2
+cactup build log myconfig --attempt 2 --follow-out | grep -i error
 ```
 
 Stop a running or queued build:
@@ -474,7 +516,7 @@ cactup sim log mysim --follow
 ### Find a specific output file from a completed restart
 
 ```sh
-OUTDIR=$(cactup sim show mysim --output-dir --restart-id 1)
+OUTDIR=$(cactup sim show mysim --output-dir --restart 1)
 find $OUTDIR -name "*.h5" -newer $OUTDIR -ls
 ```
 
@@ -490,7 +532,7 @@ cactup sim submit mysim  # Re-submits, starting from the last checkpoint
 ```sh
 cactup build submit myconfig
 cactup build show myconfig     # job id, live status
-cactup build log myconfig -f   # stream output until it finishes or you Ctrl-C
+cactup build log myconfig -f   # stream output until you Ctrl-C
 ```
 
 ## Troubleshooting
@@ -503,7 +545,7 @@ cactup build log myconfig -f   # stream output until it finishes or you Ctrl-C
 
 **"Permission denied" reading output**: Output files are in your `simulation-home`, usually readable by you. Check file permissions.
 
-**"Output directory is stale"**: Different restart directories have different numbers. Use `--restart-id` to access older restarts.
+**"Output directory is stale"**: Different restart directories have different numbers. Use `--restart` to access older restarts.
 
 ## Next steps
 

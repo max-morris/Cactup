@@ -716,8 +716,8 @@ cactup build run    [<name>] …    [--config-dir P --attempt-id N]
 cactup build submit [<name>] … [--follow | --block]
                                     (force a queued build — §7.9)
 cactup build list   [--long] [--all]
-cactup build show   [<name>] [--long]
-cactup build log    [<name>] [-f|--follow] [-o|--follow-out] [-e|--follow-err]
+cactup build show   [<name>] [--attempt N] [--long]
+cactup build log    [<name>] [--attempt N] [-f|--follow] [-o|--follow-out] [-e|--follow-err]
 cactup build stop   [<name>] [-f]
 cactup build prune  [<name>] [--keep N]
                                     (`build run`/`submit`/`list`/`show`/`log`/
@@ -740,9 +740,13 @@ cactup sim run    [-f] [--overwrite] [--no-sim-check] [--force-queue] [--univers
 cactup sim stop   <sim> [-f]
 cactup sim clean <sim>
 cactup sim delete <sim> [-f]
-cactup sim show [<sim>] [--long] [--all]           (--all: across every installation — §8.1)
-cactup sim output-dir <sim> [--restart-id N]      (prints active/Nth restart dir)
-cactup sim log <sim>                              (tail stdout/err / formaline)
+cactup sim list [--long] [--all]                  (--all: across every installation — §8.1)
+cactup sim show <sim> [--restart N] [--long]
+cactup sim show <sim> --output-dir [--restart N]  (prints active/Nth restart dir)
+cactup sim log <sim> [--restart N] [-f|--follow] [-o|--follow-out] [-e|--follow-err]
+                                                  (tail stdout/err — §8.6; `--restart-id`
+                                                  and `--attempt` are hidden aliases
+                                                  of `--restart` here)
 
 cactup test run    [--config C] [-f] [--overwrite] [--force-queue] [--universe U | --no-universe] <TOPOLOGY…> [<test>…]   (§11)
 cactup test submit [--config C] [-f] [--overwrite] [--force-queue] [--universe U | --no-universe] <TOPOLOGY…> [<test>…]
@@ -831,7 +835,7 @@ links to its paths (a chain). `installation reify` ends the dependence.
 | `sim stop` | `cactup sim stop` | §8.6 |
 | `sim cleanup` | `cactup sim clean` | §8.6 |
 | `sim purge` | `cactup sim delete` | moves to `TRASH/` (§8.7) |
-| `sim get-output-dir` | `cactup sim output-dir` | |
+| `sim get-output-dir` | `cactup sim show --output-dir` | |
 | `sim show-output` | `cactup sim log` | |
 | `list-simulations` / `list-sim` | `cactup sim show` | |
 | `list-configurations` / `list-conf` | `cactup config show` | |
@@ -3849,7 +3853,13 @@ a user-visible workspace — a config has at most one build in flight at a time
 (enforced at submit, next), and there is no simfactory `output-NNNN-active`
 contract to preserve here the way §9.2 requires for restarts. The
 **highest-numbered attempt is always the subject**: the live one if a build is
-in flight, the most recent result otherwise. A pointer would only be a third
+in flight, the most recent result otherwise. Only `build show` and `build log`
+take `--attempt N` for another one, a number that does not exist being an error
+that lists those that do. The number is chosen from the directories alone: an
+attempt whose record cannot be read, or is a newer cactup's, is an error,
+never passed over for an older one (`build show` without `--attempt` prints it
+as BROKEN with that error, and the history). How `build log` follows is §8.6's
+rule. A pointer would only be a third
 source of truth free to go stale, so there isn't one; `build prune --keep N`
 (never automatic — surprising deletion is worse than disk use) simply removes
 the oldest attempt directories.
@@ -4676,6 +4686,31 @@ interrupt it. What this costs where the job is only leaving: a new `sim
 run`, test run or build waits until the scheduler lets it go (seconds for
 Slurm's `CG`, minutes for `TO`), and `delete` refuses until then or until
 it is stopped.
+
+`sim log` prints the output of the active restart, else of the latest (a
+restart chained behind the active one has none yet); `--restart N` picks
+another, and with it `sim show` prints that restart in detail in place of the
+row for each. A number that does not exist is an error listing those that do. A
+record that cannot be read is an error too; only one that does not exist is
+done without (the output is then looked for under its default name).
+
+**Following a run that is over.** `sim log`, `build log` and `test log` share
+`src/tail/`. Without a flag they print the last 100 lines of both files. A
+live run is followed (`-f`, `-o`, `-e`) until Ctrl-C, from its last 100 lines
+on. Of a run that is over, `-o` and `-e` print the whole file and return, and
+so does `-f` with both files, each under its header, where stdout is not a
+terminal: what searches the pipe must see all of it. The TUI (`-f` on a
+terminal) shows a finished run as it does a live one. Whether the run is over
+is asked once, at the start (`RunRecord::has_ended`), by the reaper's rule
+(§8.3), in this order: its `running.lock` is not held; the scheduler does not
+list its job, asked about after a recorded end only where the job may have been
+requeued (§10); and it recorded its end (a restart's `terminated`, a build's
+`outcome`, a test run's `finished`), or it started and its heartbeat is stale.
+A state that cannot be read (a failed query, no machine, no record) is no end:
+that is said on stderr, and the run is followed. No log file at all is an error
+once the run is over, and "no output yet" before that. A Ctrl-C while the
+scheduler is asked, or while a whole file is printed, fails the command; one
+that ends a live follow does not (§2.4).
 
 `--long` additionally prints the build provenance snapshotted into
 `.cactup/cfg/` at create time (§8.2) — the paths of the simulation's optionlist
@@ -7073,6 +7108,8 @@ the `make …-testsuite` shell exactly as they wrap a normal runscript.
     Ctrl-C ends is no answer and no refusal: the command stops,
     "interrupted", and nothing is deleted or recorded.
 - **`cactup test show <name>`** — one test run in detail.
+- **`cactup test log <name> [-f|-o|-e]`** — the run's output, followed as
+  `sim log` does (§8.6).
 - **`cactup test stop <name> [-f]`** — the §8.6 `stop` semantics for the
   active result set's job (there is no `clean`: no checkpoints/Formaline tarballs
   to dedup, no chain to deactivate beyond removing the active symlink).

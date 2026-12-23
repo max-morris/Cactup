@@ -85,6 +85,15 @@ pub fn resolve_with(
     }
 }
 
+/// [`resolve`] without its notice for an unrecognized host, which goes to
+/// stdout: for `log`, whose stdout is the log's (`build log -o | grep`).
+pub fn resolve_for_log(ctx: &Ctx) -> Res<Machine> {
+    match resolve_quietly(ctx)? {
+        Some(machine) => Ok(machine),
+        None => load_checked(&Mdb::open(ctx.globals.mdb_path.as_deref(), &ctx.db)?, "generic"),
+    }
+}
+
 /// [`resolve`] without its notice for an unrecognized host: `None` there,
 /// for a caller that only wants a machine's settings and has its own
 /// defaults for the built-in `generic` machine's (which sets none).

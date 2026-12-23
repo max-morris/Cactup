@@ -214,7 +214,25 @@ pub fn log_cmd(ctx: &Ctx, name: &str, mode: crate::tail::FollowMode) -> Res<()> 
         Some(id) => format!("{} {}", name.bold(), results_name(id)),
         None => name.bold().to_string(),
     };
-    crate::tail::tail_log(&sources, mode, &subject)
+    crate::tail::tail_log(&sources, mode, &subject, || {
+        let machine = crate::commands::machine::resolve_for_log(ctx)?;
+        let sched = Scheduler::for_machine(&machine);
+        run_record(&run, &sched).has_ended(&sched)
+    })
+}
+
+/// What tells whether `run` is over (`test log`): its recorded end, unless
+/// the scheduler may have requeued its job ([`TestRun::pending_job`]). The
+/// heartbeat file outlives a run in the same directory, so what says that
+/// this one started is the status it records then.
+fn run_record<'a>(run: &'a TestRun, sched: &Scheduler) -> crate::tail::RunRecord<'a> {
+    crate::tail::RunRecord {
+        started: run.meta.status.is_some(),
+        recorded_end: run.meta.timestamps.finished.is_some(),
+        job: run.pending_job(sched),
+        running_lock: run.running_lock_path(),
+        heartbeat: run.heartbeat_path(),
+    }
 }
 
 /// Whether the run executes now with no job the scheduler can stop: its

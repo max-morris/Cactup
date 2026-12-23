@@ -1085,10 +1085,13 @@ pub(crate) enum BuildCommand {
         #[clap(long, help = "List build attempts across every installation.")]
         all: bool,
     },
-    /// Show one config's most recent build attempt in detail
+    /// Show a config's build attempts, the latest in detail
     Show {
         /// Config to inspect (default: the active config).
         name: Option<String>,
+        /// Attempt to show in detail (default: the latest).
+        #[clap(long, value_name = "N")]
+        attempt: Option<u32>,
         #[clap(long, help = "Show extended per-attempt details.")]
         long: bool,
     },
@@ -1096,11 +1099,14 @@ pub(crate) enum BuildCommand {
     Log {
         /// Config to inspect (default: the active config).
         name: Option<String>,
+        /// Attempt whose output to print (default: the latest).
+        #[clap(long, value_name = "N")]
+        attempt: Option<u32>,
         #[clap(short, long, conflicts_with_all = ["follow_out", "follow_err"], help = "Side-by-side live TUI of stdout and stderr, until Ctrl-C.")]
         follow: bool,
-        #[clap(short = 'o', long, conflicts_with = "follow_err", help = "Stream only stdout (tail -f style), until Ctrl-C.")]
+        #[clap(short = 'o', long, conflicts_with = "follow_err", help = "Stream only stdout (tail -f style).")]
         follow_out: bool,
-        #[clap(short = 'e', long, help = "Stream only stderr (tail -f style), until Ctrl-C.")]
+        #[clap(short = 'e', long, help = "Stream only stderr (tail -f style).")]
         follow_err: bool,
     },
     /// Stop a running/queued build
@@ -1816,19 +1822,24 @@ pub(crate) enum SimCommand {
         sim: String,
         #[clap(long, help = "Show extended per-restart details.")]
         long: bool,
-        #[clap(long, help = "Print only the active (or Nth) restart's output directory.")]
+        #[clap(long, help = "Print only the output directory (default: the active restart's).")]
         output_dir: bool,
-        #[clap(long, value_name = "N", requires = "output_dir", help = "With --output-dir, select the Nth restart instead of the active one.")]
-        restart_id: Option<u32>,
+        // `--restart-id` is its older spelling, `--attempt` the builds' word.
+        /// Restart to show in detail (default: list them all).
+        #[clap(long, value_name = "N", aliases = ["restart-id", "attempt"])]
+        restart: Option<u32>,
     },
     /// Tail the simulation's stdout/stderr
     Log {
         sim: String,
+        /// Restart whose output to print (default: the active one, else the latest).
+        #[clap(long, value_name = "N", aliases = ["restart-id", "attempt"])]
+        restart: Option<u32>,
         #[clap(short, long, conflicts_with_all = ["follow_out", "follow_err"], help = "Side-by-side live TUI of stdout and stderr, until Ctrl-C.")]
         follow: bool,
-        #[clap(short = 'o', long, conflicts_with = "follow_err", help = "Stream only stdout (tail -f style), until Ctrl-C.")]
+        #[clap(short = 'o', long, conflicts_with = "follow_err", help = "Stream only stdout (tail -f style).")]
         follow_out: bool,
-        #[clap(short = 'e', long, help = "Stream only stderr (tail -f style), until Ctrl-C.")]
+        #[clap(short = 'e', long, help = "Stream only stderr (tail -f style).")]
         follow_err: bool,
     },
 }
@@ -1960,9 +1971,9 @@ pub(crate) enum TestCommand {
         name: String,
         #[clap(short, long, conflicts_with_all = ["follow_out", "follow_err"], help = "Side-by-side live TUI of stdout and stderr, until Ctrl-C.")]
         follow: bool,
-        #[clap(short = 'o', long, conflicts_with = "follow_err", help = "Stream only stdout (tail -f style), until Ctrl-C.")]
+        #[clap(short = 'o', long, conflicts_with = "follow_err", help = "Stream only stdout (tail -f style).")]
         follow_out: bool,
-        #[clap(short = 'e', long, help = "Stream only stderr (tail -f style), until Ctrl-C.")]
+        #[clap(short = 'e', long, help = "Stream only stderr (tail -f style).")]
         follow_err: bool,
     },
     // §11.7
@@ -2152,6 +2163,9 @@ mod tests {
             vec!["cactup", "sim", "submit", "bbh", "-s"],
             vec!["cactup", "test", "run", "-s"],
             vec!["cactup", "sim", "show", "bbh", "--output-dir", "--restart-id", "2"],
+            vec!["cactup", "sim", "show", "bbh", "--output-dir", "--restart", "2"],
+            vec!["cactup", "build", "log", "--attempt", "2", "-o"],
+            vec!["cactup", "build", "show", "sim", "--attempt", "0002", "--long"],
             vec!["cactup", "sim", "list", "--long", "--all"],
             vec!["cactup", "sim", "show", "bbh", "--long"],
             vec!["cactup", "test", "run", "-n", "1", "McLachlan/ML_BSSN", "TestArrangement"],
@@ -2171,6 +2185,29 @@ mod tests {
             if let Err(e) = Args::try_parse_from(&argv) {
                 panic!("failed to parse {argv:?}: {e}");
             }
+        }
+    }
+
+    /// `--restart N` picks a restart for `sim log` and `sim show`; its older
+    /// spelling and the builds' word mean the same, unlisted. `0002` is 2.
+    #[test]
+    fn a_restart_is_picked_by_any_of_its_spellings() {
+        for flag in ["--restart", "--restart-id", "--attempt"] {
+            for number in ["2", "0002"] {
+                let log = Args::try_parse_from(["cactup", "sim", "log", "bbh", flag, number, "-o"]).unwrap();
+                assert!(matches!(log.command, Commands::Sim(SimCommand::Log { restart: Some(2), .. })), "{flag}");
+                let show = Args::try_parse_from(["cactup", "sim", "show", "bbh", flag, number]).unwrap();
+                assert!(matches!(show.command, Commands::Sim(SimCommand::Show { restart: Some(2), .. })), "{flag}");
+            }
+        }
+        use clap::CommandFactory;
+        let mut cmd = Args::command();
+        cmd.build();
+        let sim = cmd.find_subcommand_mut("sim").unwrap();
+        for verb in ["log", "show"] {
+            let help = sim.find_subcommand_mut(verb).unwrap().render_long_help().to_string();
+            assert!(help.contains("--restart <N>"), "{help}");
+            assert!(!help.contains("--restart-id") && !help.contains("--attempt"), "{help}");
         }
     }
 
