@@ -4711,8 +4711,9 @@ job is queued (`RunRecord::look`, `Watch`):
 - **A job** is the scheduler's to judge; its lock is ignored, since a killed
   job leaves it. Without a recorded end and with a heartbeat younger than 300 s
   it is live, and with a recorded end that no requeue can follow (§10) over;
-  neither is asked about. Otherwise it is over once two looks in a row find the
-  scheduler not to know it. Listed, it is not over; but after the recorded end
+  neither is asked about. Otherwise it is over once the scheduler does not know
+  it, in two looks in a row where no end is recorded: that answer is then the
+  only evidence. Listed, it is not over; but after the recorded end
   a state that no pattern reads holds it for at most 60 s (Torque copies the
   output back in `E`, and may list `C` for hours).
 - **Cannot be asked** (no answer, no `unknown-job-pattern`, another machine's
