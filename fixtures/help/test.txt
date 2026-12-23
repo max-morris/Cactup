@@ -3,8 +3,8 @@ Run thorn test suites
 Usage: cactup test <verb> [arguments] [options]
 
 Examples:
-  cactup test run                       Run every test of the active config
-  cactup test submit McLachlan/ML_BSSN  Submit the tests of one thorn
+  cactup test run                            Run every test of the active config
+  cactup test submit McLachlan/ML_BSSN_Test  Submit the tests of one thorn
 
 Common commands:
   list    List test runs
