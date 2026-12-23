@@ -5,7 +5,7 @@ Usage: cactup <subject> <verb> [name] [options]
 
 Examples:
   cactup install                 Install the newest release
-  cactup build myconfig          Build the config "myconfig"
+  cactup build myconfig          Create and build the config "myconfig"
   cactup sim submit bbh bbh.par  Create the simulation "bbh" and submit it
   cactup sim log bbh -f          Follow its output
 

@@ -45,7 +45,7 @@ cactup will ask for:
 Install a particular version without prompts:
 
 ```sh
-cactup install ET_2025_05 --alias myrelease --silent
+cactup install ET_2025_05_v0 --alias myrelease --silent
 ```
 
 ### Installing the master tip
@@ -78,21 +78,21 @@ release or thornlist" under "Updating an installation" below.
 Control exactly where cactup installs:
 
 ```sh
-cactup install ET_2025_05 \
+cactup install ET_2025_05_v0 \
   --alias latest \
-  --install-prefix /opt/cactus/ET_2025_05 \
+  --install-prefix /opt/cactus/ET_2025_05_v0 \
   --symlink-prefix ~/bin \
   --symlink-name cactus
 ```
 
 This creates:
-- Installation at `/opt/cactus/ET_2025_05`
+- Installation at `/opt/cactus/ET_2025_05_v0`
 - Symlink at `~/bin/cactus` pointing to the active installation
 
 Use `--no-symlink` to skip the symlink entirely:
 
 ```sh
-cactup install ET_2025_05 --no-symlink
+cactup install ET_2025_05_v0 --no-symlink
 ```
 
 ### Installing where there is no internet access
@@ -302,7 +302,7 @@ Refetch straight to another Einstein Toolkit release — this switches every
 repo's branch:
 
 ```sh
-cactup inst refetch --release ET_2026_11
+cactup inst refetch --release ET_2026_05_v0
 ```
 
 `--release master` does the same for the tip of the manifest's `master` branch,
@@ -400,8 +400,8 @@ conformance:
 
 ```sh
 cactup inst show myrelease
-# release:      ET_2026_05
-# now on:       ET_2026_11 (refetched)
+# release:      ET_2025_05_v0
+# now on:       ET_2026_05_v0 (refetched)
 # conformance:  INCOMPLETE: 1 repo(s) FAILED to fetch, 1 skipped; 4 thorn(s) differ from the thornlist.
 #                 Failed:
 #                   carpetx — connection reset by peer

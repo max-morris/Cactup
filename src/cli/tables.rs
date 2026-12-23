@@ -6,6 +6,9 @@
 //! path names a command from the root, without `cactup`; the root's own path is
 //! empty. The tests of this module check every name and example here against
 //! the command tree.
+//!
+//! The command lists do not show a `visible_alias`, and the documentation
+//! generator reads one only as `visible_alias = "x"`.
 
 /// The commands under "Common commands". What is not named here is listed under
 /// "Other commands" by itself. A command without an entry gets a single list.
@@ -41,7 +44,7 @@ pub const EXAMPLES: &[(&[&str], &[(&str, &str)])] = &[
         &[],
         &[
             ("cactup install", "Install the newest release"),
-            ("cactup build myconfig", "Build the config \"myconfig\""),
+            ("cactup build myconfig", "Create and build the config \"myconfig\""),
             ("cactup sim submit bbh bbh.par", "Create the simulation \"bbh\" and submit it"),
             ("cactup sim log bbh -f", "Follow its output"),
         ],
@@ -54,9 +57,16 @@ pub const EXAMPLES: &[(&[&str], &[(&str, &str)])] = &[
         ],
     ),
     (
+        &["config"],
+        &[
+            ("cactup build myconfig", "Create the config \"myconfig\" and build it"),
+            ("cactup config use myconfig", "Make \"myconfig\" the active config"),
+        ],
+    ),
+    (
         &["inst"],
         &[
-            ("cactup inst use ET_2026_05", "Make \"ET_2026_05\" the active installation"),
+            ("cactup inst use ET_2026_05_v0", "Make \"ET_2026_05_v0\" the active installation"),
             ("cactup inst refetch", "Update the sources of the active installation"),
         ],
     ),

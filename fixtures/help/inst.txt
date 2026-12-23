@@ -3,8 +3,8 @@ Manage installations
 Usage: cactup inst <verb> [name] [options]
 
 Examples:
-  cactup inst use ET_2026_05  Make "ET_2026_05" the active installation
-  cactup inst refetch         Update the sources of the active installation
+  cactup inst use ET_2026_05_v0  Make "ET_2026_05_v0" the active installation
+  cactup inst refetch            Update the sources of the active installation
 
 Common commands:
   list     List installations
