@@ -451,6 +451,9 @@ fn config_name_list(names: &[String]) -> String {
 }
 
 fn run_with(machine: &Machine, installation: &Installation, args: BuildStartArgs) -> Res<()> {
+    if let Some(warning) = args.topology.build_here() {
+        eprintln!("{}", warning.yellow());
+    }
     let name = start_name(installation, args.name.as_deref())?;
 
     // Builds never chain (§7.9): a config with a live attempt already in

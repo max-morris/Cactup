@@ -13,6 +13,8 @@ Most commands read `cactup <subject> <verb> [name] [options]`: `cactup sim submi
 
 The common commands come first, in this page as in `cactup --help`. `cactup <command> --help` prints the same for one command.
 
+A command shows the options that it uses. Every command also accepts the other global options, which then do nothing, so an alias such as `alias cactup='cactup --machine mel5'` works with all of them. A job option such as `--nodes` on a build that runs here is ignored with a warning.
+
 {{cactup:cli}}
 
 ## Exit codes

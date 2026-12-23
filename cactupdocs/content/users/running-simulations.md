@@ -122,7 +122,7 @@ A simulation that `sim submit` creates stays even when its submit fails, whether
 
 ## Topology and resource control
 
-Control how the simulation runs on compute nodes with topology flags. These apply to both `sim submit` and `sim run`:
+Control how the simulation runs on compute nodes with topology flags. These apply to both `sim submit` and `sim run`. A `sim run` has no job of its own, so it ignores `-J`, `-o` and `-e` with a warning:
 
 ### Nodes and tasks
 
@@ -291,6 +291,8 @@ The default allocation comes from the `allocation` knob if you've set one.
 outranks a simulation's own `allocation` knob and the one that you set with
 `cactup knob`, and scripts see the same value whichever way it was given.
 Passing both `-a` and `-K allocation=` with different values is an error.
+`sim run` and `test run` accept `-a` as well, though their help leaves it out:
+on a few clusters the run script charges the account too.
 
 Some machines refuse to submit without an allocation (their scheduler rejects
 a job that names none); there, cactup stops before anything is queued and

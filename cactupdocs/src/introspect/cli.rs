@@ -9,8 +9,8 @@ use syn::{
     PathArguments, Type, TypePath, Variant,
 };
 
-/// Which commands lead a list, usage lines, and examples: the same table that
-/// cactup's own help is made from.
+/// Which commands lead a list, usage lines, examples, and the options shown by
+/// a command: the same tables that cactup's own help is made from.
 #[path = "../../../src/cli/tables.rs"]
 mod tables;
 
@@ -54,8 +54,34 @@ pub fn introspect(repo_root: &Path) -> Result<CliModel> {
     root.about = clap_metas(&root_struct.attrs).iter().find_map(|m| str_value(m, "about"));
     add_fields(&mut root, &root_struct.fields, &types)?;
     group(&mut root);
+    let globals = root.args.clone();
+    for sub in &mut root.subcommands {
+        drop_idle_options(sub, &globals);
+    }
 
     Ok(CliModel { root })
+}
+
+/// Drop the options that the help leaves out where they do nothing, and note
+/// which of `globals` it shows, at every level.
+fn drop_idle_options(cmd: &mut CliCommand, globals: &[CliArg]) {
+    let path = &cmd.path[1..];
+    let hidden = tables::entry(tables::HIDDEN, path).unwrap_or_default();
+    cmd.args.retain(|arg| !hidden.contains(&arg.name.as_str()));
+    let own = tables::entry(tables::GLOBALS, path).unwrap_or_default();
+    for sub in &mut cmd.subcommands {
+        drop_idle_options(sub, globals);
+    }
+    for global in globals {
+        let long = global.long.clone().unwrap_or_else(|| to_kebab_case(&global.name));
+        let name = global.name.as_str();
+        if tables::EVERYWHERE.contains(&name)
+            || own.contains(&name)
+            || cmd.subcommands.iter().any(|sub| sub.globals.contains(&long))
+        {
+            cmd.globals.push(long);
+        }
+    }
 }
 
 /// Order the subcommands as the help does, and add what it says beyond the
@@ -591,6 +617,12 @@ mod tests {
         assert!(arg("add", "packages").unwrap().required);
         let trace = root.args.iter().find(|a| a.name == "trace").unwrap();
         assert_eq!((trace.short, trace.long.as_deref()), (None, Some("trace")));
+        // What does nothing in a command.
+        assert!(arg("build submit", "nodes").is_some() && arg("build run", "nodes").is_none());
+        assert!(arg("sim submit", "sim_dir").is_none() && arg("sim run", "sim_dir").is_none());
+        assert!(arg("sim create", "sim_dir").is_some());
+        assert_eq!(command(&root, "releases").globals, ["knob", "manifest-url", "trace", "no-validate-certs"]);
+        assert_eq!(command(&root, "config").globals, ["verbose", "installation", "knob", "trace"]);
         // Flattened with `#[command(flatten)]`.
         assert!(arg("sim export", "describe").is_none() && arg("sim export", "summary").is_some());
         // Headings, and the `mut_arg` on `import`.

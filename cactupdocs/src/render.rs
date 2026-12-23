@@ -296,7 +296,7 @@ fn generate_cli_html(model: &DocModel) -> Result<String> {
     push_cli_command_section(&mut html, &overview);
     if !root.args.is_empty() {
         html.push_str(
-            r#"<section class="cli-command" id="cmd-global-options"><h3><code>Global options</code></h3><p class="cli-about">Available on every cactup subcommand.</p>"#,
+            r#"<section class="cli-command" id="cmd-global-options"><h3><code>Global options</code></h3><p class="cli-about">Every command accepts these. The help of a command shows the ones that it uses.</p>"#,
         );
         push_cli_args_table(&mut html, &root.args);
         html.push_str("</section>");
@@ -408,6 +408,14 @@ fn push_cli_command_section(html: &mut String, cmd: &CliCommand) {
 
     if !cmd.args.is_empty() {
         push_cli_args_table(html, &cmd.args);
+    }
+    if !cmd.globals.is_empty() {
+        let globals: Vec<String> =
+            cmd.globals.iter().map(|long| format!("<code>--{}</code>", html_escape(long))).collect();
+        html.push_str(&format!(
+            r##"<p class="cli-globals"><a href="#cmd-global-options">Global options</a>: {}</p>"##,
+            globals.join(", ")
+        ));
     }
 
     html.push_str("</section>");

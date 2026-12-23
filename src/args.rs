@@ -991,7 +991,18 @@ impl TopologyFlags {
         (self.job_name, self.out, self.err) = (None, None, None);
         ignored_without_a_queue(&given)
     }
+
+    /// For a build that runs here (§7.9), which reads none of these flags: the
+    /// warning to print when one was given.
+    pub fn build_here(&self) -> Option<String> {
+        let mut given = self.given();
+        given.retain(|flag| !KNOB_FLAGS.contains(flag));
+        ignored_without_a_queue(&given)
+    }
 }
+
+/// The flags that stand for a knob, wherever they are given (§5.1).
+const KNOB_FLAGS: [&str; 3] = ["--allocation", "--mail", "--mail-type"];
 
 /// The flags read by nothing in a simulation or a test that runs here.
 const QUEUE_ONLY: [&str; 3] = ["--job-name", "--out", "--err"];
@@ -1100,10 +1111,10 @@ pub(crate) struct BuildStartArgs {
     pub topology: TopologyFlags,
     // §8.3.1
     /// Config directory, for compute-node runs (requires --attempt-id).
-    #[clap(long, value_name = "PATH", requires = "attempt_id", help_heading = NO_HEADING)]
+    #[clap(long, value_name = "PATH", requires = "attempt_id", help_heading = NO_HEADING, hide = true)]
     pub config_dir: Option<PathBuf>,
     /// Build attempt to run, for compute-node runs (requires --config-dir).
-    #[clap(long, value_name = "N", requires = "config_dir", help_heading = NO_HEADING)]
+    #[clap(long, value_name = "N", requires = "config_dir", help_heading = NO_HEADING, hide = true)]
     pub attempt_id: Option<u32>,
     // §7.9. Lives here rather than on `BuildSubmitArgs` so the bare `cactup
     // build` — which only decides between running and submitting once it has
@@ -2000,11 +2011,11 @@ pub(crate) struct SimRunArgs {
     pub debug: bool,
     // §8.3.1, §8.8
     /// Restart to run, for compute-node runs (requires --sim-dir).
-    #[clap(long, value_name = "N", requires = "sim_dir", help_heading = NO_HEADING)]
+    #[clap(long, value_name = "N", requires = "sim_dir", help_heading = NO_HEADING, hide = true)]
     pub restart_id: Option<u32>,
     // §8.3.1
     /// Absolute simulation directory, for compute-node runs (requires --restart-id).
-    #[clap(long, value_name = "PATH", requires = "restart_id", help_heading = NO_HEADING)]
+    #[clap(long, value_name = "PATH", requires = "restart_id", help_heading = NO_HEADING, hide = true)]
     pub sim_dir: Option<PathBuf>,
 }
 
@@ -2098,10 +2109,10 @@ pub(crate) struct TestStartArgs {
     pub tests: Vec<String>,
     // §11.6
     /// Absolute test-run directory, for compute-node runs (requires --results-id).
-    #[clap(long, value_name = "PATH", requires = "results_id", help_heading = NO_HEADING)]
+    #[clap(long, value_name = "PATH", requires = "results_id", help_heading = NO_HEADING, hide = true)]
     pub test_dir: Option<PathBuf>,
     /// Results id to run, for compute-node runs (requires --test-dir).
-    #[clap(long, value_name = "N", requires = "test_dir", help_heading = NO_HEADING)]
+    #[clap(long, value_name = "N", requires = "test_dir", help_heading = NO_HEADING, hide = true)]
     pub results_id: Option<u32>,
 }
 
@@ -2191,6 +2202,11 @@ mod tests {
         assert_eq!(all.run_here(), None);
         // The knobs' shorthands act without a queue, too.
         assert_eq!(topology("cactup test run -a A -m M -M T -n 2").run_here(), None);
+        assert_eq!(topology("cactup build run -a A -m M -M T").build_here(), None);
+        assert_eq!(
+            topology("cactup build run sim -q Q -n 4 -a A").build_here().unwrap(),
+            "Warning: ignored without a queue: --queue, --nodes"
+        );
     }
 
     #[test]

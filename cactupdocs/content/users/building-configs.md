@@ -92,6 +92,10 @@ finished binary may *run* on is checked when you submit a simulation, not
 here, and `--flavor` only says what to build — the build job's script is
 picked by its queue.
 
+A build that runs in the foreground has no job to shape: it ignores these
+flags and prints which ones. (`-a`, `-m` and `-M` still set their knobs for the
+command.)
+
 Without `-q`, a build goes to the queue named by your `build-queue` knob, if
 you set one (`cactup knob build-queue single`), else to the machine's own
 build queue, else to its default queue. The `queue` knob that you may have set
