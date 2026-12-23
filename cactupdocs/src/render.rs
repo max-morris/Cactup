@@ -290,8 +290,10 @@ fn copy_assets(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
 fn generate_cli_html(model: &DocModel) -> Result<String> {
     let mut html = String::new();
     let root = &model.cli.root;
-    // The global flags are flattened onto the root command, which
-    // `generate_cli_command_html` otherwise skips — surface them explicitly.
+    // The root's own arguments are the global options, which get a section of
+    // their own below its command list.
+    let overview = CliCommand { args: Vec::new(), ..root.clone() };
+    push_cli_command_section(&mut html, &overview);
     if !root.args.is_empty() {
         html.push_str(
             r#"<section class="cli-command" id="cmd-global-options"><h3><code>Global options</code></h3><p class="cli-about">Available on every cactup subcommand.</p>"#,
@@ -299,7 +301,9 @@ fn generate_cli_html(model: &DocModel) -> Result<String> {
         push_cli_args_table(&mut html, &root.args);
         html.push_str("</section>");
     }
-    generate_cli_command_html(root, &mut html)?;
+    for subcmd in &root.subcommands {
+        generate_cli_command_html(subcmd, &mut html);
+    }
     Ok(html)
 }
 
@@ -308,80 +312,141 @@ fn push_cli_args_table(html: &mut String, args: &[crate::model::CliArg]) {
     html.push_str(
         r#"<table class="ref-table cli-args"><thead><tr><th>Argument</th><th>Description</th></tr></thead><tbody>"#,
     );
+    // Under the headings of the help: the ones without come first, then each
+    // heading in the order of its first argument.
+    let mut headings: Vec<Option<&str>> = vec![None];
     for arg in args {
-        let arg_cell = format_cli_arg(arg);
-        // Escape the help text, then append the (already-safe) hint markup so
-        // the <span> is not itself escaped into visible text.
-        let mut desc = html_escape(&arg.help.clone().unwrap_or_default());
-        let mut hints = Vec::new();
-        if let Some(default) = &arg.default {
-            hints.push(format!("(default: {})", default));
+        if !headings.contains(&arg.heading.as_deref()) {
+            headings.push(arg.heading.as_deref());
         }
-        if arg.global {
-            hints.push("(global)".to_string());
-        }
-        if arg.multiple {
-            hints.push("(repeatable)".to_string());
-        }
-        if !hints.is_empty() {
-            desc.push_str(&format!(
-                r#" <span class="hint">{}</span>"#,
-                html_escape(&hints.join(" "))
+    }
+    for heading in headings {
+        // The section says it already for the global options.
+        if let Some(heading) = heading.filter(|h| *h != "Global options") {
+            html.push_str(&format!(
+                r#"<tr class="cli-heading"><th colspan="2">{}</th></tr>"#,
+                html_escape(heading)
             ));
         }
+        for arg in args.iter().filter(|arg| arg.heading.as_deref() == heading) {
+            push_cli_arg_row(html, arg);
+        }
+    }
+    html.push_str("</tbody></table>");
+}
+
+fn push_cli_arg_row(html: &mut String, arg: &crate::model::CliArg) {
+    let arg_cell = format_cli_arg(arg);
+    // Escape the help text, then append the (already-safe) hint markup so
+    // the <span> is not itself escaped into visible text.
+    let mut desc = html_escape(&arg.help.clone().unwrap_or_default());
+    let mut hints = Vec::new();
+    if let Some(default) = &arg.default {
+        hints.push(format!("(default: {})", default));
+    }
+    if arg.global {
+        hints.push("(global)".to_string());
+    }
+    if arg.multiple && !arg.positional {
+        hints.push("(repeatable)".to_string());
+    }
+    if !hints.is_empty() {
+        desc.push_str(&format!(
+            r#" <span class="hint">{}</span>"#,
+            html_escape(&hints.join(" "))
+        ));
+    }
+    html.push_str(&format!(
+        r#"<tr><td><code>{}</code></td><td>{}</td></tr>"#,
+        html_escape(&arg_cell),
+        desc
+    ));
+}
+
+/// Generate the section of a command and those of its subcommands.
+fn generate_cli_command_html(cmd: &CliCommand, html: &mut String) {
+    push_cli_command_section(html, cmd);
+    for subcmd in &cmd.subcommands {
+        generate_cli_command_html(subcmd, html);
+    }
+}
+
+fn cli_command_id(cmd: &CliCommand) -> String {
+    format!("cmd-{}", cmd.path.join("-"))
+}
+
+/// The section of one command: what it does, its usage, examples and
+/// subcommands if it has any, and its arguments.
+fn push_cli_command_section(html: &mut String, cmd: &CliCommand) {
+    html.push_str(&format!(
+        r#"<section class="cli-command" id="{}"><h3><code>{}</code></h3>"#,
+        html_escape(&cli_command_id(cmd)),
+        html_escape(&cmd.path.join(" "))
+    ));
+
+    if let Some(about) = &cmd.about {
+        html.push_str(&format!(r#"<p class="cli-about">{}</p>"#, html_escape(about)));
+    }
+    if let Some(long_about) = &cmd.long_about {
+        html.push_str(&format!(r#"<div class="cli-longabout">{}</div>"#, html_escape(long_about)));
+    }
+    if !cmd.usage.is_empty() {
+        html.push_str(&format!(
+            r#"<pre class="cli-usage"><code>{}</code></pre>"#,
+            html_escape(&cmd.usage.join("\n"))
+        ));
+    }
+    push_cli_examples(html, &cmd.examples);
+
+    let (common, other): (Vec<_>, Vec<_>) = cmd.subcommands.iter().partition(|sub| sub.common);
+    if common.is_empty() {
+        push_cli_command_table(html, "Command", &other);
+    } else {
+        push_cli_command_table(html, "Common command", &common);
+        push_cli_command_table(html, "Other command", &other);
+    }
+
+    if !cmd.args.is_empty() {
+        push_cli_args_table(html, &cmd.args);
+    }
+
+    html.push_str("</section>");
+}
+
+fn push_cli_examples(html: &mut String, examples: &[(String, String)]) {
+    if examples.is_empty() {
+        return;
+    }
+    html.push_str(
+        r#"<table class="ref-table cli-examples"><thead><tr><th>Example</th><th>Description</th></tr></thead><tbody>"#,
+    );
+    for (line, what) in examples {
         html.push_str(&format!(
             r#"<tr><td><code>{}</code></td><td>{}</td></tr>"#,
-            html_escape(&arg_cell),
-            desc
+            html_escape(line),
+            html_escape(what)
         ));
     }
     html.push_str("</tbody></table>");
 }
 
-/// Recursively generate CLI command sections.
-fn generate_cli_command_html(cmd: &CliCommand, html: &mut String) -> Result<()> {
-    // Generate section for this command (unless it's the bare root)
-    if !cmd.path.is_empty() && cmd.path != vec!["cactup"] {
-        let id = format!("cmd-{}", cmd.path.join("-"));
-        let code_path = cmd.path.join(" ");
-
-        html.push_str(&format!(
-            r#"<section class="cli-command" id="{}">"#,
-            html_escape(&id)
-        ));
-        html.push_str(&format!(
-            r#"<h3><code>{}</code></h3>"#,
-            html_escape(&code_path)
-        ));
-
-        if let Some(about) = &cmd.about {
-            html.push_str(&format!(
-                r#"<p class="cli-about">{}</p>"#,
-                html_escape(about)
-            ));
-        }
-
-        if let Some(long_about) = &cmd.long_about {
-            html.push_str(&format!(
-                r#"<div class="cli-longabout">{}</div>"#,
-                html_escape(long_about)
-            ));
-        }
-
-        // Arguments table
-        if !cmd.args.is_empty() {
-            push_cli_args_table(html, &cmd.args);
-        }
-
-        html.push_str("</section>");
+/// The commands of one group, each linked to its own section.
+fn push_cli_command_table(html: &mut String, title: &str, commands: &[&CliCommand]) {
+    if commands.is_empty() {
+        return;
     }
-
-    // Recursively process subcommands
-    for subcmd in &cmd.subcommands {
-        generate_cli_command_html(subcmd, html)?;
+    html.push_str(&format!(
+        r#"<table class="ref-table cli-commands"><thead><tr><th>{title}</th><th>Description</th></tr></thead><tbody>"#
+    ));
+    for cmd in commands {
+        html.push_str(&format!(
+            r##"<tr><td><a href="#{}"><code>{}</code></a></td><td>{}</td></tr>"##,
+            html_escape(&cli_command_id(cmd)),
+            html_escape(&cmd.name),
+            html_escape(cmd.about.as_deref().unwrap_or_default())
+        ));
     }
-
-    Ok(())
+    html.push_str("</tbody></table>");
 }
 
 /// Format a CliArg for the Argument cell.
@@ -401,22 +466,12 @@ fn format_cli_arg(arg: &crate::model::CliArg) -> String {
         result.push_str(long);
     }
 
+    let value = arg.value_name.clone().unwrap_or_else(|| arg.name.to_uppercase());
     if arg.positional {
-        if !result.is_empty() {
-            result.push(' ');
-        }
-        result.push('<');
-        result.push_str(&arg.name.to_uppercase());
-        result.push('>');
+        let more = if arg.multiple { "..." } else { "" };
+        result = if arg.required { format!("<{value}>{more}") } else { format!("[{value}]{more}") };
     } else if arg.takes_value {
-        result.push(' ');
-        result.push('<');
-        if let Some(vname) = &arg.value_name {
-            result.push_str(vname);
-        } else {
-            result.push_str(&arg.name.to_uppercase());
-        }
-        result.push('>');
+        result.push_str(&format!(" <{value}>"));
     }
 
     result
@@ -632,10 +687,10 @@ fn find_and_generate_command_html(root: &CliCommand, path: &[&str]) -> Option<St
     let path = if path.first() == Some(&"cactup") { &path[1..] } else { path };
     let mut cur = root;
     for part in path {
-        cur = cur.subcommands.iter().find(|c| &c.name == part)?;
+        cur = cur.subcommands.iter().find(|c| &c.name == part || c.aliases.iter().any(|a| a == part))?;
     }
     let mut html = String::new();
-    generate_cli_command_html(cur, &mut html).ok()?;
+    generate_cli_command_html(cur, &mut html);
     if html.is_empty() { None } else { Some(html) }
 }
 

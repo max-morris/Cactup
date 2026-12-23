@@ -1,0 +1,343 @@
+use super::*;
+use crate::args::Commands;
+use std::path::Path;
+
+/// The error clap ends `line` with, laid out for `width` columns: help is one.
+fn outcome_at(width: usize, line: &str) -> clap::Error {
+    let words = std::iter::once("cactup").chain(line.split_whitespace());
+    decorated(Args::command(), width).try_get_matches_from(words).expect_err(line)
+}
+
+fn output(line: &str) -> String {
+    outcome_at(100, line).to_string()
+}
+
+/// Every command that has subcommands, by path, with those it lists.
+fn parents() -> Vec<(Vec<String>, Vec<String>)> {
+    fn walk(command: &Command, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, Vec<String>)>) {
+        if command.has_subcommands() {
+            let listed = command.get_subcommands().filter(|s| !s.is_hide_set());
+            out.push((path.clone(), listed.map(|s| s.get_name().to_owned()).collect()));
+        }
+        for sub in command.get_subcommands() {
+            path.push(sub.get_name().to_owned());
+            walk(sub, path, out);
+            path.pop();
+        }
+    }
+    let mut out = Vec::new();
+    walk(&Args::command(), &mut Vec::new(), &mut out);
+    out
+}
+
+/// Every command, by path.
+fn commands() -> Vec<String> {
+    let mut out = vec![String::new()];
+    for (path, subs) in parents() {
+        out.extend(subs.into_iter().map(|s| [path.as_slice(), &[s]].concat().join(" ")));
+    }
+    out
+}
+
+/// The names in the sections of `help` under one of `headings`, in order.
+fn listed(help: &str, headings: &[&str]) -> Vec<String> {
+    let mut on = false;
+    let mut names = Vec::new();
+    for line in help.lines() {
+        if !line.starts_with(' ') {
+            on = headings.contains(&line);
+        } else if on && line.starts_with("  ") && !line.starts_with("   ") {
+            names.push(line.split_whitespace().next().unwrap().to_owned());
+        }
+    }
+    names
+}
+
+const GROUPS: [&str; 3] = ["Commands:", "Common commands:", "Other commands:"];
+
+/// Each command appears exactly once in the help of its parent, in the order
+/// of the alphabet within its group, however the help is asked for.
+#[test]
+fn every_command_is_listed_once() {
+    for (path, mut subs) in parents() {
+        let path = path.join(" ");
+        subs.sort();
+        for flag in ["-h", "--help"] {
+            let help = output(&format!("{path} {flag}"));
+            for group in GROUPS {
+                let names = listed(&help, &[group]);
+                assert!(names.is_sorted(), "`{path} {flag}`, {group} {names:?}");
+            }
+            let mut names = listed(&help, &GROUPS);
+            names.sort();
+            assert_eq!(names, subs, "`{path} {flag}`:\n{help}");
+        }
+    }
+}
+
+/// A command added to the clap definitions needs no entry in the tables.
+#[test]
+fn a_new_command_lists_itself() {
+    let new = || Command::new("brand-new").about("Do something new");
+    let args = Args::command().subcommand(new()).mut_subcommand("sim", |sim| sim.subcommand(new()));
+    for path in [&["-h"][..], &["sim", "-h"]] {
+        let words = std::iter::once(&"cactup").chain(path);
+        let help = decorated(args.clone(), 100).try_get_matches_from(words).unwrap_err().to_string();
+        assert!(listed(&help, &["Other commands:"]).contains(&"brand-new".to_owned()), "{help}");
+        assert!(help.contains("Do something new"), "{help}");
+    }
+}
+
+#[test]
+fn tables_name_real_commands() {
+    let parents = parents();
+    let subs = |path: &[&str]| -> &Vec<String> {
+        let found = parents.iter().find(|(p, _)| p.iter().eq(path.iter()));
+        &found.unwrap_or_else(|| panic!("no command with subcommands at {path:?}")).1
+    };
+    for (path, names) in tables::COMMON {
+        assert!(names.is_sorted(), "{path:?}: {names:?}");
+        for name in *names {
+            assert!(subs(path).iter().any(|s| s == name), "{path:?} has no `{name}`");
+        }
+    }
+    let starts = |path: &[&str], line: &str| line.starts_with(&["cactup"].iter().chain(path).copied().collect::<Vec<_>>().join(" "));
+    for (path, lines) in tables::USAGE {
+        subs(path);
+        assert!(lines.iter().all(|line| starts(path, line)), "{lines:?}");
+    }
+    for (path, _) in tables::EXAMPLES {
+        subs(path);
+    }
+}
+
+/// The usage made up for a command without an entry has a verb in it, which
+/// is wrong where the verb is optional.
+#[test]
+fn optional_verbs_have_usage_lines() {
+    for (path, _) in parents() {
+        let mut command = Args::command();
+        for name in &path {
+            command = command.find_subcommand(name).unwrap().clone();
+        }
+        assert!(
+            command.is_subcommand_required_set() || entry(tables::USAGE, &path).is_some(),
+            "{path:?} needs its usage lines in tables::USAGE"
+        );
+    }
+}
+
+#[test]
+fn examples_parse() {
+    for (_, examples) in tables::EXAMPLES {
+        for (line, _) in *examples {
+            if let Err(e) = try_parse_from(line.split(' ').map(OsString::from)) {
+                panic!("`{line}`: {e}");
+            }
+        }
+    }
+}
+
+/// What a command list says about a command: short, one sentence without its
+/// period, and nothing that clap would take for a tag of the template.
+#[test]
+fn command_lines_are_short() {
+    for path in commands() {
+        let mut command = Args::command();
+        for name in path.split_whitespace() {
+            command = command.find_subcommand(name).unwrap().clone();
+        }
+        let about = command.get_about().unwrap_or_else(|| panic!("`{path}` has no help")).to_string();
+        assert!(about.len() <= 72, "`{path}`: {about}");
+        assert!(!about.contains(['{', '}', '§', '\n']) && !about.ends_with('.'), "`{path}`: {about}");
+    }
+}
+
+/// No line of any help is wider than asked for. In a narrow terminal, only
+/// what cannot be broken is: a flag with its value, a line to type.
+#[test]
+fn help_fits_the_terminal() {
+    for path in commands() {
+        for flag in ["-h", "--help"] {
+            for width in [100, 80] {
+                let help = outcome_at(width, &format!("{path} {flag}")).to_string();
+                // clap does not break the usage lines that it writes.
+                for line in help.lines().filter(|l| width == 100 || !l.starts_with("Usage: ")) {
+                    assert!(line.chars().count() <= width, "`{path} {flag}` at {width}: {line}");
+                }
+            }
+        }
+    }
+    let help = outcome_at(40, "-h").to_string();
+    let line = help.lines().position(|l| l == "  inst <verb>").unwrap_or_else(|| panic!("{help}"));
+    assert_eq!(help.lines().nth(line + 1), Some("          Manage installations"), "{help}");
+    let line = help.lines().position(|l| l == "  -v, --verbose").unwrap_or_else(|| panic!("{help}"));
+    assert_eq!(help.lines().nth(line + 1), Some("          Show more detail"), "{help}");
+    // Nothing panics where there is no room at all.
+    for width in [1, 5, 12] {
+        outcome_at(width, "-h");
+        outcome_at(width, "sim --help");
+    }
+}
+
+#[test]
+fn text_wraps_at_spaces_with_its_indent() {
+    assert_eq!(wrap("one two three", 7, 4), "one two\n    three");
+    assert_eq!(wrap("one two three", 13, 4), "one two three");
+    assert_eq!(wrap("unbreakable a", 3, 2), "unbreakable\n  a");
+    assert_eq!(wrap("", 3, 2), "");
+}
+
+/// `-h`, `--help`, `help X` and a bare parent command show the same page.
+#[test]
+fn every_way_to_help_shows_the_page() {
+    for (path, _) in parents() {
+        let path = path.join(" ");
+        let long = output(&format!("{path} --help"));
+        if !path.is_empty() {
+            assert_eq!(output(&format!("help {path}")), long, "help {path}");
+        }
+        // `build` and `knob` do something by themselves.
+        if !["build", "knob"].contains(&path.as_str()) {
+            let bare = outcome_at(100, &path);
+            assert_eq!(bare.exit_code(), 2, "{path}");
+            assert_eq!(bare.to_string(), output(&format!("{path} -h")), "{path}");
+        }
+    }
+    assert_eq!(output("help"), output("--help"));
+    assert_eq!(output("installation -h"), output("inst -h"));
+}
+
+/// A usage error names the usage of the command it is about, and still finds
+/// the command that was meant, though the parser holds them all as hidden.
+#[test]
+fn usage_errors_name_the_right_usage() {
+    let error = output("sim submti");
+    assert!(error.contains("'submit'"), "{error}");
+    assert!(error.contains("Usage: cactup sim <verb> [simulation] [options]\n"), "{error}");
+    let error = output("instal");
+    assert!(error.contains("'install'"), "{error}");
+    let usage = "Usage: cactup <subject> <verb> [name] [options]\n       cactup <command> [arguments] [options]\n";
+    assert!(error.contains(usage), "{error}");
+    let error = output("cache --bogus");
+    assert!(error.contains("Usage: cactup cache <verb> [arguments] [options]\n"), "{error}");
+    let error = output("sim submit --bogus");
+    assert!(error.contains("Usage: cactup sim submit "), "{error}");
+}
+
+/// Global options stand apart, after a command's own.
+#[test]
+fn global_options_have_their_own_heading() {
+    for path in commands() {
+        let help = output(&format!("{path} -h"));
+        let (own, global) = help.split_once("\nGlobal options:\n").unwrap_or_else(|| panic!("`{path}`:\n{help}"));
+        assert!(!own.contains("--manifest-url") && global.contains("--manifest-url"), "`{path}`:\n{help}");
+        assert!(own.contains("--help"), "`{path}`:\n{help}");
+    }
+}
+
+/// Under "Job options" are the TOPOLOGY flags and nothing else: a heading
+/// given to a flattened group holds for what is declared after it, too.
+#[test]
+fn job_options_are_the_topology_flags() {
+    use clap::Args as _;
+    let topology = crate::args::TopologyFlags::augment_args(Command::new("t"));
+    let topology: Vec<&str> = topology.get_arguments().map(|a| a.get_id().as_str()).collect();
+    let mut seen = 0;
+    for path in commands() {
+        let mut command = Args::command();
+        for name in path.split_whitespace() {
+            command = command.find_subcommand(name).unwrap().clone();
+        }
+        let under = |a: &&clap::Arg| a.get_help_heading().is_some_and(|h| h.starts_with("Job options"));
+        let ids: Vec<&str> = command.get_arguments().filter(under).map(|a| a.get_id().as_str()).collect();
+        if !ids.is_empty() {
+            assert_eq!(ids, topology, "`{path}`");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 7, "bare build, and run and submit of build, sim and test");
+}
+
+/// The pages of the main commands, as printed. After a change that is meant,
+/// `CACTUP_BLESS=1 cargo test help_pages` writes them anew.
+#[test]
+fn help_pages_are_as_recorded() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/help");
+    let mut stale = Vec::new();
+    for (name, line) in [
+        ("cactup", "-h"),
+        ("build", "build -h"),
+        ("config", "config -h"),
+        ("inst", "inst -h"),
+        ("sim", "sim -h"),
+        ("test", "test -h"),
+    ] {
+        let file = dir.join(format!("{name}.txt"));
+        let help = output(line);
+        if std::env::var_os("CACTUP_BLESS").is_some() {
+            std::fs::write(&file, &help).unwrap();
+        } else if std::fs::read_to_string(&file).ok().as_deref() != Some(&help) {
+            stale.push(format!("{}:\n{help}", file.display()));
+        }
+    }
+    assert!(stale.is_empty(), "not as recorded (CACTUP_BLESS=1 rewrites):\n{}", stale.join("\n"));
+}
+
+/// Plain text when the output is not a terminal, which clap decides when it
+/// prints (NO_COLOR included): the codes are clap's own, so it can drop them.
+#[test]
+fn colors_can_be_dropped() {
+    let help = outcome_at(100, "sim -h").render();
+    let (plain, colored) = (help.to_string(), help.ansi().to_string());
+    assert!(!plain.contains('\x1b'));
+    assert!(colored.contains("\x1b[1m\x1b[4mCommon commands:\x1b[0m"), "{colored:?}");
+    assert!(colored.contains("\x1b[1msubmit\x1b[0m"), "{colored:?}");
+}
+
+/// Job scripts call cactup back (§8.3.1), and one that is queued may be months
+/// old: every such line in the machine database parses, and is known for the
+/// compute-node side of a job (D11).
+#[test]
+fn job_script_lines_parse() {
+    let mdb = Path::new(env!("CARGO_MANIFEST_DIR")).join("mdb");
+    let mut lines: Vec<String> = [
+        // As the .py scripts put them together.
+        "sim run bbh --installation=et --sim-dir=/s/bbh --machine=qbd --restart-id=3",
+        "test run t --installation=et --test-dir=/t/t --machine=qbd --results-id=0",
+        "build run sim --installation=et --config-dir=/i/configs/sim --machine=qbd --attempt-id=2",
+        // The forms that they had, or may have in a user's own script.
+        "sim run bbh --installation et --sim-dir /s/bbh --machine qbd --restart-id 3",
+        "--machine=qbd --installation=et sim run --sim-dir=/s/bbh --restart-id=3 bbh",
+        "build --installation=et --config-dir=/i/configs/sim --machine=qbd --attempt-id=2",
+    ]
+    .map(str::to_owned)
+    .into();
+    let written = lines.len();
+    for machine in std::fs::read_dir(mdb).unwrap() {
+        for kind in ["submitscripts", "buildsubmitscripts"] {
+            let Ok(scripts) = std::fs::read_dir(machine.as_ref().unwrap().path().join(kind)) else { continue };
+            for script in scripts {
+                let script = script.unwrap().path();
+                if script.extension().is_none_or(|e| e != "sh") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&script).unwrap().replace("\\\n", " ");
+                let calls = text.lines().filter(|l| !l.trim_start().starts_with('#'));
+                lines.extend(calls.filter_map(|l| l.split_once("@CACTUP@ ")).map(|(_, call)| {
+                    // Every other piece between `@`s is a variable's name.
+                    let pieces = call.split('@').enumerate();
+                    pieces.map(|(i, piece)| if i % 2 == 1 { "1" } else { piece }).collect::<String>()
+                }));
+            }
+        }
+    }
+    assert!(lines.len() > written + 50, "only {} calls found in mdb/", lines.len() - written);
+    for line in lines {
+        let words = std::iter::once("cactup").chain(line.split_whitespace()).map(OsString::from);
+        let args = try_parse_from(words).unwrap_or_else(|e| panic!("`{line}`: {e}"));
+        assert!(crate::compute_node_path(&args.command), "`{line}`");
+        assert!(args.globals.installation.is_some() && args.globals.machine.is_some(), "`{line}`");
+        assert!(matches!(args.command, Commands::Sim(_) | Commands::Test(_) | Commands::Build { .. }), "`{line}`");
+    }
+}

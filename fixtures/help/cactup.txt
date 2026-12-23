@@ -1,0 +1,69 @@
+The best way to install Cactus
+
+Usage: cactup <subject> <verb> [name] [options]
+       cactup <command> [arguments] [options]
+
+Examples:
+  cactup install                 Install the newest release
+  cactup build myconfig          Build the config "myconfig"
+  cactup sim submit bbh bbh.par  Create the simulation "bbh" and submit it
+  cactup sim log bbh -f          Follow its output
+
+Common commands:
+  build [verb]     Build a config, or manage builds
+  config <verb>    Manage configs
+  inst <verb>      Manage installations
+  install          Install a Cactus release, stack or thornlist
+  show             Show the active installation, config and machine
+  sim <verb>       Create, run and manage simulations
+  test <verb>      Run thorn test suites
+
+Other commands:
+  add              Add Cactarium packages
+  bundle <verb>    Bundle downloads for a machine without internet access
+  cache <verb>     Inspect and clean the build cache
+  claims <verb>    Inspect and correct package claims
+  download <verb>  Submit downloads to Cactarium for review
+  import           Reproduce a .sim file
+  knob [verb]      Print or set default values
+  list             List installations (same as `inst list`)
+  login            Store a Cactarium API token
+  machine <verb>   Manage machine definitions
+  package <verb>   Write or register a cactarium.toml
+  refresh          Ask Cactarium to check for new releases
+  releases         List Einstein Toolkit releases
+  remove           Remove packages added with `cactup add`
+  stack <verb>     Write or publish a Cactarium stack
+  update           Update cactup and its machine database
+  use              Set the active installation (same as `inst use`)
+  wisdom           Print a piece of cactup wisdom
+
+Options:
+  -h, --help     Print help (see more with '--help')
+  -V, --version  Print version
+
+Global options:
+  -v, --verbose
+          Show more detail
+  -I, --installation <ALIAS>
+          Target this installation for one command instead of the active one
+  -K, --knob <NAME=VALUE>
+          Override a knob for this command only (repeatable)
+      --machine <NAME>
+          Use this machine, skipping discovery entirely
+      --hostname <HOSTNAME>
+          Hostname for machine discovery (default: ~/.hostname, else the system FQDN)
+      --mdb-path <PATH>
+          Override the system MDB location
+      --manifest-url <MANIFEST_URL>
+          Einstein Toolkit manifest repository to read releases from [default:
+          https://bitbucket.org/einsteintoolkit/manifest.git]
+      --trace
+          Print every shell command that cactup runs to stderr
+      --risky-allow-untrusted-artifacts
+          Accept untrusted and unreviewed code without asking
+      --no-validate-certs
+          Skip all HTTPS certificate validation
+
+Run `cactup <command> --help` for the options of a command.
+Documentation: https://max-morris.github.io/Cactup
