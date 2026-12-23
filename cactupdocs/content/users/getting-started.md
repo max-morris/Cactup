@@ -56,7 +56,7 @@ cactup install
 Or install a specific release with minimal prompts:
 
 ```sh
-cactup install ET_2025_05 --silent
+cactup install ET_2025_05_v0 --silent
 ```
 
 To install the thornlist at the tip of the manifest's `master` branch — newer
@@ -69,7 +69,7 @@ cactup install master --alias et-master --silent
 You can also customize the install location and symlink:
 
 ```sh
-cactup install ET_2025_05 --alias myrelease \
+cactup install ET_2025_05_v0 --alias myrelease \
   --install-prefix /opt/cactus \
   --symlink-prefix ~/bin --symlink-name cactus
 ```

@@ -188,6 +188,9 @@ fn text_wraps_at_spaces_with_its_indent() {
     assert_eq!(wrap("", 3, 2), "");
 }
 
+/// The commands with subcommands that do something by themselves.
+const RUNS_BY_ITSELF: [&str; 2] = ["build", "knob"];
+
 /// `-h`, `--help`, `help X` and a bare parent command show the same page.
 #[test]
 fn every_way_to_help_shows_the_page() {
@@ -197,9 +200,10 @@ fn every_way_to_help_shows_the_page() {
         if !path.is_empty() {
             assert_eq!(output(&format!("help {path}")), long, "help {path}");
         }
-        // `build` and `knob` do something by themselves.
-        if !["build", "knob"].contains(&path.as_str()) {
-            let bare = outcome_at(100, &path);
+        if !RUNS_BY_ITSELF.contains(&path.as_str()) {
+            let words = std::iter::once("cactup").chain(path.split_whitespace());
+            let bare = decorated(Args::command(), 100).try_get_matches_from(words).err();
+            let bare = bare.unwrap_or_else(|| panic!("`cactup {path}` runs by itself; add it to RUNS_BY_ITSELF"));
             assert_eq!(bare.exit_code(), 2, "{path}");
             assert_eq!(bare.to_string(), output(&format!("{path} -h")), "{path}");
         }

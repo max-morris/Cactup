@@ -2,6 +2,10 @@ Manage configs
 
 Usage: cactup config <verb> [config] [options]
 
+Examples:
+  cactup build myconfig       Create the config "myconfig" and build it
+  cactup config use myconfig  Make "myconfig" the active config
+
 Common commands:
   list    List configs
   show    Show a config

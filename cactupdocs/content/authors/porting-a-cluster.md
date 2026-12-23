@@ -615,7 +615,7 @@ cactup --hostname login3.myclu.edu machine show   # Try other hostnames
 Install a release on your cluster:
 
 ```sh
-cactup install ET_2025_05 --silent
+cactup install ET_2025_05_v0 --silent
 ```
 
 Build a test config:
