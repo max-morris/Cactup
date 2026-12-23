@@ -1192,6 +1192,21 @@ mod tests {
         drop(inst.locked().unwrap());
     }
 
+    /// Older versions of cactup lock by these names: under another one, the
+    /// two would change an installation at the same time.
+    #[test]
+    fn the_state_locks_keep_their_file_names() {
+        let (_dir, inst) = inst();
+        for (which, name) in [(StateLock::Fetch, ".cactup-fetch.lock"), (StateLock::Install, ".cactup-install.lock")] {
+            let file = inst.home().join(".cactup").join(name);
+            let lock = inst.lock_state(which).unwrap();
+            assert!(file.is_file(), "{name} is not there while it is held");
+            assert!(inst.try_lock_state(which).unwrap().is_none(), "{name} is taken twice");
+            drop(lock);
+            assert!(!file.exists(), "{name} outlives its lock");
+        }
+    }
+
     #[test]
     fn is_live_thornlist_tolerates_both_recorded_forms() {
         let (_dir, inst) = inst();

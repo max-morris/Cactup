@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 /// The places a fetch reads and writes. Got from
 /// [`Installation::site`](crate::installation::Installation::site): the
-/// layout itself is known there. Everything named by a thornlist goes through
-/// [`Site::target`], [`Site::tree`] or [`Site::repos`]; nothing else joins a
-/// list's names to a directory.
+/// layout itself is known there. A `!TARGET` and a list's `!DEFINE ROOT` become
+/// a directory only here ([`Site::target`], [`Site::tree`], [`Site::repos`])
+/// and in the link pass, which resolves [`Site::base`] once for all targets.
+/// Who has the Cactus root itself joins `repos/` or `arrangements/` to that.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Site {
     /// What the targets of a thornlist are relative to: each starts with the
