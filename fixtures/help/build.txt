@@ -4,8 +4,8 @@ Usage: cactup build [config] [options]
        cactup build <verb> [config] [options]
 
 Examples:
-  cactup build myconfig --flavor debug  Build "myconfig" with the flavor "debug"
-  cactup build log myconfig -f          Follow its newest build
+  cactup build myconfig --debug  Build "myconfig" with debugging
+  cactup build log myconfig -f   Follow its newest build
 
 Common commands:
   list    List builds

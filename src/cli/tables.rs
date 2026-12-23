@@ -29,6 +29,7 @@ pub const USAGE: &[(&[&str], &[&str])] = &[
         &["cactup claims override <verb> [arguments] [options]", "cactup claims override --remove <key>"],
     ),
     (&["config"], &["cactup config <verb> [config] [options]"]),
+    (&["inst"], &["cactup inst <verb> [name] [options]"]),
     (&["knob"], &["cactup knob [name] [value] [options]", "cactup knob <verb> <name>"]),
     (&["machine"], &["cactup machine <verb> [machine] [options]"]),
     (&["sim"], &["cactup sim <verb> [simulation] [options]"]),
@@ -48,7 +49,7 @@ pub const EXAMPLES: &[(&[&str], &[(&str, &str)])] = &[
     (
         &["build"],
         &[
-            ("cactup build myconfig --flavor debug", "Build \"myconfig\" with the flavor \"debug\""),
+            ("cactup build myconfig --debug", "Build \"myconfig\" with debugging"),
             ("cactup build log myconfig -f", "Follow its newest build"),
         ],
     ),
@@ -70,7 +71,7 @@ pub const EXAMPLES: &[(&[&str], &[(&str, &str)])] = &[
         &["test"],
         &[
             ("cactup test run", "Run every test of the active config"),
-            ("cactup test submit McLachlan/ML_BSSN", "Submit the tests of one thorn"),
+            ("cactup test submit McLachlan/ML_BSSN_Test", "Submit the tests of one thorn"),
         ],
     ),
 ];

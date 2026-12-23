@@ -1,6 +1,6 @@
 Manage installations
 
-Usage: cactup inst <verb> [arguments] [options]
+Usage: cactup inst <verb> [name] [options]
 
 Examples:
   cactup inst use ET_2026_05  Make "ET_2026_05" the active installation
