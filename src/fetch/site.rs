@@ -130,7 +130,7 @@ mod tests {
         assert_eq!(site.tree("My/Tree"), site.root());
         assert_eq!(site.fetch_state_path(), inst.fetch_state_path());
         assert_eq!(site.cow().unwrap().source(), Some(Path::new("/src/et")));
-        assert_eq!(Cow::at(tmp.path()).unwrap().source(), Some(Path::new("/src/et")));
+        assert_eq!(Cow::at(&inst).unwrap().source(), Some(Path::new("/src/et")));
     }
 
     /// The record of an installation that cannot be read is an error, never a

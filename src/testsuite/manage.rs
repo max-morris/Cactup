@@ -79,7 +79,7 @@ pub fn list(ctx: &Ctx, long: bool, all: bool) -> Res<()> {
         let db = ctx.db.read()?;
         db.installations
             .values()
-            .map(|i| Installation::new(i.alias.clone(), i.path.clone()))
+            .map(Installation::of)
             .collect()
     } else {
         vec![Installation::resolve(ctx)?]

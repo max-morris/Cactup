@@ -54,7 +54,7 @@ pub fn dispatch(ctx: &Ctx) -> Res<()> {
         }
         // A symbolic copy reads its source's files (`inst cp -s`).
         if let Some(source) = &installation.copied_from
-            && crate::installation::Installation::new(&installation.alias, &installation.path)
+            && crate::installation::Installation::of(installation)
                 .meta()
                 .is_ok_and(|m| m.linked_to.is_some())
         {
@@ -65,7 +65,7 @@ pub fn dispatch(ctx: &Ctx) -> Res<()> {
         }
         println!();
         if ctx.globals.verbose {
-            println!("\t Path: {}", installation.path);
+            println!("\t Path: {}", crate::installation::Installation::of(installation).shown_path().display());
         }
     }
 

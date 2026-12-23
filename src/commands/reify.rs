@@ -11,7 +11,7 @@
 use super::copy::lock_fetches;
 use super::Ctx;
 use crate::cow::{Cow, Reified};
-use crate::installation::{Installation, LEGACY_THORNLIST, SOURCE_THORNLIST};
+use crate::installation::Installation;
 use crate::lock::LinkLock;
 use crate::Res;
 use anyhow::{anyhow, bail, Context};
@@ -26,19 +26,20 @@ pub fn dispatch(ctx: &Ctx, alias: &str, paths: &[PathBuf]) -> Res<()> {
         bail!("No installation named \"{alias}\" (see `cactup list`)");
     };
     drop(db);
-    let inst = Installation::new(alias, &entry.path);
+    let inst = Installation::of(&entry);
     let Some(source) = inst.meta()?.linked_to else {
         println!("{alias} is not a symbolic copy.");
         return Ok(());
     };
-    let source_name = entry.copied_from.clone().unwrap_or_else(|| source.display().to_string());
+    let source_inst = Installation::at(&source);
+    let source_name = entry.copied_from.clone().unwrap_or_else(|| source_inst.shown_path().display().to_string());
 
     // Nothing may rewrite either tree meanwhile: a refetch here would write
     // through links not yet replaced, one there would change what is copied.
     fs::create_dir_all(inst.cactup_dir())
         .with_context(|| format!("Failed to create '{}'", inst.cactup_dir().display()))?;
     let _own = LinkLock::acquire(&inst.fetch_lock_path())?.with_heartbeat();
-    let _sources = lock_fetches(&Installation::new("", &source))?;
+    let _sources = lock_fetches(&source_inst)?;
 
     let units = match paths {
         [] => whole(&inst)?,
@@ -88,7 +89,7 @@ fn whole(inst: &Installation) -> Res<Vec<PathBuf>> {
             }
         }
     }
-    units.extend([inst.root.join("imports"), inst.root.join(SOURCE_THORNLIST), inst.root.join(LEGACY_THORNLIST)]);
+    units.extend([inst.imports_dir(), inst.source_thornlist(), inst.legacy_source_thornlist()]);
     units.sort();
     Ok(units)
 }
@@ -112,7 +113,7 @@ fn inside(inst: &Installation, path: &Path) -> Res<PathBuf> {
     let resolved = fs::canonicalize(parent)
         .with_context(|| format!("Failed to resolve '{}'", parent.display()))?
         .join(given.file_name().unwrap_or_default());
-    let home = fs::canonicalize(&inst.root).with_context(|| format!("Failed to resolve '{}'", inst.root.display()))?;
+    let home = fs::canonicalize(inst.home()).with_context(|| format!("Failed to resolve '{}'", inst.home().display()))?;
     if !resolved.starts_with(&home) || resolved == home {
         bail!("'{}' is not in installation {}", given.display(), inst.alias);
     }

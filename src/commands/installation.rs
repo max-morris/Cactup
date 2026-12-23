@@ -185,7 +185,7 @@ pub(crate) fn show_installation(ctx: &Ctx, alias: Option<String>) -> Res<()> {
         bail!("No installation named \"{alias}\" (see `cactup list`)");
     };
     let active = database.active_installation.as_deref() == Some(&alias);
-    let inst = Installation::new(entry.alias.clone(), &entry.path);
+    let inst = Installation::of(entry);
     // Lenient: the registry's view above is still worth showing when
     // installation.toml cannot be read. Except a newer cactup's file: that
     // is not "no homes, no packages" but "upgrade cactup", so say that.
@@ -229,11 +229,11 @@ pub(crate) fn show_installation(ctx: &Ctx, alias: Option<String>) -> Res<()> {
     }
     match (&entry.copied_from, meta.as_ref().and_then(|m| m.linked_to.as_ref())) {
         (Some(source), Some(_)) => println!("  copied from:  {source} (symbolic)"),
-        (None, Some(home)) => println!("  linked to:    {}", home.display()),
+        (None, Some(home)) => println!("  linked to:    {}", Installation::at(home).shown_path().display()),
         (Some(source), None) => println!("  copied from:  {source}"),
         (None, None) => {}
     }
-    let dependents = super::copy::dependents(&database, &inst.root);
+    let dependents = super::copy::dependents(&database, &inst);
     if !dependents.is_empty() {
         println!("  symbolic copies: {}", dependents.join(", "));
     }
@@ -253,7 +253,7 @@ pub(crate) fn show_installation(ctx: &Ctx, alias: Option<String>) -> Res<()> {
             Tone::Plain => println!("{line}"),
         }
     }
-    println!("  path:         {}", entry.path);
+    println!("  path:         {}", inst.shown_path().display());
 
     if let Some(meta) = meta {
         match &meta.active_config {

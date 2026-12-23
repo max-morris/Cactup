@@ -6,16 +6,16 @@ use crate::Res;
 use colored::Colorize;
 
 pub fn dispatch(ctx: &Ctx, alias: String) -> Res<()> {
-    let path = ctx.db.update(|database| {
+    let inst = ctx.db.update(|database| {
         let Some(entry) = database.installations.get(&alias) else {
             return Ok(None);
         };
-        let path = entry.path.clone();
+        let inst = Installation::of(entry);
         database.active_installation = Some(alias.clone());
-        Ok(Some(path))
+        Ok(Some(inst))
     })?;
 
-    let Some(path) = path else {
+    let Some(inst) = inst else {
         println!("{}", format!("There is no installation named {}.", alias.bold()).bright_red());
         return Ok(());
     };
@@ -24,7 +24,6 @@ pub fn dispatch(ctx: &Ctx, alias: String) -> Res<()> {
     // Backfill (§8.1, §11.5): an installation whose installation.toml predates
     // the sim-home/test-home keys gets them fixed now, from the machine's
     // [paths] — the hook the sim_home()/test_home() error messages point at.
-    let inst = Installation::new(&alias, path);
     // The same idea for the §3.2 thornlist names: `use` is the other place an
     // installation from an older cactup gets picked up, and it may be picked up
     // here before any command that goes through `Installation::resolve`.

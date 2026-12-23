@@ -92,10 +92,10 @@ pub fn dispatch(ctx: &Ctx, args: RefetchArgs) -> Res<()> {
     };
     // A symbolic copy reads its source's files, which must hold still while
     // they are copied in (`crate::cow`).
-    let cow = crate::cow::Cow::at(&inst.root)?;
+    let cow = crate::cow::Cow::at(&inst)?;
     let site = inst.site()?;
     let _source_locks = match cow.source() {
-        Some(source) if !args.dry_run => super::copy::lock_fetches(&Installation::new("", source))?,
+        Some(source) if !args.dry_run => super::copy::lock_fetches(&Installation::at(source))?,
         _ => Vec::new(),
     };
     if !args.dry_run {
@@ -185,7 +185,7 @@ pub fn dispatch(ctx: &Ctx, args: RefetchArgs) -> Res<()> {
         bail!(
             "Refusing to replace a hand-edited thornlist.\nPass --replace-thornlist or -f to save it to '{}' \
              and overwrite it.",
-            inst.cactup_dir().join("thornlists").display()
+            inst.saved_thornlists_dir().display()
         );
     }
 
@@ -1314,14 +1314,9 @@ fn backup_dirty(
     Ok(Some(root))
 }
 
-/// Where a pruned repo waits to be deleted: `<installation>/.cactup/pruning/`.
-fn pruning_dir(inst: &Installation) -> PathBuf {
-    inst.cactup_dir().join("pruning")
-}
-
 /// Delete a pruned repo so that Ctrl-C can stop it at any point. Deleting a
 /// whole repo is one unlink per file, seconds on NFS, so it is first renamed
-/// out of `repos/` into [`pruning_dir`] (one atomic step: from then on the repo
+/// out of `repos/` into [`Installation::pruning_dir`] (one atomic step: from then on the repo
 /// is gone from the tree), then deleted there, checking for Ctrl-C per entry.
 /// An interrupted deletion leaves the remainder in the pruning directory for
 /// the next `--prune` to finish ([`finish_interrupted_prunes`]). When the
@@ -1331,7 +1326,7 @@ fn remove_pruned_repo(inst: &Installation, repo: &str, dir: &Path) -> Res<()> {
 }
 
 fn remove_pruned_repo_until(inst: &Installation, repo: &str, dir: &Path, stop: &AtomicBool) -> Res<()> {
-    let pruning = pruning_dir(inst);
+    let pruning = inst.pruning_dir();
     let aside = pruning.join(format!("{repo}.{}", std::process::id()));
     let target = match fs::create_dir_all(&pruning).and_then(|()| fs::rename(dir, &aside)) {
         Ok(()) => aside,
@@ -1353,9 +1348,9 @@ fn remove_pruned_repo_until(inst: &Installation, repo: &str, dir: &Path, stop: &
     })
 }
 
-/// Finish deleting what an interrupted `--prune` left in [`pruning_dir`].
+/// Finish deleting what an interrupted `--prune` left in [`Installation::pruning_dir`].
 fn finish_interrupted_prunes(inst: &Installation) -> Res<()> {
-    let pruning = pruning_dir(inst);
+    let pruning = inst.pruning_dir();
     let Ok(entries) = fs::read_dir(&pruning) else { return Ok(()) };
     for entry in entries {
         let path = entry?.path();
@@ -1404,11 +1399,11 @@ fn copy_tree(from: &Path, to: &Path) -> Res<()> {
     Ok(())
 }
 
-/// Snapshot the live thornlist to `<root>/.cactup/thornlists/<ts>.th` before
+/// Snapshot the live thornlist to `<ts>.th` among the saved ones before
 /// an explicit source overwrites it.
 fn snapshot_live(inst: &Installation, live: &Path) -> Res<()> {
     let Ok(bytes) = fs::read(live) else { return Ok(()) };
-    let dir = inst.cactup_dir().join("thornlists");
+    let dir = inst.saved_thornlists_dir();
     fs::create_dir_all(&dir).with_context(|| format!("Failed to create '{}'", dir.display()))?;
     let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S");
     let path = dir.join(format!("{ts}.th"));
@@ -1658,17 +1653,17 @@ mod tests {
         let err = remove_pruned_repo_until(&inst, "Orphan", &repo, &STOP).unwrap_err();
         assert!(err.to_string().contains("finishes deleting it"), "{err}");
         assert!(!repo.exists(), "the repo leaves the tree at once");
-        assert_eq!(fs::read_dir(pruning_dir(&inst)).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(inst.pruning_dir()).unwrap().count(), 1);
 
         finish_interrupted_prunes(&inst).unwrap();
-        assert_eq!(fs::read_dir(pruning_dir(&inst)).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(inst.pruning_dir()).unwrap().count(), 0);
 
         // Uninterrupted: gone, nothing left behind.
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::write(repo.join("src/g.c"), "y").unwrap();
         remove_pruned_repo_until(&inst, "Orphan", &repo, &GO).unwrap();
         assert!(!repo.exists());
-        assert_eq!(fs::read_dir(pruning_dir(&inst)).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(inst.pruning_dir()).unwrap().count(), 0);
     }
 
     /// A pair cactup once appended to an orphan's `.git/info/exclude` for a

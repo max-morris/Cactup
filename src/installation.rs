@@ -570,12 +570,16 @@ pub(crate) fn frozen_site(install_root: &Path, cactus_root: &Path) -> Site {
 }
 
 /// One Cactus installation on disk.
+///
+/// The one place that knows its layout: where the source tree is, and each
+/// piece of state that cactup keeps about it. Everything else asks here (the
+/// fetch layer through [`Installation::site`]) and joins no name of its own
+/// to [`Installation::home`].
+#[derive(Clone)]
 pub struct Installation {
     pub alias: String,
-    /// The installation home (contains `.cactup/` and the source tree, whose
-    /// directory name is the thornlist's `!DEFINE ROOT` — see
-    /// [`Installation::cactus_root`], not a literal `Cactus/`).
-    pub root: PathBuf,
+    /// See [`Installation::home`].
+    home: PathBuf,
     /// The recorded `!DEFINE ROOT` directory name, lazily read from
     /// installation.toml at most once per `Installation` value. `OnceLock`
     /// (not `OnceCell`): an `&Installation` is shared across
@@ -587,7 +591,7 @@ impl Installation {
     /// The installation `alias` at `home`, the `path` of its database entry.
     /// Reads nothing.
     pub fn new(alias: impl Into<String>, home: impl Into<PathBuf>) -> Installation {
-        Installation { alias: alias.into(), root: home.into(), root_dir: std::sync::OnceLock::new() }
+        Installation { alias: alias.into(), home: home.into(), root_dir: std::sync::OnceLock::new() }
     }
 
     /// The installation of a database entry.
@@ -652,6 +656,19 @@ impl Installation {
         Ok(self.root_dir.get_or_init(|| root_dir))
     }
 
+    /// The installation home: the directory registered in the database, which
+    /// holds the source tree and `.cactup/` (§3.2). Only for the commands that
+    /// make, move, compare or remove that directory itself (`cp`, `delete`,
+    /// `reify`): everything in it has a method of its own here.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// The path by which cactup tells the user where this installation is.
+    pub fn shown_path(&self) -> PathBuf {
+        self.home.clone()
+    }
+
     /// Where the fetch layer puts and finds this installation's files.
     /// Fails when installation.toml cannot be read (see `root_dir_name`).
     pub fn site(&self) -> Res<Site> {
@@ -662,13 +679,13 @@ impl Installation {
     /// `!DEFINE ROOT` is `root_dir`, for `install`: installation.toml, which
     /// will say so, is not written yet. Reads nothing.
     pub fn site_for(&self, root_dir: &str) -> Site {
-        Site::new(self.root.clone(), self.root.join(root_dir), self.cactup_dir())
+        Site::new(self.home.clone(), self.home.join(root_dir), self.cactup_dir())
     }
 
     /// The `install-root` frozen by a build attempt (`BuildMeta`), from which
     /// [`frozen_site`] makes the job's [`Site`].
     pub fn frozen_install_root(&self) -> PathBuf {
-        self.root.clone()
+        self.home.clone()
     }
 
     /// The Cactus source root of this installation: the tree of the
@@ -703,12 +720,12 @@ impl Installation {
     /// The installation's pristine as-fetched thornlist ([`SOURCE_THORNLIST`])
     /// — the canonical path, and the one to *write*.
     pub fn source_thornlist(&self) -> PathBuf {
-        self.root.join(SOURCE_THORNLIST)
+        self.home.join(SOURCE_THORNLIST)
     }
 
     /// The pristine copy under its pre-rename name ([`LEGACY_THORNLIST`]).
     pub fn legacy_source_thornlist(&self) -> PathBuf {
-        self.root.join(LEGACY_THORNLIST)
+        self.home.join(LEGACY_THORNLIST)
     }
 
     /// The pristine copy to *read*, with the same pre-rename fallback as
@@ -809,7 +826,22 @@ impl Installation {
     }
 
     pub fn cactup_dir(&self) -> PathBuf {
-        self.root.join(".cactup")
+        self.home.join(".cactup")
+    }
+
+    /// The thornlists and parfiles taken from `.sim` files (`cactup import`).
+    pub fn imports_dir(&self) -> PathBuf {
+        self.home.join("imports")
+    }
+
+    /// The live thornlists that a refetch replaced.
+    pub fn saved_thornlists_dir(&self) -> PathBuf {
+        self.cactup_dir().join("thornlists")
+    }
+
+    /// Where a pruned repo waits to be deleted.
+    pub fn pruning_dir(&self) -> PathBuf {
+        self.cactup_dir().join("pruning")
     }
 
     /// The record of what cactup fetched ([`FetchState`]).
@@ -1675,20 +1707,20 @@ mod tests {
         let (_dir, inst) = inst();
         std::fs::create_dir_all(inst.cactup_dir()).unwrap();
         std::fs::write(inst.meta_path(), "root-dir = \"Something\"\n").unwrap();
-        assert_eq!(inst.cactus_root().unwrap(), inst.root.join("Something"));
+        assert_eq!(inst.cactus_root().unwrap(), inst.home().join("Something"));
     }
 
     #[test]
     fn cactus_root_defaults_to_cactus_when_unrecorded() {
         // No installation.toml at all.
         let (_dir, no_meta) = inst();
-        assert_eq!(no_meta.cactus_root().unwrap(), no_meta.root.join(DEFAULT_ROOT_DIR));
+        assert_eq!(no_meta.cactus_root().unwrap(), no_meta.home().join(DEFAULT_ROOT_DIR));
 
         // installation.toml exists but omits root-dir.
         let (_dir2, no_root_field) = inst();
         std::fs::create_dir_all(no_root_field.cactup_dir()).unwrap();
         std::fs::write(no_root_field.meta_path(), "schema = 1\n").unwrap();
-        assert_eq!(no_root_field.cactus_root().unwrap(), no_root_field.root.join(DEFAULT_ROOT_DIR));
+        assert_eq!(no_root_field.cactus_root().unwrap(), no_root_field.home().join(DEFAULT_ROOT_DIR));
     }
 
     #[test]
@@ -1768,7 +1800,7 @@ mod tests {
         std::fs::create_dir_all(inst.cactup_dir()).unwrap();
         std::fs::write(inst.meta_path(), "root-dir = \"MyTree\"\n").unwrap();
 
-        let root = inst.root.join("MyTree");
+        let root = inst.home().join("MyTree");
         assert_eq!(inst.cactus_root().unwrap(), root);
         assert_eq!(inst.live_thornlist().unwrap(), root.join("thornlists").join(LIVE_THORNLIST));
         let legacy = root.join("thornlists").join(LEGACY_THORNLIST);
@@ -1777,7 +1809,7 @@ mod tests {
 
         // The pristine as-fetched copy lives at the installation home, NOT
         // inside the source tree — an easy asymmetry to break by accident.
-        assert_eq!(inst.source_thornlist(), inst.root.join(SOURCE_THORNLIST));
+        assert_eq!(inst.source_thornlist(), inst.home().join(SOURCE_THORNLIST));
 
         assert!(inst.is_live_thornlist(&inst.live_thornlist().unwrap().display().to_string()).unwrap());
     }
@@ -1805,7 +1837,7 @@ mod tests {
         let generic = mdb.load("generic").unwrap();
         let meta = inst.ensure_meta(&generic, &Database::new(), None).unwrap();
         assert!(meta.root_dir.is_none());
-        assert_eq!(inst.cactus_root().unwrap(), inst.root.join(DEFAULT_ROOT_DIR));
+        assert_eq!(inst.cactus_root().unwrap(), inst.home().join(DEFAULT_ROOT_DIR));
     }
 
     /// [`Installation::migrate_thornlist_names`] must move the legacy files
@@ -1818,13 +1850,13 @@ mod tests {
         legacy_layout(&inst);
 
         assert!(inst.migrate_thornlist_names().unwrap());
-        let root = inst.root.join("MyTree");
+        let root = inst.home().join("MyTree");
         let live = inst.live_thornlist().unwrap();
         assert!(live.starts_with(&root), "{}", live.display());
         assert_eq!(std::fs::read_to_string(inst.live_thornlist().unwrap()).unwrap(), "A/B\nC/D\n");
         assert!(!inst.legacy_live_thornlist().unwrap().exists());
         // Never under the historical default name.
-        assert!(!inst.root.join(DEFAULT_ROOT_DIR).exists());
+        assert!(!inst.home().join(DEFAULT_ROOT_DIR).exists());
     }
 
     #[test]
@@ -1838,7 +1870,7 @@ mod tests {
 
         let meta = inst.ensure_meta(&mel5, &Database::new(), Some("Foo")).unwrap();
         assert_eq!(meta.root_dir.as_deref(), Some("Foo"));
-        assert_eq!(inst.cactus_root().unwrap(), inst.root.join("Foo"));
+        assert_eq!(inst.cactus_root().unwrap(), inst.home().join("Foo"));
 
         // Fixed at install time: a later ensure with a different root dir
         // changes nothing.

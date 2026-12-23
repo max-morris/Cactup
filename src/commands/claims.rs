@@ -388,7 +388,7 @@ pub(crate) fn warn_problems(ctx: &Ctx, inst: &Installation) -> Vec<String> {
     let said = match Client::for_command(ctx).and_then(|c| Ok((c, inst.meta()?))) {
         Ok((client, meta)) => {
             let client = client.stopped_by(&WARN_STOP).with_timeout(WARN_REQUEST);
-            warn_lines(bounded_check(client, Installation::new(inst.alias.clone(), inst.root.clone()), meta))
+            warn_lines(bounded_check(client, inst.clone(), meta))
         }
         Err(e) => vec![did_not_check(&e)],
     };

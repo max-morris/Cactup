@@ -1170,7 +1170,7 @@ pub fn dispatch(ctx: &Ctx, specs: &[String], flags: &AddFlags) -> Res<()> {
     confirm_untrusted(&plan, ctx.globals.risky_allow_untrusted_artifacts, how.interactive)?;
 
     #[cfg(test)]
-    AFTER_PROMPT.with(|h| h.get().map(|h| h(&start.inst.root)));
+    AFTER_PROMPT.with(|h| h.get().map(|h| h(start.inst.home())));
     let locked = start.inst.locked()?;
     let _source_locks = super::copy::lock_sources(ctx, &start.inst)?;
     let mut meta = start.recheck(&locked)?;
@@ -1248,7 +1248,7 @@ pub fn dispatch(ctx: &Ctx, specs: &[String], flags: &AddFlags) -> Res<()> {
         bail!("Interrupted");
     }
     let live_path = &start.live_path;
-    crate::cow::Cow::at(&inst.root)?.before_replace(live_path)?;
+    crate::cow::Cow::at(inst)?.before_replace(live_path)?;
     std::fs::write(live_path, &composed).with_context(|| format!("Failed to write '{}'", live_path.display()))?;
     // The list is written: what it drops stays dropped, whatever follows.
     let unplacing = undo.commit();
@@ -2083,7 +2083,7 @@ pub fn remove(ctx: &Ctx, packages: &[String], flags: &RemoveFlags) -> Res<()> {
         bail!("Interrupted");
     }
     let live_path = &start.live_path;
-    crate::cow::Cow::at(&inst.root)?.before_replace(live_path)?;
+    crate::cow::Cow::at(inst)?.before_replace(live_path)?;
     std::fs::write(live_path, &composed).with_context(|| format!("Failed to write '{}'", live_path.display()))?;
     // The list is written: what it drops stays dropped, whatever follows.
     let unplacing = undo.commit();
@@ -3095,7 +3095,7 @@ mod tests {
         }
 
         fn kadath_dir(&self) -> std::path::PathBuf {
-            self.inst.root.join("Cactus/repos/KadathThorn")
+            self.inst.home().join("Cactus/repos/KadathThorn")
         }
 
         fn exclude(&self) -> String {
@@ -3120,7 +3120,7 @@ mod tests {
         let it = Installed::new("src/fuka", &base, &["Other"]);
         let link = it.kadath_dir().join("src/fuka");
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-        std::fs::write(it.inst.root.join("Cactus/repos/Other/Oth/Thorn/interface.ccl"), "edited\n").unwrap();
+        std::fs::write(it.inst.home().join("Cactus/repos/Other/Oth/Thorn/interface.ccl"), "edited\n").unwrap();
 
         let err = format!("{:#}", remove(&it.ctx, &["et/kadaththorn".to_owned()], &NO_DEPS).unwrap_err());
         assert!(err.contains("is still added"), "{err}");
@@ -3142,7 +3142,7 @@ mod tests {
         let after = std::fs::read_to_string(&exclude).unwrap();
         assert!(!after.contains("/src/fuka") && !after.contains("cactup placed"), "{after}");
         assert_eq!(after, before.replace(&format!("{}\n/src/fuka\n", crate::fetch::library::EXCLUDE_COMMENT), ""));
-        assert!(it.inst.root.join("Cactus/repos/fuka/src/a.cpp").is_file(), "the clone stays for prune");
+        assert!(it.inst.home().join("Cactus/repos/fuka/src/a.cpp").is_file(), "the clone stays for prune");
         assert!(it.inst.meta().unwrap().added.is_empty());
     }
 
@@ -3427,7 +3427,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let it = Installed::new("src/fuka", "", &[]);
         // An interrupted prune's leftover that cannot be deleted.
-        let stuck = it.inst.root.join(".cactup/pruning/old.1/locked");
+        let stuck = it.inst.home().join(".cactup/pruning/old.1/locked");
         std::fs::create_dir_all(&stuck).unwrap();
         std::fs::write(stuck.join("f"), "x").unwrap();
         std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
