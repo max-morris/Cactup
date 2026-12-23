@@ -11,8 +11,7 @@
 use super::copy::lock_fetches;
 use super::Ctx;
 use crate::cow::{Cow, Reified};
-use crate::installation::Installation;
-use crate::lock::LinkLock;
+use crate::installation::{Installation, StateLock};
 use crate::Res;
 use anyhow::{anyhow, bail, Context};
 use colored::Colorize;
@@ -36,9 +35,7 @@ pub fn dispatch(ctx: &Ctx, alias: &str, paths: &[PathBuf]) -> Res<()> {
 
     // Nothing may rewrite either tree meanwhile: a refetch here would write
     // through links not yet replaced, one there would change what is copied.
-    fs::create_dir_all(inst.cactup_dir())
-        .with_context(|| format!("Failed to create '{}'", inst.cactup_dir().display()))?;
-    let _own = LinkLock::acquire(&inst.fetch_lock_path())?.with_heartbeat();
+    let _own = inst.lock_state(StateLock::Fetch)?.with_heartbeat();
     let _sources = lock_fetches(&source_inst)?;
 
     let units = match paths {

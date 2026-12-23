@@ -569,6 +569,17 @@ pub(crate) fn frozen_site(install_root: &Path, cactus_root: &Path) -> Site {
     Site::new(install_root.to_owned(), cactus_root.to_owned(), Installation::at(install_root).cactup_dir())
 }
 
+/// The locks on an installation's state ([`Installation::lock_state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateLock {
+    /// §2.3 item 5: held for a mutation of installation.toml or a registry
+    /// ([`Installation::locked`]).
+    Install,
+    /// §2.3 item 6: held by whatever rewrites the source tree's repos
+    /// (`installation refetch`), and by `installation cp` while it reads them.
+    Fetch,
+}
+
 /// One Cactus installation on disk.
 ///
 /// The one place that knows its layout: where the source tree is, and each
@@ -855,11 +866,26 @@ impl Installation {
         FetchState::read_at(&self.fetch_state_path())
     }
 
-    /// The fetch lock (§2.3 item 6): held by whatever rewrites the source
-    /// tree's repos (`installation refetch`), and by `installation cp` while
-    /// it reads them.
-    pub fn fetch_lock_path(&self) -> PathBuf {
-        self.cactup_dir().join(".cactup-fetch.lock")
+    /// Where the lock `which` is, its directory made if missing.
+    fn state_lock_path(&self, which: StateLock) -> Res<PathBuf> {
+        let dir = self.cactup_dir();
+        std::fs::create_dir_all(&dir).with_context(|| format!("Failed to create '{}'", dir.display()))?;
+        Ok(dir.join(match which {
+            StateLock::Install => ".cactup-install.lock",
+            StateLock::Fetch => ".cactup-fetch.lock",
+        }))
+    }
+
+    /// Take the lock `which`, or fail naming its holder. Every lock on this
+    /// installation's state is taken here or in
+    /// [`Installation::try_lock_state`].
+    pub fn lock_state(&self, which: StateLock) -> Res<LinkLock> {
+        LinkLock::acquire(&self.state_lock_path(which)?)
+    }
+
+    /// [`Installation::lock_state`], `None` when another process holds it.
+    pub fn try_lock_state(&self, which: StateLock) -> Res<Option<LinkLock>> {
+        LinkLock::try_acquire(&self.state_lock_path(which)?)
     }
 
     pub(crate) fn meta_path(&self) -> PathBuf {
@@ -891,9 +917,7 @@ impl Installation {
     /// the guard for the whole compound operation; do NOT nest `locked()`
     /// calls (the lock is not reentrant).
     pub fn locked(&self) -> Res<LockedInstallation<'_>> {
-        std::fs::create_dir_all(self.cactup_dir())
-            .with_context(|| format!("Failed to create '{}'", self.cactup_dir().display()))?;
-        let lock = LinkLock::acquire(&self.cactup_dir().join(".cactup-install.lock"))?;
+        let lock = self.lock_state(StateLock::Install)?;
         Ok(LockedInstallation { inst: self, _lock: lock })
     }
 
