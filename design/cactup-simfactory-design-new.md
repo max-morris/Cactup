@@ -4698,35 +4698,30 @@ stderr and shows that restart's log from the default paths; neither falls back
 to another restart.
 
 **Following a run.** `sim log`, `build log` and `test log` share `src/tail/`.
-Without a flag they print the last 100 lines of both files. `-o` and `-e`, and
-`-f` where stdout is not a terminal, stream until the run is over, and return
-after its last output; Ctrl-C ends them as a success. The TUI (`-f` on a
-terminal) stays until it is left. A run whose `running.lock` is held is
-streamed from its last 100 lines on. Any other is printed whole first, before
-anything is asked: it has most likely ended, and what searches the pipe must
-see all of it. Then, whenever the output is quiet, at most every 5 s, the
-record is read again and judged (`RunRecord::has_ended`):
+Without a flag they print the last 100 lines of both files; the TUI (`-f` on a
+terminal) stays until it is left. `-o`, `-e` and a piped `-f` stream until the
+run is over or Ctrl-C (a success). They start at the last 100 lines of a live
+run, and at the top of any other, so that a pipe never searches a fragment;
+live is a fresh heartbeat or a job listed as running, before the recorded end.
+While the output is quiet they look at the run every 5 s, every 60 s while its
+job is queued (`RunRecord::look`, `Watch`):
 
-1. `running.lock` held: not over, and nothing else is asked.
-2. No job to ask about (a foreground run, or a pid of another host): over once
-   it started or recorded its end, since a run holds the lock from before it
-   records its start until it is done. The heartbeat has no say.
-3. End recorded (a restart's `terminated`, a build's `outcome`, a test run's
-   `finished`): over, unless the scheduler lists the job in a state that its
-   patterns read, asked only where it may have been requeued (§10). Such a job
-   is leaving the queue or was queued again, and is asked about again. No
-   answer, for whatever reason, is the end, with a note.
-4. End not recorded: over once the scheduler does not know the job and the run
-   either never started or has a stale heartbeat (the reaper's rule, §8.3;
-   where job ids are pids the heartbeat has no say). No answer (a failed query,
-   an unreadable record, a job of another machine, a host claimed by several
-   machines) is no end: that is said on stderr once, and the run is followed.
+- **No job** (a foreground run, a pid of another host): over once it recorded
+  its end, or started and its `running.lock` is free.
+- **A job** is the scheduler's to judge; its lock is ignored, since a killed
+  job leaves it. Without a recorded end and with a heartbeat younger than 300 s
+  it is live, and with a recorded end that no requeue can follow (§10) over;
+  neither is asked about. Otherwise it is over once two looks in a row find the
+  scheduler not to know it. Listed, it is not over; but after the recorded end
+  a state that no pattern reads holds it for at most 60 s (Torque copies the
+  output back in `E`, and may list `C` for hours).
+- **Cannot be asked** (no answer, no `unknown-job-pattern`, another machine's
+  job, a host claimed by several machines, an unreadable record): over with a
+  recorded end, followed without one; said on stderr once.
 
-This host's machine is looked up only when there is a job to ask about, and
-without a prompt, a word on stdout, or a write to the detection cache
-(`commands::machine::LogMachine`). No log file at all is an error once the run
-is over, and "no output yet" before that. A Ctrl-C while a whole file is
-printed fails the command.
+An ended run without a log is an error. This host's machine is looked up only
+to ask, without a prompt, a word on stdout, or a write to the detection cache
+(`commands::machine::LogMachine`).
 
 `--long` additionally prints the build provenance snapshotted into
 `.cactup/cfg/` at create time (§8.2) — the paths of the simulation's optionlist

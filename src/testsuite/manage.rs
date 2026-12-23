@@ -192,9 +192,9 @@ fn show_one(inst: &Installation, sched: &Scheduler, name: &str) -> Res<()> {
 
 /// `test log`: print the tail of the run's stdout/stderr — paths from the
 /// frozen `@STDOUT_FILE@`/`@STDERR_FILE@` vars when present, else
-/// `<run-dir>/test.{out,err}` (§11.5). Per `mode`, keep streaming
-/// newly-appended bytes until Ctrl-C. Mirrors `sim log` (§8), but against the
-/// single per-run output pair — there is no restart chain (§11.6).
+/// `<run-dir>/test.{out,err}` (§11.5) — or, per `mode`, follow it. Mirrors
+/// `sim log` (§8), but against the single per-run output pair — there is no
+/// restart chain (§11.6).
 pub fn log_cmd(ctx: &Ctx, name: &str, mode: crate::tail::FollowMode) -> Res<()> {
     let inst = Installation::resolve(ctx)?;
     let run = TestRun::locate(&inst, name)?;
@@ -215,9 +215,9 @@ pub fn log_cmd(ctx: &Ctx, name: &str, mode: crate::tail::FollowMode) -> Res<()> 
         None => name.bold().to_string(),
     };
     let machine = crate::commands::machine::LogMachine::new(ctx);
-    crate::tail::tail_log(&sources, mode, &subject, &run.running_lock_path(), |progress| {
+    crate::tail::tail_log(&sources, mode, &subject, || {
         let run = TestRun::open(&run.dir).map_err(|_| anyhow!("its record cannot be read"))?;
-        run_record(&run).has_ended(|| machine.scheduler(), progress)
+        run_record(&run).look(|| machine.scheduler())
     })
 }
 

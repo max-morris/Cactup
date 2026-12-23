@@ -1314,11 +1314,10 @@ pub fn log_cmd(ctx: &Ctx, name: &str, restart: Option<u32>, mode: crate::tail::F
     if let Err(e) = &r {
         crate::tail::note_unreadable_record(&subject, e, &sources);
     }
-    let running_lock = restart::restart_dir(&sim.dir, id).join(".cactup").join("running.lock");
     let machine = crate::commands::machine::LogMachine::new(ctx);
-    crate::tail::tail_log(&sources, mode, &subject, &running_lock, |progress| {
+    crate::tail::tail_log(&sources, mode, &subject, || {
         let r = Restart::load(&sim.dir, id).map_err(|_| anyhow::anyhow!("its record cannot be read"))?;
-        run_record(&sim, &r)?.has_ended(|| machine.scheduler(), progress)
+        run_record(&sim, &r)?.look(|| machine.scheduler())
     })
 }
 
