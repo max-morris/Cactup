@@ -749,6 +749,25 @@ impl Installation {
         self.root.join(".cactup")
     }
 
+    /// Everything cactup keeps in [`Installation::cactup_dir`], the record
+    /// (which names the root-dir) last. `installation delete` removes these by
+    /// name where that directory is cactup's own home too, so an entry added
+    /// there belongs in this list.
+    pub fn state_entries(&self) -> Vec<PathBuf> {
+        [
+            "simulations.toml",
+            "tests.toml",
+            "fetch-state.toml",
+            "thornlists",
+            "pruning",
+            ".cactup-fetch.lock",
+            ".cactup-install.lock",
+            "installation.toml",
+        ]
+        .map(|name| self.cactup_dir().join(name))
+        .to_vec()
+    }
+
     /// The fetch lock (§2.3 item 6): held by whatever rewrites the source
     /// tree's repos (`installation refetch`), and by `installation cp` while
     /// it reads them.

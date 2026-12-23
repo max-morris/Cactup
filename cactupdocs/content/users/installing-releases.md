@@ -208,6 +208,13 @@ it still points at the deleted tree; a symlink made elsewhere with
 and test output under `simulation-home` and `test-home` is kept, but cactup
 no longer lists those simulations and test runs.
 
+An installation made in your home directory (`--install-prefix ~`) keeps its
+records in `~/.cactup`, which is also cactup's own home. Deleting it removes
+only its own files there; your other installations, simulations, and settings
+stay. If another installation lives inside the source tree, cactup asks you to
+delete that one first. If two aliases name the same directory, the files go
+when you delete the last of them.
+
 cactup refuses while a build of one of the installation's configs is running
 or queued; stop it first with `cactup build stop`, or pass `--force`. If you
 interrupt the deletion, run the same command again to finish it.

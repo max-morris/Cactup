@@ -783,6 +783,18 @@ test scripts, as it picks every script (§11.2); `--variants` on `machine
 show`, now `--flavors`. They are kept indefinitely (`args::RETIRED_FLAGS`). This
 paragraph is the one place they are documented: user docs never mention them.
 
+**What a deletion never takes.** An installation's state directory is
+`<prefix>/.cactup`, so with `install --install-prefix $HOME` it is cactup's own
+home, and `install` accepts that. `installation delete` compares canonical
+paths. Where the state directory is or holds a cactup home (this one, or any
+directory with a `database.json`, `bin`, `mdb`, or `machines` in it), only the
+installation's own entries go, by name
+(`Installation::state_entries`; whatever is added to the state directory must
+be listed there), and the directory stays. A tree that holds cactup's home is
+kept. Another installation's home inside the tree is refused, even with `-f`:
+delete that one first. A directory registered under two aliases stays until
+the last of them is deleted.
+
 **Symbolic copies (`installation cp -s`).** A symbolic copy makes the same
 real directories as a copy, and in them, for every file of the Cactus tree
 and of `imports/`, an absolute symlink to the same file in the source (a

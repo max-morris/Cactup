@@ -1,0 +1,84 @@
+//! `cactup inst delete` of an installation made with `--install-prefix $HOME`,
+//! whose `.cactup/` is then cactup's own home: the real commands, each test
+//! with its own scratch `HOME` and `CACTUP_HOME`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const CACTUP: &str = env!("CARGO_BIN_EXE_cactup");
+
+struct Home {
+    dir: tempfile::TempDir,
+}
+
+impl Home {
+    fn new() -> Home {
+        let home = Home { dir: tempfile::tempdir().unwrap() };
+        fs::create_dir(home.path()).unwrap();
+        // Nothing to fetch: no network, no git.
+        fs::write(home.thornlist(), "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n").unwrap();
+        home
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    fn cactup_home(&self) -> PathBuf {
+        self.path().join(".cactup")
+    }
+
+    fn thornlist(&self) -> PathBuf {
+        self.dir.path().join("empty.th")
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let out = Command::new(CACTUP)
+            .args(args)
+            .current_dir(self.dir.path())
+            .env("HOME", self.path())
+            .env("CACTUP_HOME", self.cactup_home())
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{args:?} failed:\nstdout: {stdout}\nstderr: {stderr}");
+        stdout.into_owned()
+    }
+
+    fn install(&self, alias: &str, prefix: Option<&Path>) {
+        let thornlist = self.thornlist();
+        let mut args =
+            vec!["install", "--thornlist", thornlist.to_str().unwrap(), "--alias", alias, "--silent", "--no-symlink"];
+        if let Some(prefix) = prefix {
+            args.extend(["--install-prefix", prefix.to_str().unwrap()]);
+        }
+        self.run(&args);
+    }
+}
+
+#[test]
+fn deleting_the_installation_in_home_keeps_cactups_home() {
+    let home = Home::new();
+    home.install("other", None);
+    home.install("et", Some(&home.path()));
+    let cactup_home = home.cactup_home();
+    assert!(cactup_home.join("installation.toml").is_file(), "the state directory is cactup's home");
+    let run = cactup_home.join("simulations/et/sim/bbh");
+    fs::create_dir_all(&run).unwrap();
+
+    let said = home.run(&["inst", "delete", "et", "--force"]);
+    assert!(said.contains("it is cactup's home"), "{said}");
+    assert!(!home.path().join("Cactus").exists());
+    assert!(!cactup_home.join("installation.toml").exists() && !cactup_home.join("fetch-state.toml").exists());
+    assert!(cactup_home.join("machines").is_dir() && run.is_dir());
+    assert!(cactup_home.join("cacti/other/Cactus").is_dir());
+    let listed = home.run(&["list"]);
+    assert!(listed.contains("other") && !listed.contains("et "), "{listed}");
+
+    // The same place works again, and is deletable again.
+    home.install("et", Some(&home.path()));
+    home.run(&["inst", "delete", "et", "--force"]);
+    assert!(cactup_home.join("cacti/other/Cactus").is_dir());
+}
