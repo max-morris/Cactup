@@ -24,8 +24,8 @@
 
 use super::Ctx;
 use crate::cow::Cow;
-use crate::installation::{legacy_live_thornlist_in, live_thornlist_in, Installation};
-use crate::lock::{HeartbeatLock, LinkLock};
+use crate::installation::{legacy_live_thornlist_in, live_thornlist_in, Installation, StateLock};
+use crate::lock::HeartbeatLock;
 use crate::treecopy::{Copier, Mode};
 use crate::Res;
 use anyhow::{anyhow, bail, Context};
@@ -134,9 +134,7 @@ pub(crate) fn lock_fetches(from: &Installation) -> Res<Vec<HeartbeatLock>> {
     let mut locks = Vec::new();
     let mut next = Some(from.clone());
     while let Some(inst) = next {
-        fs::create_dir_all(inst.cactup_dir())
-            .with_context(|| format!("Failed to create '{}'", inst.cactup_dir().display()))?;
-        locks.push(LinkLock::acquire(&inst.fetch_lock_path())?.with_heartbeat());
+        locks.push(inst.lock_state(StateLock::Fetch)?.with_heartbeat());
         next = inst.meta()?.linked_to.map(Installation::at);
         if locks.len() > 40 {
             bail!("'{}' is a symbolic copy of a symbolic copy, 40 deep; something is wrong", from.shown_path().display());

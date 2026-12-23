@@ -14,8 +14,7 @@ use crate::args::RefetchArgs;
 use crate::commands::installation::Tone;
 use crate::database::{UnfetchedReason, UnfetchedRepo};
 use crate::fetch::{self, link::LinkOutcome, GitAction};
-use crate::installation::{validate_root_dir, Installation};
-use crate::lock::LinkLock;
+use crate::installation::{validate_root_dir, Installation, StateLock};
 use crate::thornlist::{self, Thornlist};
 use crate::{manifest, shell, Res};
 use anyhow::{anyhow, bail, Context};
@@ -72,11 +71,8 @@ pub fn dispatch(ctx: &Ctx, args: RefetchArgs) -> Res<()> {
 
     // §2.3 item 6: the fetch lock. Dry-run stays read-only but still probes
     // it — classifying 81 worktrees mid-checkout would be garbage.
-    let lock_path = inst.fetch_lock_path();
-    fs::create_dir_all(inst.cactup_dir())
-        .with_context(|| format!("Failed to create '{}'", inst.cactup_dir().display()))?;
     let _lock = if args.dry_run {
-        match LinkLock::try_acquire(&lock_path)? {
+        match inst.try_lock_state(StateLock::Fetch)? {
             Some(lock) => Some(lock.with_heartbeat()),
             None => {
                 println!(
@@ -88,7 +84,7 @@ pub fn dispatch(ctx: &Ctx, args: RefetchArgs) -> Res<()> {
             }
         }
     } else {
-        Some(LinkLock::acquire(&lock_path)?.with_heartbeat())
+        Some(inst.lock_state(StateLock::Fetch)?.with_heartbeat())
     };
     // A symbolic copy reads its source's files, which must hold still while
     // they are copied in (`crate::cow`).
