@@ -42,7 +42,7 @@ impl Home {
                 [machine]
                 nickname = "fake"
                 [scheduler]
-                get-status = "cat {}"
+                get-status = "echo >> {}; cat {}"
                 status-pattern = "^@JOB_ID@ "
                 queued-pattern = " PD"
                 running-pattern = " R"
@@ -54,6 +54,7 @@ impl Home {
                 [runscripts]
                 "default" = ["local"]
                 "#,
+                at("asked"),
                 at("queue")
             ),
         );
@@ -493,6 +494,16 @@ fn a_run_that_ended_without_saying_so_is_not_waited_on() {
     // The scheduler has no say: job 40 is another one there.
     home.write("queue", "40 R\n");
     assert_eq!(home.cactup("build log -o").success().out, whole, "interrupted in the foreground");
+}
+
+/// A batch run that recorded its end is asked about once.
+#[test]
+fn a_finished_batch_run_is_asked_about_once() {
+    let home = Home::new();
+    let dir = home.attempt(0, true);
+    home.logs(&format!("{dir}/build"), "attempt0");
+    assert_eq!(home.cactup("build log -o").success().out, text(&home.path(&format!("{dir}/build.out"))));
+    assert_eq!(text(&home.path("asked")).lines().count(), 1);
 }
 
 /// A killed job leaves its lock, which counts as held from another host for

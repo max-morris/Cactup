@@ -216,7 +216,7 @@ pub(crate) enum Seen {
     /// Listed after its recorded end in a state that no pattern reads: exiting
     /// (Torque's `E`, its output still being copied back) or completed.
     Leaving,
-    /// Not known to the scheduler.
+    /// Not known to the scheduler, without a recorded end.
     Gone,
 }
 
@@ -272,7 +272,8 @@ impl RunRecord<'_> {
             (JobStatus::Unknown, _) if sched.may_requeue() && !sched.tells_failed_queries() => {
                 bail!("the scheduler does not list job {}, or could not be asked", job.id)
             }
-            (JobStatus::Unknown, _) => Seen::Gone,
+            (JobStatus::Unknown, true) => Seen::Over,
+            (JobStatus::Unknown, false) => Seen::Gone,
         })
     }
 }
@@ -1129,7 +1130,7 @@ mod tests {
             ("42 PD", Some(Seen::Queued), Some(Seen::Queued)),
             ("42 R", Some(Seen::Live), Some(Seen::Listed)),
             ("42 E", Some(Seen::Listed), Some(Seen::Leaving)),
-            ("no such job", Some(Seen::Gone), Some(Seen::Gone)),
+            ("no such job", Some(Seen::Gone), Some(Seen::Over)),
             ("timed out", None, Some(Seen::Over)),
         ] {
             assert_eq!(look(&run(true, false, true), answer), before_end, "{answer}");
@@ -1198,7 +1199,7 @@ mod tests {
         assert_eq!(over(&[Some(Gone), Some(Queued), Some(Gone), None, Some(Gone), Some(Live), Some(Gone)]), None);
         // Torque: running, exiting, gone; or completed and listed for hours,
         // which is waited for a minute from when it was first seen.
-        assert_eq!(over(&[Some(Live), Some(Leaving), Some(Gone), Some(Gone)]), Some(3));
+        assert_eq!(over(&[Some(Live), Some(Leaving), Some(Over)]), Some(2));
         assert_eq!(over(&[Some(Leaving); 100]), Some(12));
         for seen in [Some(Live), Some(Queued), Some(Listed), None] {
             assert_eq!(over(&[seen; 100]), None, "{seen:?}");
