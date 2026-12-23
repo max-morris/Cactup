@@ -2981,19 +2981,25 @@ fn install_prebuilt(prebuilt: &Path, target: &Path, stop: &AtomicBool) -> Res<()
             }
             let n = std::io::copy(&mut (&source).take(CHUNK), &mut temp.as_file()).with_context(failed)?;
             if n == 0 {
-                return Ok(());
+                break;
             }
+            // Or the last sync writes it all, with no progress or interrupt.
+            temp.as_file().sync_data().with_context(failed)?;
             prodash::Count::inc_by(&line, n as usize);
         }
+        temp.as_file().set_permissions(meta.permissions()).with_context(failed)?;
+        // On NFS, a full disk or quota can surface only in a sync.
+        temp.as_file().sync_all().with_context(failed)?;
+        if stop.load(Ordering::Relaxed) {
+            bail!("Interrupted");
+        }
+        Ok(())
     })();
     drop(line);
     if let Some(renderer) = renderer {
         renderer.shutdown_and_wait();
     }
     copied?;
-    temp.as_file().set_permissions(meta.permissions()).with_context(failed)?;
-    // On NFS, a full disk or quota can surface only here.
-    temp.as_file().sync_all().with_context(failed)?;
     // The whole error would keep the temporary file for as long as it lives.
     temp.persist(target).map_err(|e| e.error).with_context(failed)?;
     Ok(())
