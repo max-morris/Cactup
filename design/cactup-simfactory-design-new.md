@@ -3344,6 +3344,28 @@ degenerating into a bare `make -j` (unbounded parallelism). It only takes effect
 where `@MAKEJOBS@` is referenced (the default make command and any machine that
 templates it).
 
+**Every build says its parallelism.** The first step of the build script
+prints `Make jobs: N`, so the line comes from the shell that runs `make`: on
+the terminal and in `build.out` for a foreground build, in the job's log for a
+queued one. The value is read off the resolved make command
+(`build::MakeParallelism`), not off `--make-jobs`, since a machine whose
+`[build].make` has a `-j` of its own, or none, does not run with
+`--make-jobs`. Only a command of plain words is read, with a number, `-j max`'s
+expression, `$(nproc)` or a variable as its `-j`, quoted or not (an expression
+is evaluated there); a bare `-j` is `unlimited`, and no `-j` is 1, or "as set by
+MAKEFLAGS" where the environment has one. The flesh's own `TJOBS` and `FJOBS`
+are a `-j` on the makes that it runs: in the environment they are named in
+place of a number ("as set by TJOBS=8"), and a command that has them is not
+read. Any other command is shown as it is
+("as set by …"): never a number that may be wrong. `build submit` prints the
+line too, with the job id, whatever happens next (`--follow` and `--block`
+included: the job may start much later than the user stays). A number is known
+then (`-j`, else `-c`, else `[build].make-jobs`); an expression is "counted
+when the build starts", and a command without `-j` is "1 unless the job sets
+MAKEFLAGS". A followed build therefore shows it twice, at the submit and in
+its log. A build that runs no `make` (the config is up to date,
+`--virtual-executable`) prints none.
+
 ### 7.7 Virtual / prebuilt executables
 
 **ASSUMPTION:** keep `--virtual`/`--virtual-executable` (copy a prebuilt
@@ -3694,8 +3716,9 @@ by polling the attempt until it reports an outcome — reusing the exact loop
 without the output streaming. Neither route is silent (§2.4): from the moment
 it is known the build is queued, one progress line names the job, the state
 the scheduler last gave and the time waited (`--follow` draws it until the
-output starts), and the native route says before it submits that the command
-holds until the job ends, since `sbatch --wait` may report the job id only at
+output starts), `--block` on either route also prints the `build log` command
+that shows the build's output, and the native route says before it submits
+that the command holds until the job ends, since `sbatch --wait` may report the job id only at
 the end. Ctrl-C detaches without
 touching the queued job, exactly as `--follow` does. Both routes derive the
 verdict identically, from the attempt's own recorded outcome and never a
@@ -5185,10 +5208,16 @@ kind of install-time provenance, `simfile`, beside `release` and `thornlist`;
 `cactup import <file.sim>` reproduces a `.sim` in one step: `install
 --simfile` under the file's name (or `--alias`), `cactup build` of a config of
 that name — in the foreground, or, on a machine that queues builds, submitted
-with the plain `submit` and followed (`build submit --follow`, §7.9), with
-`--flavor` and `-j`/`--make-jobs` passed to it: the job is named at once, a
-line shows its state and the time waited until the build's output starts,
-and the output then streams as a foreground build's does. Never through
+with the plain `submit` and waited for, as the polling `build submit --block`
+waits (§7.9). `import` takes every build flag of `cactup build` except
+`--thornlist` and passes them to the build (the build's `--universe` is
+`--build-universe` there). The queued job is named at once, with the command
+that shows its log, and a line shows its state and the time waited. The output of a queued build
+is not shown, as `sim submit` shows none of the simulation's: on this terminal
+it would read as a build on the login node. A build in the foreground shows
+its output, as `sim run` does. The import has to wait, since the simulation is
+made from the finished build (`sim create` refuses a config whose build is
+queued or running). Never through
 `blocking-submit`, which can hold back even the job id until the job ends,
 leaving an import silent for the whole queue wait. Ctrl-C detaches, leaving
 the job running, and the import fails "interrupted"; running the same

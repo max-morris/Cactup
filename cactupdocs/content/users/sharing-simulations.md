@@ -214,10 +214,12 @@ and `sim run`. `--run` from a login node runs on that one machine. Without
 either flag it stops after creating the simulation and prints the submit
 command.
 
-On a machine that builds on the queue, `import` submits the build and follows
-it: it names the job, shows its state and how long it has waited, and streams
-the build's output once it starts. Ctrl-C stops the import but not the build;
-run the same command again once the build is over to finish the import.
+On a machine that builds on the queue, `import` submits the build and waits
+for it: it names the job, and on a terminal shows its state and how long it
+has waited. The build's output is not shown; see it from another terminal with
+the `cactup build log` command that `import` prints. Ctrl-C stops the import
+but not the build; run the same command again once the build is over to finish
+the import. A build that runs in the foreground shows its output.
 
 Inputs are settled **before** anything long runs: from `--input KNOB=VALUE`,
 else by downloading the file named by the input (into

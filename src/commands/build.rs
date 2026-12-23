@@ -3,6 +3,7 @@
 //! between the two, and the compute-node entry point generated submit
 //! scripts invoke. `list`/`show`/`log`/`stop`/`prune` land in a later chunk.
 
+use super::import::paste_word;
 use super::{machine, Ctx};
 use crate::args::{BuildCommand, BuildOpts, BuildStartArgs, BuildSubmitArgs};
 use crate::build::attempt::{BuildAttempt, BuildMeta, BuildOutcomeRecord, Reservation};
@@ -148,19 +149,19 @@ fn implicated<'a>(log: &str, added: &'a [crate::installation::AddedPackage]) -> 
 
 /// `cactup build` for a caller that needs the binary before it can go on
 /// (`cactup import`, §8.9): exactly the bare command, except that a build
-/// the machine sends to the queue is followed to its end (`build submit
-/// --follow`) instead of left running, and one in the foreground simply runs.
+/// the machine sends to the queue is waited for (as `build submit --block`
+/// waits) instead of left running, and one in the foreground simply runs.
 ///
-/// Followed, never blocked on: the import is a person at a terminal waiting
-/// on a build that may sit in the queue for an hour, and a machine's
-/// `blocking-submit` (`sbatch --wait`) holds back even the job id until the
-/// job ends, so nothing at all would show for the whole wait. The plain
-/// `submit` names the job at once, the wait shows the job's state, and the
-/// build's output streams as it runs, as it does in the foreground.
+/// Waited for, never followed: a queued build's output on this terminal
+/// reads as a build on this node, so it stays in the attempt's log, as a
+/// `sim submit`'s does, and the wait shows the job, its state and how to see
+/// that log. Never through a machine's `blocking-submit` (`sbatch --wait`),
+/// which may hold back even the job id until the job ends: the plain
+/// `submit` names the job at once.
 ///
-/// Ctrl-C detaches as it does for `--follow`, leaving the job running, and
-/// the import fails "interrupted": nothing after the build may run on a
-/// binary that is not there yet.
+/// Ctrl-C detaches, leaving the job running, and the import fails
+/// "interrupted": nothing after the build may run on a binary that is not
+/// there yet.
 pub(crate) fn build_to_completion(ctx: &Ctx, start: BuildStartArgs) -> Res<()> {
     let machine = machine::resolve(ctx)?;
     let installation = Installation::resolve(ctx)?;
@@ -189,7 +190,7 @@ fn build_to_completion_with(
     // None: the config was already up to date, so there is no job.
     let Some((name, attempt_id)) = submitted else { return Ok(()) };
     let config_dir = installation.cactus_root()?.join("configs").join(&name);
-    watch_build(machine, &config_dir, attempt_id, Watch::Follow)?;
+    watch_build(machine, &config_dir, attempt_id, Watch::Block)?;
     if gix::interrupt::is_triggered() {
         bail!(
             "Interrupted; the build stays in the queue.\nRerun once it ends to finish the import."
@@ -673,6 +674,7 @@ fn submit_impl(
 
     let uni = submit_uni.as_ref().map(|(n, u)| (n.as_str(), *u));
     let attempt_id = attempt.id;
+    let parallelism = attempt.meta.make.as_deref().map(|make| build::MakeParallelism::of(make).at_submit());
 
     // §7.9's `--block` on a machine that declares [scheduler].blocking-submit:
     // the submit command itself does not return until the build is over, so
@@ -696,6 +698,10 @@ fn submit_impl(
             "Submitting build of {} and waiting for it.\nCtrl-C stops waiting, not the job.",
             name.bold()
         );
+        if let Some(parallelism) = &parallelism {
+            println!("{parallelism}");
+        }
+        print_log_command(&inst.alias, &name);
         let waiting = WaitLine::start(&name, None);
         let mut record = |job: &crate::scheduler::JobRecord| -> Res<()> {
             let _lock = BuildAttempt::record_lock(&BuildAttempt::attempt_dir(&config_dir, attempt_id))?;
@@ -737,6 +743,9 @@ fn submit_impl(
     drop(record_lock);
 
     println!("Submitted build of {} as job {}", name.bold(), job_id.bold());
+    if let Some(parallelism) = &parallelism {
+        println!("{parallelism}");
+    }
     Ok(Some((name, attempt.id)))
 }
 
@@ -747,6 +756,11 @@ fn submit_impl(
 /// round-trip, and nothing about watching output needs it more than a few
 /// times a minute.
 const FOLLOW_JOB_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How to see the output of a build that is waited for without it.
+fn print_log_command(alias: &str, config: &str) {
+    println!("Follow its log with `cactup -I {} build log {} -f`.", paste_word(alias), paste_word(config));
+}
 
 fn detached_message(job_id: &str) {
     println!("Detached; job {job_id} is still in the queue.");
@@ -967,6 +981,11 @@ fn watch_build(machine: &Machine, config_dir: &Path, attempt_id: u32, mode: Watc
             let live = status.is_none_or(|status| {
                 matches!(status, JobStatus::Running | JobStatus::Queued | JobStatus::Holding)
             }) || lock_live;
+            // Read again: the build may have recorded its outcome, and its
+            // job ended, since the look above.
+            if !live && BuildAttempt::open(config_dir, attempt_id)?.meta.outcome.is_some() {
+                continue;
+            }
             if !live {
                 drop(waiting.take());
                 bail!(
@@ -990,6 +1009,9 @@ fn watch_build(machine: &Machine, config_dir: &Path, attempt_id: u32, mode: Watc
                 "{what} build of {} (job {job_id}).\nCtrl-C detaches without stopping the job.",
                 config_name.bold()
             );
+            if mode == Watch::Block {
+                print_log_command(&attempt.meta.alias, &config_name);
+            }
             if !output_started {
                 let wait = WaitLine::start(&config_name, Some(&job_id));
                 wait.state(last_state);
@@ -2496,6 +2518,41 @@ mod tests {
         assert!(err.contains("Build of sim failed"), "{err}");
         assert!(err.contains("build.out"), "{err}");
         assert!(err.contains("build.err"), "{err}");
+    }
+
+    /// A build that finishes between the wait's look at its record and its
+    /// question to the scheduler finished, with its recorded outcome: the
+    /// scheduler's query here records it, and then does not list the job.
+    #[test]
+    fn a_build_that_ends_while_the_scheduler_is_asked_keeps_its_outcome() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cactus = tmp.path().join("inst/Cactus");
+        let mut machine =
+            fake_submit_machine(&tmp.path().join("mdb/fake"), &completing_make_body(&cactus, "sim"), "", false);
+        fs::create_dir_all(cactus.join("thornlists")).unwrap();
+        fs::write(cactus.join("thornlists").join(crate::installation::LIVE_THORNLIST), "A/B\n").unwrap();
+        let inst = Installation::new("et", tmp.path().join("inst"));
+        submit_impl(&inst, &machine, &Database::new(), &submit_args("sim", bare_topology()), Some("h")).unwrap();
+
+        let config_dir = cactus.join("configs/sim");
+        let record = BuildAttempt::meta_path(&BuildAttempt::attempt_dir(&config_dir, 0));
+        let (queued, finished) = (tmp.path().join("queued.toml"), tmp.path().join("finished.toml"));
+        fs::copy(&record, &queued).unwrap();
+        let mut attempt = BuildAttempt::open(&config_dir, 0).unwrap();
+        attempt.meta.outcome = Some(BuildOutcomeRecord { exit_status: Some(0), complete: true });
+        attempt.store_meta().unwrap();
+        fs::rename(&record, &finished).unwrap();
+        fs::rename(&queued, &record).unwrap();
+        machine.meta.scheduler.get_status = Some(format!("cp '{}' '{}'", finished.display(), record.display()));
+        watch_build(&machine, &config_dir, 0, Watch::Block).unwrap();
+
+        // One that is gone and recorded nothing is still said to be.
+        let mut attempt = BuildAttempt::open(&config_dir, 0).unwrap();
+        attempt.meta.outcome = None;
+        attempt.store_meta().unwrap();
+        machine.meta.scheduler.get_status = Some("true".to_owned());
+        let err = format!("{:#}", watch_build(&machine, &config_dir, 0, Watch::Block).unwrap_err());
+        assert!(err.contains("ended without recording an outcome"), "{err}");
     }
 
     /// `build run` never queues anything, so `--block` has nothing to wait
