@@ -793,7 +793,10 @@ installation's own entries go, by name
 be listed there), and the directory stays. A tree that holds cactup's home is
 kept. Another installation's home inside the tree is refused, even with `-f`:
 delete that one first. A directory registered under two aliases stays until
-the last of them is deleted.
+the last of them is deleted. `import` does not record what it writes in
+`<prefix>/imports/`, so where the prefix holds anything not put there by
+cactup, or the state directory is a cactup home, `imports/` stays and
+`installation delete` says so.
 
 **Names that become directories.** A config or a new simulation is named by
 one path component (`commands::is_plain_name`): never empty, `.`, `..`, or

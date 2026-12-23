@@ -202,7 +202,9 @@ This deletes the Cactus tree, with its configs and builds, and what cactup
 keeps beside it in the installation directory; the directory itself goes too
 once that leaves it empty. Anything else in it is kept, so an installation
 made with `--install-prefix ~/src` takes only `~/src/Cactus` and cactup's own
-files with it. The symlink at the default place (`~/Cactus`) is removed while
+files with it. If the directory holds anything that is not cactup's, an
+`imports/` in it stays too: `cactup import` puts files there, but so may you.
+The symlink at the default place (`~/Cactus`) is removed while
 it still points at the deleted tree; a symlink made elsewhere with
 `--symlink-prefix` or `--symlink-name` is left for you to remove. Simulation
 and test output under `simulation-home` and `test-home` is kept, but cactup

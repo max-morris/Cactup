@@ -179,10 +179,23 @@ impl Deletion {
 
         let tree = inst.cactus_root()?;
         let state = inst.cactup_dir();
-        let mut candidates =
-            vec![tree.clone(), inst.root.join("imports"), inst.source_thornlist(), inst.legacy_source_thornlist()];
+        let imports = inst.root.join("imports");
+        let mut candidates = vec![tree.clone(), inst.source_thornlist(), inst.legacy_source_thornlist()];
         let mut deletion = Deletion::default();
-        if removal_takes(&state, cactup_home) || is_cactup_home(&state) {
+        // `import` records nothing of what it writes in `imports/`. Beside
+        // files of the user's, that directory may be the user's too.
+        let ours = |path: &Path| path == state || path == imports || candidates.iter().any(|c| c.starts_with(path));
+        let state_shared = removal_takes(&state, cactup_home) || is_cactup_home(&state);
+        let shared = state_shared
+            || fs::read_dir(&inst.root)
+                .map_err(|e| anyhow!("Failed to list '{}': {e}", inst.root.display()))?
+                .any(|entry| entry.map_or(true, |e| !ours(&e.path())));
+        if !shared {
+            candidates.push(imports);
+        } else if fs::symlink_metadata(&imports).is_ok() {
+            deletion.kept.push((imports, "it may hold files not put there by cactup".to_owned()));
+        }
+        if state_shared {
             candidates.extend(inst.state_entries());
             deletion.kept.push((state, "it is cactup's home".to_owned()));
         } else {
@@ -306,7 +319,6 @@ mod tests {
     /// only installation, and cactup's home is elsewhere.
     fn delete_alone(inst: &Installation, stop: bool, removed: &dyn Fn()) -> Res<()> {
         let deletion = Deletion::new(inst, &Database::new(), Path::new("/nonexistent/.cactup"))?;
-        assert_eq!(deletion.kept, []);
         delete_until(&deletion.targets, &inst.alias, &AtomicBool::new(stop), removed)
     }
 
@@ -363,8 +375,8 @@ mod tests {
         fixture(&other);
         let db = registered(&[("et", &home), ("other", &other)]);
 
-        assert_eq!(delete_beside(&inst, &db, &state).unwrap(), [state.clone()]);
-        assert_eq!(names(&home), [".cactup"]);
+        assert_eq!(delete_beside(&inst, &db, &state).unwrap(), [home.join("imports"), state.clone()]);
+        assert_eq!(names(&home), [".cactup", "imports"]);
         assert_eq!(names(&state), CACTUP_HOME_ENTRIES);
         assert_eq!(names(&other), [".cactup", "MyTree", "imports", "installation-source.th"]);
         assert!(state.join("simulations/et/bbh").is_dir());
@@ -384,8 +396,9 @@ mod tests {
             fill_shared_home(&inst, &real);
             let used = if foreign { tmp.path().join("elsewhere") } else { home.join(".cactup") };
 
-            assert_eq!(delete_beside(&inst, &registered(&[("et", &home)]), &used).unwrap(), [inst.cactup_dir()]);
-            assert_eq!(names(&home), [".cactup"], "the link stays");
+            let kept = delete_beside(&inst, &registered(&[("et", &home)]), &used).unwrap();
+            assert_eq!(kept, [home.join("imports"), inst.cactup_dir()]);
+            assert_eq!(names(&home), [".cactup", "imports"], "the link stays");
             assert_eq!(names(&real), CACTUP_HOME_ENTRIES);
         }
     }
@@ -459,7 +472,7 @@ mod tests {
 
         let mut left: Vec<_> = fs::read_dir(&home).unwrap().map(|e| e.unwrap().file_name()).collect();
         left.sort();
-        assert_eq!(left, [".cactup-build-cache", "thesis.tex"]);
+        assert_eq!(left, [".cactup-build-cache", "imports", "thesis.tex"], "imports/ may be the user's too");
         assert!(!remove_home_if_empty(&home).unwrap(), "a home holding the user's files is kept");
         assert!(home.is_dir());
     }

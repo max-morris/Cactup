@@ -71,10 +71,13 @@ fn deleting_the_installation_in_home_keeps_cactups_home() {
     assert!(cactup_home.join("installation.toml").is_file(), "the state directory is cactup's home");
     let run = cactup_home.join("simulations/et/sim/bbh");
     fs::create_dir_all(&run).unwrap();
+    let mine = home.path().join("imports/mine");
+    fs::create_dir_all(&mine).unwrap();
 
     let said = home.run(&["inst", "delete", "et", "--force"]);
     assert!(said.contains("it is cactup's home"), "{said}");
-    assert!(!home.path().join("Cactus").exists());
+    assert!(said.contains("imports': it may hold files not put there by cactup"), "{said}");
+    assert!(mine.is_dir() && !home.path().join("Cactus").exists());
     assert!(!cactup_home.join("installation.toml").exists() && !cactup_home.join("fetch-state.toml").exists());
     assert!(cactup_home.join("machines").is_dir() && run.is_dir());
     assert!(cactup_home.join("cacti/other/Cactus").is_dir());
