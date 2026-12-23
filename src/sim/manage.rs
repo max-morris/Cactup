@@ -1284,37 +1284,41 @@ fn log_sources(sim: &Simulation, id: u32, r: Option<&Restart>) -> [(&'static str
     [("stdout", path("STDOUT_FILE", "out")), ("stderr", path("STDERR_FILE", "err"))]
 }
 
-/// What tells whether restart `r` of `sim` is over (`sim log`): its recorded
-/// end, unless the scheduler may have requeued its job ([`asks_after_end`]).
-fn run_record<'a>(sim: &Simulation, r: &'a Restart, sched: &Scheduler) -> Res<crate::tail::RunRecord<'a>> {
-    let asked = !r.meta.terminated
-        || asks_after_end(sched, sim, r.id, r.meta.requeue_end(), newest_ended(sim, &restart::list_ids(&sim.dir)?));
+/// What tells whether restart `r` of `sim` is over (`sim log`). A foreground
+/// run has no job: its `running.lock` alone says whether it runs. After its
+/// end only the newest ended restart's job is asked about ([`asks_after_end`]).
+fn run_record<'a>(sim: &'a Simulation, r: &'a Restart) -> Res<crate::tail::RunRecord<'a>> {
+    let newest = r.meta.terminated && newest_ended(sim, &restart::list_ids(&sim.dir)?) == Some(r.id);
     Ok(crate::tail::RunRecord {
         started: r.meta.started.is_some(),
         recorded_end: r.meta.terminated,
-        job: r.meta.scheduler_job(sched).filter(|_| asked),
+        job: (!r.meta.foreground && r.meta.job_id != NO_JOB_ID).then(|| r.meta.job()),
+        machine: &sim.meta.machine,
+        requeue_end: r.meta.requeue_end().filter(|_| newest),
         running_lock: r.running_lock_path(),
         heartbeat: r.heartbeat_path(),
     })
 }
 
 /// `sim log`: print the tail of a restart's stdout/stderr ([`log_sources`]),
-/// by default the active one's, else the latest's. Per `mode`, keep
-/// streaming newly-appended bytes until Ctrl-C.
+/// by default the active one's, else the latest's; per `mode`, follow it.
+/// One whose record cannot be read is still that restart: its output is
+/// looked for where it is by default, never in an older one.
 pub fn log_cmd(ctx: &Ctx, name: &str, restart: Option<u32>, mode: crate::tail::FollowMode) -> Res<()> {
     let inst = Installation::resolve(ctx)?;
     let sim = Simulation::locate(&inst, name)?;
     let id = chosen_restart(&sim, &restart::scan(&sim.dir)?, restart)?;
-    // Without a record the output is where it is by default; one that cannot
-    // be read may name other files, so that is an error.
-    let r = Restart::find(&sim.dir, id)?;
-    let sources = log_sources(&sim, id, r.as_ref());
     let subject = format!("{} {}", name.bold(), restart::dir_name(id));
-    crate::tail::tail_log(&sources, mode, &subject, || {
-        let Some(r) = &r else { bail!("it has no record") };
-        let machine = crate::commands::machine::resolve_for_log(ctx)?;
-        let sched = Scheduler::for_machine(&machine);
-        run_record(&sim, r, &sched)?.has_ended(&sched)
+    let r = Restart::load(&sim.dir, id);
+    let sources = log_sources(&sim, id, r.as_ref().ok());
+    if let Err(e) = &r {
+        crate::tail::note_unreadable_record(&subject, e, &sources);
+    }
+    let running_lock = restart::restart_dir(&sim.dir, id).join(".cactup").join("running.lock");
+    let machine = crate::commands::machine::LogMachine::new(ctx);
+    crate::tail::tail_log(&sources, mode, &subject, &running_lock, |progress| {
+        let r = Restart::load(&sim.dir, id).map_err(|_| anyhow::anyhow!("its record cannot be read"))?;
+        run_record(&sim, &r)?.has_ended(|| machine.scheduler(), progress)
     })
 }
 

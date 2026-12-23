@@ -6,6 +6,7 @@ use super::{prompt_with_default, Ctx};
 use crate::args::MachineCommand;
 use crate::database::{Db, DetectedMachine};
 use crate::mdb::{discover, meta::ScriptKind, optionlist, Layer, Machine, Mdb, OverlayGenerationError};
+use crate::scheduler::Scheduler;
 use crate::Res;
 use anyhow::{bail, Context};
 use colored::Colorize;
@@ -85,12 +86,50 @@ pub fn resolve_with(
     }
 }
 
-/// [`resolve`] without its notice for an unrecognized host, which goes to
-/// stdout: for `log`, whose stdout is the log's (`build log -o | grep`).
-pub fn resolve_for_log(ctx: &Ctx) -> Res<Machine> {
-    match resolve_quietly(ctx)? {
-        Some(machine) => Ok(machine),
-        None => load_checked(&Mdb::open(ctx.globals.mdb_path.as_deref(), &ctx.db)?, "generic"),
+/// This host's machine as the `log` commands look it up, to ask its
+/// scheduler about a run: only when first needed, and once, however often
+/// they ask. stdout is the log's (`build log -o | grep`), so nothing is
+/// printed there, nothing is prompted for, and the detection cache is read
+/// but never written: a host claimed by several machines is an error.
+pub struct LogMachine<'c> {
+    ctx: &'c Ctx,
+    found: std::cell::OnceCell<Result<Machine, String>>,
+}
+
+impl<'c> LogMachine<'c> {
+    pub fn new(ctx: &'c Ctx) -> LogMachine<'c> {
+        LogMachine { ctx, found: std::cell::OnceCell::new() }
+    }
+
+    pub fn scheduler(&self) -> Res<Scheduler<'_>> {
+        match self.found.get_or_init(|| recognize(self.ctx).map_err(|e| format!("{e:#}"))) {
+            Ok(machine) => Ok(Scheduler::for_machine(machine)),
+            Err(e) => bail!("{e}"),
+        }
+    }
+}
+
+/// The machine that [`resolve`] would settle on without asking anything
+/// (§4.3), for [`LogMachine`].
+fn recognize(ctx: &Ctx) -> Res<Machine> {
+    let globals = &ctx.globals;
+    let mdb = Mdb::open(globals.mdb_path.as_deref(), &ctx.db)?;
+    if let Some(name) = &globals.machine {
+        return load_checked(&mdb, name);
+    }
+    let hostname = discover::resolve_hostname(globals.hostname.as_deref());
+    let cached = ctx.db.read()?.detected;
+    if let Some(cached) = &cached
+        && (cached.is_current(&hostname, session_key().as_deref())
+            || mdb.verify(&cached.name, &hostname, globals.verbose)?)
+    {
+        return load_checked(&mdb, &cached.name);
+    }
+    match (mdb.discover(&hostname, globals.verbose)?.as_slice(), &cached) {
+        ([only], _) => load_checked(&mdb, only),
+        ([], Some(cached)) => load_checked(&mdb, &cached.name),
+        ([], None) => load_checked(&mdb, "generic"),
+        (several, _) => bail!("host {hostname} is claimed by several machines ({})", several.join(", ")),
     }
 }
 

@@ -243,21 +243,27 @@ cactup sim log mysim --follow-out | grep ERROR
 
 `--follow`, `--follow-out`, and `--follow-err` are mutually exclusive.
 
-A live run is streamed until you press `Ctrl-C`, starting from its last 100
-lines. Of a run that has already ended, `--follow-out` and `--follow-err`
-print the whole file and return, so a search covers all of it:
+`--follow-out` and `--follow-err` end when the run does, after its last output,
+or when you press `Ctrl-C`. A live run is shown from its last 100 lines on.
+The output of any other run is printed whole first, so a search covers all of
+it:
 
 ```sh
 cactup sim log mysim --restart 1 --follow-out | grep ERROR
 ```
 
-`--follow` does the same with both files when its output is piped; in a
-terminal it opens the split-pane view of a finished run too. A run counts as
-ended once it recorded its end and the scheduler does not list its job (it may
-have been queued again), or once it has gone silent and its job is gone. When
-cactup cannot tell, it says so and streams until `Ctrl-C`. A run that has
-ended without leaving a log is an error naming the files that cactup looked
-for.
+`--follow` does the same with both files when its output is piped. In a
+terminal it opens the split-pane view, of a finished run too, and stays there
+until you leave it.
+
+A run has ended once nothing is executing it and the scheduler no longer lists
+its job. A finished job that is still leaving the queue is waited for, and one
+that was queued again is followed into its next run. A job that vanished while
+it ran counts as ended after five minutes without a sign of life. If cactup
+cannot tell, for example because the scheduler does not answer, it says so
+once: a run that recorded its end is then taken to have ended, and any other
+one is followed until `Ctrl-C`. A run that has ended without leaving a log is
+an error naming the files that cactup looked for.
 
 ## Output files
 
@@ -532,7 +538,7 @@ cactup sim submit mysim  # Re-submits, starting from the last checkpoint
 ```sh
 cactup build submit myconfig
 cactup build show myconfig     # job id, live status
-cactup build log myconfig -f   # stream output until you Ctrl-C
+cactup build log myconfig -f   # follow the output; Ctrl-C to leave
 ```
 
 ## Troubleshooting

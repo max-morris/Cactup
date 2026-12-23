@@ -3856,10 +3856,11 @@ contract to preserve here the way §9.2 requires for restarts. The
 in flight, the most recent result otherwise. Only `build show` and `build log`
 take `--attempt N` for another one, a number that does not exist being an error
 that lists those that do. The number is chosen from the directories alone: an
-attempt whose record cannot be read, or is a newer cactup's, is an error,
-never passed over for an older one (`build show` without `--attempt` prints it
-as BROKEN with that error, and the history). How `build log` follows is §8.6's
-rule. A pointer would only be a third
+attempt whose record cannot be read, or is a newer cactup's, is never passed
+over for an older one. `build show --attempt N` fails on it, `build show`
+without a number prints it as BROKEN with that error, and the history, and
+`build log` shows its log from the default paths with a note. How `build log`
+follows is §8.6's rule. A pointer would only be a third
 source of truth free to go stale, so there isn't one; `build prune --keep N`
 (never automatic — surprising deletion is worse than disk use) simply removes
 the oldest attempt directories.
@@ -4690,27 +4691,42 @@ it is stopped.
 `sim log` prints the output of the active restart, else of the latest (a
 restart chained behind the active one has none yet); `--restart N` picks
 another, and with it `sim show` prints that restart in detail in place of the
-row for each. A number that does not exist is an error listing those that do. A
-record that cannot be read is an error too; only one that does not exist is
-done without (the output is then looked for under its default name).
+row for each. A number that does not exist is an error listing those that do.
+Where the record of the chosen restart cannot be read (damaged, a newer
+cactup's, missing), `sim show --restart N` fails, and `sim log` says so on
+stderr and shows that restart's log from the default paths; neither falls back
+to another restart.
 
-**Following a run that is over.** `sim log`, `build log` and `test log` share
-`src/tail/`. Without a flag they print the last 100 lines of both files. A
-live run is followed (`-f`, `-o`, `-e`) until Ctrl-C, from its last 100 lines
-on. Of a run that is over, `-o` and `-e` print the whole file and return, and
-so does `-f` with both files, each under its header, where stdout is not a
-terminal: what searches the pipe must see all of it. The TUI (`-f` on a
-terminal) shows a finished run as it does a live one. Whether the run is over
-is asked once, at the start (`RunRecord::has_ended`), by the reaper's rule
-(§8.3), in this order: its `running.lock` is not held; the scheduler does not
-list its job, asked about after a recorded end only where the job may have been
-requeued (§10); and it recorded its end (a restart's `terminated`, a build's
-`outcome`, a test run's `finished`), or it started and its heartbeat is stale.
-A state that cannot be read (a failed query, no machine, no record) is no end:
-that is said on stderr, and the run is followed. No log file at all is an error
-once the run is over, and "no output yet" before that. A Ctrl-C while the
-scheduler is asked, or while a whole file is printed, fails the command; one
-that ends a live follow does not (§2.4).
+**Following a run.** `sim log`, `build log` and `test log` share `src/tail/`.
+Without a flag they print the last 100 lines of both files. `-o` and `-e`, and
+`-f` where stdout is not a terminal, stream until the run is over, and return
+after its last output; Ctrl-C ends them as a success. The TUI (`-f` on a
+terminal) stays until it is left. A run whose `running.lock` is held is
+streamed from its last 100 lines on. Any other is printed whole first, before
+anything is asked: it has most likely ended, and what searches the pipe must
+see all of it. Then, whenever the output is quiet, at most every 5 s, the
+record is read again and judged (`RunRecord::has_ended`):
+
+1. `running.lock` held: not over, and nothing else is asked.
+2. No job to ask about (a foreground run, or a pid of another host): over once
+   it started or recorded its end, since a run holds the lock from before it
+   records its start until it is done. The heartbeat has no say.
+3. End recorded (a restart's `terminated`, a build's `outcome`, a test run's
+   `finished`): over, unless the scheduler lists the job in a state that its
+   patterns read, asked only where it may have been requeued (§10). Such a job
+   is leaving the queue or was queued again, and is asked about again. No
+   answer, for whatever reason, is the end, with a note.
+4. End not recorded: over once the scheduler does not know the job and the run
+   either never started or has a stale heartbeat (the reaper's rule, §8.3;
+   where job ids are pids the heartbeat has no say). No answer (a failed query,
+   an unreadable record, a job of another machine, a host claimed by several
+   machines) is no end: that is said on stderr once, and the run is followed.
+
+This host's machine is looked up only when there is a job to ask about, and
+without a prompt, a word on stdout, or a write to the detection cache
+(`commands::machine::LogMachine`). No log file at all is an error once the run
+is over, and "no output yet" before that. A Ctrl-C while a whole file is
+printed fails the command.
 
 `--long` additionally prints the build provenance snapshotted into
 `.cactup/cfg/` at create time (§8.2) — the paths of the simulation's optionlist

@@ -130,8 +130,8 @@ submitted = "2026-05-01T12:00:00Z"
         dir
     }
 
-    /// Simulation `bbh` with restarts of which each `(ended, chained)`; the
-    /// first not ended is active.
+    /// Simulation `bbh` with restarts of which each `(ended, chained)`, a
+    /// chained one not having started; the first not ended is active.
     fn sim(&self, restarts: &[(bool, bool)]) {
         let dir = self.path("sims/bbh").display().to_string();
         self.write(
@@ -146,7 +146,7 @@ submitted = "2026-05-01T12:00:00Z"
         let mut active = None;
         for (id, (ended, chained)) in restarts.iter().enumerate() {
             let mut record = format!(
-                "schema = 1\ncreated = \"2026-05-01T12:00:00Z\"\nstarted = \"2026-05-01T12:00:00Z\"\nnodes = 2\n\
+                "schema = 1\ncreated = \"2026-05-01T12:00:00Z\"\nnodes = 2\n\
                  tasks = 8\ntpn = 4\ncpus = 3\nqueue = \"workq\"\nwalltime = \"24:00:00\"\n\
                  checkpt-buffer = \"00:30:00\"\njob-id = \"{}\"\nterminated = {ended}\n",
                 70 + id
@@ -156,9 +156,10 @@ submitted = "2026-05-01T12:00:00Z"
             } else if active.is_none() {
                 active = Some(id);
             }
-            if *chained {
-                record.push_str("chained-job-id = \"1\"\n");
-            }
+            record.push_str(match chained {
+                true => "chained-job-id = \"1\"\n",
+                false => "started = \"2026-05-01T12:00:00Z\"\n",
+            });
             self.write(&format!("sims/bbh/output-{id:04}/.cactup/restart.toml"), &record);
         }
         if let Some(id) = active {
@@ -301,12 +302,17 @@ fn an_earlier_build_attempt_is_logged_and_shown() {
         assert!(err.contains("Config \"sim\" has no build attempt 2\nAttempts: 0-1, 3\n"), "{command}: {err}");
     }
 
-    // A newer cactup's record: the upgrade message, never an older attempt.
+    // A newer cactup's record: said, with the log of that attempt where it is
+    // by default, never an older attempt's.
     let newest = home.path("et/Cactus/configs/sim/.cactup-builds/0003/build.toml");
     fs::write(&newest, text(&newest).replacen("schema = 1", "schema = 99", 1)).unwrap();
-    for command in ["build log", "build log --attempt 3", "build show --attempt 3"] {
-        let err = home.cactup(command).refused();
-        assert!(err.contains("newer cactup"), "{command}: {err}");
+    let err = home.cactup("build show --attempt 3").refused();
+    assert!(err.contains("newer cactup"), "{err}");
+    for command in ["build log", "build log --attempt 3"] {
+        let ran = home.cactup(command).success();
+        assert!(ran.out.contains("attempt3 out 299\n") && !ran.out.contains("attempt1"), "{command}: {}", ran.out);
+        assert!(ran.err.contains("cannot read the record of sim attempt 0003: "), "{command}: {}", ran.err);
+        assert!(ran.err.contains("newer cactup") && ran.err.contains("0003/build.out' and '"), "{command}: {}", ran.err);
     }
     let shown = home.cactup("build show").success().out;
     assert!(shown.contains("BROKEN") && shown.contains("newer cactup"), "{shown}");
@@ -317,6 +323,7 @@ fn an_earlier_restart_is_logged_and_shown() {
     let home = Home::new();
     // 0 has ended, 1 is active, 2 waits chained behind it.
     home.sim(&[(true, false), (false, false), (false, true)]);
+    home.write("queue", "71 R\n72 PD\n");
     for id in 0..2 {
         home.logs(&format!("sims/bbh/output-{id:04}/bbh"), &format!("restart{id}"));
     }
@@ -352,16 +359,22 @@ fn an_earlier_restart_is_logged_and_shown() {
         assert!(err.contains("Simulation \"bbh\" has no restart 7\nRestarts: 0-2\n"), "{command}: {err}");
     }
 
-    // Restart 0's record is a newer cactup's.
+    // A record of a newer cactup, a damaged one, none at all: `sim log` says
+    // so, and shows that restart's log where it is by default.
     let record = home.path("sims/bbh/output-0000/.cactup/restart.toml");
-    fs::write(&record, text(&record).replacen("schema = 1", "schema = 99", 1)).unwrap();
-    for command in ["sim log bbh --restart 0", "sim show bbh --restart 0"] {
-        let err = home.cactup(command).refused();
-        assert!(err.contains("newer cactup"), "{command}: {err}");
+    let newer = text(&record).replacen("schema = 1", "schema = 99", 1);
+    for (broken, said) in [(Some(newer.as_str()), "newer cactup"), (Some("nodes = \n"), "restart.toml"), (None, "no metadata")] {
+        match broken {
+            Some(broken) => fs::write(&record, broken).unwrap(),
+            None => fs::remove_file(&record).unwrap(),
+        }
+        let err = home.cactup("sim show bbh --restart 0").refused();
+        assert!(err.contains(said), "{err}");
+        let ran = home.cactup("sim log bbh --restart 0").success();
+        assert!(ran.out.contains("restart0 out 299\n") && !ran.out.contains("restart1"), "{}", ran.out);
+        assert!(ran.err.contains("cannot read the record of bbh output-0000: "), "{}", ran.err);
+        assert!(ran.err.contains(said) && ran.err.contains("output-0000/bbh.out' and '"), "{}", ran.err);
     }
-    // One without a record still has its log where it is by default.
-    fs::remove_file(&record).unwrap();
-    assert!(home.cactup("sim log bbh --restart 0").success().out.contains("restart0 out 299\n"));
 }
 
 /// The follow flags on a finished run print its log whole and return, the
@@ -390,8 +403,8 @@ fn following_a_finished_run_prints_its_whole_log() {
 }
 
 /// A run that has not ended, or of which that is not known, is followed until
-/// Ctrl-C: one without a recorded end, one whose job the scheduler lists
-/// again after it, and one whose job the scheduler could not be asked about.
+/// Ctrl-C: one whose job is queued or runs, or could not be asked about, and
+/// one whose job the scheduler lists as queued again after its end.
 #[test]
 fn following_goes_on_unless_the_run_is_known_to_have_ended() {
     let home = Home::new();
@@ -403,23 +416,149 @@ fn following_goes_on_unless_the_run_is_known_to_have_ended() {
         let err = home.follows(&format!("build log {flag}"), &log);
         assert!(!err.contains("has ended"), "{err}");
     }
+    let unknown = "cannot tell whether sim attempt 0000 has ended";
+    home.write("queue", "timed out\n");
+    let err = home.follows("build log -o", &log);
+    assert_eq!(err.matches(unknown).count(), 1, "{err}");
+    let err = home.follows("--machine no-such-machine build log -o", &log);
+    assert!(err.contains(unknown), "{err}");
 
     home.attempt(0, true);
     home.write("queue", "40 PD\n");
     home.follows("build log -o", &log);
-    home.write("queue", "timed out\n");
-    let err = home.follows("build log -o", &log);
-    assert!(err.contains("cannot tell whether sim attempt 0000 has ended"), "{err}");
-    let err = home.follows("--machine no-such-machine build log -o", &log);
-    assert!(err.contains("cannot tell whether sim attempt 0000 has ended"), "{err}");
-
     home.sim(&[(true, false)]);
     home.logs("sims/bbh/output-0000/bbh", "restart0");
     home.write("queue", "70 PD\n");
     home.follows("sim log bbh -o", "sims/bbh/output-0000/bbh.out");
     fs::remove_file(home.path("sims/bbh/output-0000/.cactup/restart.toml")).unwrap();
     let err = home.follows("sim log bbh -o", "sims/bbh/output-0000/bbh.out");
-    assert!(err.contains("cannot tell whether bbh output-0000 has ended"), "{err}");
+    assert!(err.contains("cannot tell whether bbh output-0000 has ended: its record cannot be read"), "{err}");
+}
+
+/// After the recorded end only a job that the scheduler lists is waited for:
+/// not a scheduler that does not answer, nor a host that is not recognized.
+#[test]
+fn an_unanswered_question_does_not_hold_up_a_recorded_end() {
+    let home = Home::new();
+    let dir = home.attempt(0, true);
+    home.logs(&format!("{dir}/build"), "attempt0");
+    home.write("queue", "timed out\n");
+    let whole = text(&home.path(&format!("{dir}/build.out")));
+    for command in ["build log -o", "--machine no-such-machine build log -o"] {
+        let ran = home.cactup(command).success();
+        assert_eq!(ran.out, whole, "{command}");
+        assert!(ran.err.contains("note: ") && ran.err.contains("sim attempt 0000 has ended"), "{}", ran.err);
+    }
+}
+
+/// Runs that ended without recording it: an interrupted foreground build,
+/// whose heartbeat is still fresh, and a job gone before it started.
+#[test]
+fn a_run_that_ended_without_saying_so_is_not_waited_on() {
+    let home = Home::new();
+    let dir = home.attempt(0, false);
+    home.logs(&format!("{dir}/build"), "attempt0");
+    let whole = text(&home.path(&format!("{dir}/build.out")));
+    assert_eq!(home.cactup("build log -o").success().out, whole, "never started");
+
+    let record = home.path(&format!("{dir}/build.toml"));
+    let foreground = text(&record)
+        .replace("submitted = true\n", "submitted = false\n")
+        .replace("submitted = \"", "started = \"");
+    fs::write(&record, foreground).unwrap();
+    home.write(&format!("{dir}/heartbeat"), "");
+    // The scheduler has no say: job 40 is another one there.
+    home.write("queue", "40 R\n");
+    assert_eq!(home.cactup("build log -o").success().out, whole, "interrupted in the foreground");
+}
+
+/// A follow returns once the run ends under it, with its last lines: a live
+/// run from the last 100 lines on; one that recorded its end while its job is
+/// leaving the queue, whole.
+#[test]
+fn a_follow_returns_when_the_run_ends() {
+    let home = Home::new();
+    let dir = home.attempt(0, false);
+    home.logs(&format!("{dir}/build"), "attempt0");
+    let log = home.path(&format!("{dir}/build.out"));
+    // Held by this test, a live process on this host.
+    let lock = home.path(&format!("{dir}/running.lock"));
+    let start = fs::read_to_string("/proc/self/stat").unwrap();
+    let start = start.rsplit(')').next().unwrap().split_whitespace().nth(19).unwrap().to_owned();
+    let host = gethostname::gethostname().into_string().unwrap();
+    fs::write(&lock, format!("{host}\n{}\n{start}\n", std::process::id())).unwrap();
+    home.write("queue", "40 R\n");
+    let seen = home.path("seen");
+    let follow = || {
+        let child = home.command("build log -o").stdout(fs::File::create(&seen).unwrap()).spawn().unwrap();
+        let started = Instant::now();
+        while !text(&seen).contains("attempt0 out 299\n") {
+            assert!(started.elapsed() < Duration::from_secs(60), "nothing printed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child
+    };
+    let append = |line: &str| fs::File::options().append(true).open(&log).unwrap().write_all(line.as_bytes()).unwrap();
+
+    let child = follow();
+    append("the last line\n");
+    fs::remove_file(&lock).unwrap();
+    home.attempt(0, true);
+    home.write("queue", "no such job\n");
+    assert!(finish(child, "build log -o").status.success());
+    let out = text(&seen);
+    assert!(out.starts_with("attempt0 out 200\n") && out.ends_with("299\nthe last line\n"), "{out}");
+
+    home.write("queue", "40 R\n");
+    let mut child = follow();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(child.try_wait().unwrap().is_none(), "its job is still listed");
+    append("from the job script\n");
+    home.write("queue", "no such job\n");
+    assert!(finish(child, "build log -o").status.success());
+    assert_eq!(text(&seen), text(&log));
+}
+
+/// Without --machine: the detected machine is asked, silently. A host that
+/// the cached machine does not claim, or that several do, is never prompted
+/// about, and the cache is left as it was.
+#[test]
+fn the_log_commands_never_prompt_and_print_only_the_log() {
+    let home = Home::new();
+    let dir = home.attempt(0, true);
+    home.logs(&format!("{dir}/build"), "attempt0");
+    let whole = text(&home.path(&format!("{dir}/build.out")));
+    let database = home.path("home/database.json");
+    let plain = text(&database);
+    let cached = plain.replacen(
+        "\"schema\": 1,",
+        "\"schema\": 1, \"detected\": {\"name\": \"fake\", \"hostname\": \"elsewhere\", \"session\": \"1:1\"},",
+        1,
+    );
+    let run = |what: &str| {
+        let before = text(&database);
+        let mut command = Command::new(CACTUP);
+        command.arg("--mdb-path").arg(home.path("mdb")).args(["--hostname", "node1", "build", "log", "-o"]);
+        command.env("CACTUP_HOME", home.path("home")).env("NO_COLOR", "1");
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let output = finish(command.spawn().unwrap(), what);
+        assert!(output.status.success(), "{what}");
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), whole, "{what}");
+        assert_eq!(text(&database), before, "{what}: the cache was written");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    fs::write(&database, &cached).unwrap();
+    let err = run("no machine claims the host: the cached one stands");
+    assert!(!err.contains("note:"), "{err}");
+    fs::write(&database, &plain).unwrap();
+    home.write("mdb/fake/hostname.regexp", "^node1$\n");
+    let err = run("one machine claims the host");
+    assert!(!err.contains("note:"), "{err}");
+    for part in ["meta.toml", "hostname.regexp"] {
+        home.write(&format!("mdb/fake2/{part}"), &text(&home.path(&format!("mdb/fake/{part}"))));
+    }
+    let err = run("two machines claim the host");
+    assert!(err.contains("claimed by several machines (fake, fake2)"), "{err}");
 }
 
 /// A finished run whose log is gone is an error that names the files.
