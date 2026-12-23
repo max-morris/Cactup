@@ -1810,11 +1810,11 @@ impl MakeParallelism {
                 Some(value) => value,
                 None if word == "--jobs" => "",
                 // `-kj4`, `--job=4`: a `-j` too, in a form not read here. And
-                // flags for make in the command itself.
+                // flags for make in the command itself, or for the makes that
+                // Cactus's Makefile runs (`TJOBS`, `FJOBS`: a `-j` each).
                 None if (word.starts_with('-') && !word.starts_with("--") && word.contains('j'))
                     || ["--j=", "--jo=", "--job="].iter().any(|flag| word.starts_with(flag))
-                    || word.starts_with("MAKEFLAGS=")
-                    || word.starts_with("GNUMAKEFLAGS=")
+                    || ["MAKEFLAGS=", "GNUMAKEFLAGS=", "TJOBS=", "FJOBS="].iter().any(|v| word.starts_with(v))
                     || !plain(word) =>
                 {
                     return unread();
@@ -1865,18 +1865,24 @@ impl MakeParallelism {
     /// The build script's step that prints the line of the build itself,
     /// evaluated where `make` is about to run. It never stops a build.
     fn step(&self) -> String {
-        match self {
-            MakeParallelism::Known(_) | MakeParallelism::Unread(_) => {
-                format!("echo {} || true", sh_quote(Path::new(&self.at_submit())))
+        let line = match self {
+            MakeParallelism::Known(_) => format!("echo {}", sh_quote(Path::new(&self.at_submit()))),
+            // The command's own variables win over the environment's.
+            MakeParallelism::Unread(_) => {
+                return format!("echo {} || true", sh_quote(Path::new(&self.at_submit())));
             }
             MakeParallelism::Counted(value) => {
-                format!("( jobs={value} || true; echo \"Make jobs: ${{jobs:-unlimited}}\" ) || true")
+                format!("jobs={value} || true; echo \"Make jobs: ${{jobs:-unlimited}}\"")
             }
-            MakeParallelism::NotGiven => "( flags=\"${GNUMAKEFLAGS-}${MAKEFLAGS-}\"; \
+            MakeParallelism::NotGiven => "flags=\"${GNUMAKEFLAGS-}${MAKEFLAGS-}\"; \
                  [ -z \"$flags\" ] || flags=\"as set by MAKEFLAGS ($flags)\"; \
-                 echo \"Make jobs: ${flags:-1}\" ) || true"
+                 echo \"Make jobs: ${flags:-1}\""
                 .to_owned(),
-        }
+        };
+        format!(
+            "( own=\"${{TJOBS:+ TJOBS=$TJOBS}}${{FJOBS:+ FJOBS=$FJOBS}}\"; \
+             if [ -n \"$own\" ]; then echo \"Make jobs: as set by$own\"; else {line}; fi ) || true"
+        )
     }
 }
 
@@ -3614,6 +3620,9 @@ mod tests {
             "make $OPTS",
             "MAKEFLAGS=-j9 make",
             "env GNUMAKEFLAGS=-j9 make -j4",
+            // Cactus's Makefile gives these to the makes that it runs.
+            "make FJOBS=8 TJOBS=4",
+            "make -j2 TJOBS=4",
             "parallel -j2 make",
             "sh -c 'make -j4 $0'",
             "./build.sh",
@@ -3629,7 +3638,10 @@ mod tests {
         let says = |make: &str, env: &[(&str, &str)]| {
             let script = format!("set -eu\n{}\necho on", MakeParallelism::of(make).step());
             let mut sh = std::process::Command::new("sh");
-            sh.args(["-c", &script]).env_remove("MAKEFLAGS").env_remove("GNUMAKEFLAGS").env_remove("N");
+            sh.args(["-c", &script]);
+            for unset in ["MAKEFLAGS", "GNUMAKEFLAGS", "TJOBS", "FJOBS", "N"] {
+                sh.env_remove(unset);
+            }
             let out = sh.envs(env.iter().copied()).output().unwrap();
             assert!(out.status.success() && out.stderr.is_empty(), "{script}: {out:?}");
             String::from_utf8(out.stdout).unwrap().strip_suffix("\non\n").unwrap().to_owned()
@@ -3644,6 +3656,11 @@ mod tests {
         assert_eq!(says("nice make", &[("GNUMAKEFLAGS", "-j9")]), "Make jobs: as set by MAKEFLAGS (-j9)");
         // A `-j` on the command line wins over them.
         assert_eq!(says("make -j4", &[("MAKEFLAGS", "-j9")]), "Make jobs: 4");
+        // Cactus's own variables add to either, unless the command has them.
+        for make in ["make -j4", "make -j$(nproc)", "nice make"] {
+            assert_eq!(says(make, &[("TJOBS", "8"), ("FJOBS", "2")]), "Make jobs: as set by TJOBS=8 FJOBS=2");
+        }
+        assert_eq!(says("make TJOBS=4", &[("TJOBS", "8")]), "Make jobs: as set by `make TJOBS=4`");
         assert!(MakeParallelism::of("nice make").at_submit().contains("unless"));
     }
 

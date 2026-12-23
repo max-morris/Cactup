@@ -87,6 +87,8 @@ impl World {
             .env("CACTUP_HOME", self.path("cactup"))
             .env_remove("MAKEFLAGS")
             .env_remove("GNUMAKEFLAGS")
+            .env_remove("TJOBS")
+            .env_remove("FJOBS")
             .stdin(Stdio::null());
         command
     }
@@ -306,6 +308,24 @@ fn every_build_says_its_parallelism() {
     let count = jobs(&log)[0].strip_prefix("Make jobs: ").unwrap();
     assert!(count.parse::<u32>().unwrap() >= 1, "{log}");
     assert!(log.contains(&format!("fake-make: -j{count} bhns\n")), "{log}");
+}
+
+/// A machine whose submit command itself waits for the job: `--block` says
+/// before that wait what it says on any other machine.
+#[test]
+fn a_blocking_submit_says_how_to_see_the_log() {
+    let w = queueing();
+    w.imports(&[]);
+    let meta = std::fs::read_to_string(w.path("mdb/fake/meta.toml")).unwrap();
+    let blocking = "[scheduler]\nblocking-submit = \"setsid @SCRIPTFILE@ < /dev/null > @STDOUT_FILE@ \
+                    2> @STDERR_FILE@ & pid=$!; echo $pid; wait $pid\"";
+    w.write("mdb/fake/meta.toml", &meta.replace("[scheduler]", blocking));
+    let said = w.says(&["-I", "bhns", "build", "submit", "bhns", "-f", "--block"]);
+    let hint = said.find("Follow its log with `cactup -I bhns build log bhns -f`.");
+    assert!(said.contains("Submitting build of bhns and waiting for it."), "{said}");
+    assert!(hint.is_some() && hint < said.find("The build of bhns is job "), "{said}");
+    assert_eq!(jobs(&said), ["Make jobs: 4"], "{said}");
+    assert!(!said.contains("fake-make") && said.contains("Build of bhns complete."), "{said}");
 }
 
 /// A machine whose make command ignores `--make-jobs`: what it runs with is
