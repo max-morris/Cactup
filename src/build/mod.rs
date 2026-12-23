@@ -2952,8 +2952,12 @@ fn install_prebuilt(prebuilt: &Path, target: &Path, stop: &AtomicBool) -> Res<()
     /// Copied between two looks at `stop`.
     const CHUNK: u64 = 16 << 20;
     let failed = || format!("Failed to copy '{}' to '{}'", prebuilt.display(), target.display());
+    // Before it is opened: opening a FIFO waits for a writer.
+    let meta = fs::metadata(prebuilt).with_context(failed)?;
+    if !meta.is_file() {
+        bail!("'{}' is not a regular file", prebuilt.display());
+    }
     let source = fs::File::open(prebuilt).with_context(failed)?;
-    let meta = source.metadata().with_context(failed)?;
     let dir = target.parent().with_context(failed)?;
     let temp = tempfile::Builder::new().prefix(".cactup-exe.").tempfile_in(dir).with_context(failed)?;
 
@@ -2988,7 +2992,10 @@ fn install_prebuilt(prebuilt: &Path, target: &Path, stop: &AtomicBool) -> Res<()
     }
     copied?;
     temp.as_file().set_permissions(meta.permissions()).with_context(failed)?;
-    temp.persist(target).with_context(failed)?;
+    // On NFS, a full disk or quota can surface only here.
+    temp.as_file().sync_all().with_context(failed)?;
+    // The whole error would keep the temporary file for as long as it lives.
+    temp.persist(target).map_err(|e| e.error).with_context(failed)?;
     Ok(())
 }
 
@@ -3208,7 +3215,6 @@ mod tests {
     /// truncates the file under that reader and writes into it.)
     #[test]
     fn the_config_write_is_atomic() {
-        use std::io::Read;
         use std::os::unix::fs::MetadataExt;
         let dir = tempfile::tempdir().unwrap();
         let path = ConfigMeta::path_for(dir.path(), "sim");
@@ -5115,8 +5121,8 @@ mod tests {
         assert_eq!(fs::read_dir(exe.parent().unwrap()).unwrap().count(), 1, "nothing is left beside it");
     }
 
-    /// A copy that is interrupted or fails leaves the executable as it was,
-    /// and nothing beside it.
+    /// A copy that is refused, interrupted or fails leaves what is at the
+    /// target as it was, and nothing beside it.
     #[test]
     fn an_unfinished_virtual_copy_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -5126,10 +5132,18 @@ mod tests {
         fs::write(&exe, "old").unwrap();
         let err = install_prebuilt(&new, &exe, &AtomicBool::new(true)).unwrap_err();
         assert!(format!("{err:#}").contains("Interrupted"), "{err:#}");
-        // A directory opens, and fails in the copy itself.
-        let err = install_prebuilt(dir.path(), &exe, &AtomicBool::new(false)).unwrap_err();
-        assert!(format!("{err:#}").contains("Failed to copy"), "{err:#}");
+        for odd in [Path::new("/dev/null"), dir.path()] {
+            let err = install_prebuilt(odd, &exe, &AtomicBool::new(false)).unwrap_err();
+            assert_eq!(format!("{err:#}"), format!("'{}' is not a regular file", odd.display()));
+        }
         assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
+        assert_eq!(fs::read_dir(exe.parent().unwrap()).unwrap().count(), 1);
+        // A directory at the target fails the last step, the rename.
+        fs::remove_file(&exe).unwrap();
+        fs::create_dir(&exe).unwrap();
+        let err = install_prebuilt(&new, &exe, &AtomicBool::new(false)).unwrap_err();
+        assert!(format!("{err:#}").contains("Failed to copy"), "{err:#}");
+        assert!(exe.is_dir());
         assert_eq!(fs::read_dir(exe.parent().unwrap()).unwrap().count(), 1);
     }
 
