@@ -678,7 +678,7 @@ fn add_brings_in_the_needs_of_a_dependency() {
     let meta = s.meta();
     let carpetx = meta.added.iter().find(|a| a.package == "et/carpetx").unwrap();
     assert_eq!((carpetx.repo.as_str(), carpetx.commit.as_str()), ("carpetx", it.c.as_str()));
-    let arrangements = s.inst.root.join("Cactus/arrangements");
+    let arrangements = s.inst.home().join("Cactus/arrangements");
     assert_eq!(std::fs::read_to_string(arrangements.join("CarpetX/Loop/interface.ccl")).unwrap(), "IMPLEMENTS: loop\n");
     assert!(!arrangements.join("CarpetX/Arith").exists(), "only what the dependency needs");
     assert_eq!(
@@ -891,7 +891,7 @@ fn upgrades_carry_the_present_enabled_set_and_the_flags_agree() {
 
     // And on disk: the base's clone moves to 2.0.0 with those three thorns.
     s.add(&["max/app"], AddFlags { upgrade: true, yes: true, ..AddFlags::default() }).unwrap_or_else(|e| panic!("{e:#}"));
-    let arrangements = s.inst.root.join("Cactus/arrangements/ADMBase");
+    let arrangements = s.inst.home().join("Cactus/arrangements/ADMBase");
     assert!(arrangements.join("StaticConformal/interface.ccl").is_file());
     assert!(arrangements.join("ADMCoupling/interface.ccl").is_file(), "the enabled thorn stays");
     let state = crate::fetch::FetchState::read(&s.inst.site().unwrap()).unwrap().unwrap();
@@ -914,7 +914,7 @@ fn an_upgrade_an_add_made_outlives_the_removal() {
     assert_eq!(meta.added[0].version, "2.0.0");
     let state = crate::fetch::FetchState::read(&s.inst.site().unwrap()).unwrap().unwrap();
     assert_eq!(state.repos["admbase"].head, it.a2, "the clone stays at 2.0.0");
-    assert!(s.inst.root.join("Cactus/arrangements/ADMBase/StaticConformal/interface.ccl").is_file());
+    assert!(s.inst.home().join("Cactus/arrangements/ADMBase/StaticConformal/interface.ccl").is_file());
 }
 
 /// Every pinned repo of the base goes out in one `/lookup` request (the
@@ -984,7 +984,7 @@ fn a_leftover_added_for_entry_is_not_inherited() {
     let entry = &meta.added_for["et/admbase"];
     assert!(!entry.requested, "{entry:?}");
     assert_eq!(entry.by, ["max/app@1.0.0"], "{entry:?}");
-    assert!(s.inst.root.join("Cactus/arrangements/ADMBase/StaticConformal/interface.ccl").is_file());
+    assert!(s.inst.home().join("Cactus/arrangements/ADMBase/StaticConformal/interface.ccl").is_file());
     let _ = (&it.a2, &it.log);
 }
 
@@ -1545,7 +1545,7 @@ fn a_base_extension_follows_a_refetch_of_the_base() {
     s.add(&["max/app"], yes()).unwrap();
     let pristine = std::fs::read_to_string(s.inst.source_thornlist()).unwrap();
     let moved = pristine.replace(&it.a1, &it.a2);
-    let file = s.inst.root.join("moved.th");
+    let file = s.inst.home().join("moved.th");
     std::fs::write(&file, &moved).unwrap();
     let args = match <crate::args::Args as clap::Parser>::try_parse_from(["cactup", "inst", "refetch", file.to_str().unwrap()])
         .unwrap()
@@ -1564,7 +1564,7 @@ fn a_base_extension_follows_a_refetch_of_the_base() {
     thorns.sort();
     assert_eq!(thorns, ["ADMBase/ADMMacros", "ADMBase/StaticConformal"]);
     assert_eq!(admbase.commit, it.a2);
-    assert!(s.inst.root.join("Cactus/arrangements/ADMBase/ADMMacros/interface.ccl").is_file());
+    assert!(s.inst.home().join("Cactus/arrangements/ADMBase/ADMMacros/interface.ccl").is_file());
     let _ = (&it.log, &it.fake);
 }
 
@@ -1623,12 +1623,12 @@ fn more_thorns_of_an_unpinned_base_clone_are_linked_where_it_is() {
     // Its clone on its branch, at the tip: a2.
     let it = admbase_full("^1.0", false, true, |f| f);
     let s = &it.setup;
-    let up = s.inst.root.parent().unwrap().join("up/admbase");
+    let up = s.inst.home().parent().unwrap().join("up/admbase");
     let a3 = crate::fetch::tests::commit_files(&up, &[("ADMBase/interface.ccl", "IMPLEMENTS: admbase\n"), ("NEW", "3\n")]).to_string();
     s.add(&["max/app3"], yes()).unwrap_or_else(|e| panic!("{e:#}"));
     let state = crate::fetch::FetchState::read(&s.inst.site().unwrap()).unwrap().unwrap();
     assert_eq!(state.repos["admbase"].head, it.a2, "not moved to {a3}");
-    assert!(s.inst.root.join("Cactus/arrangements/ADMBase/ADMMacros/interface.ccl").is_file());
+    assert!(s.inst.home().join("Cactus/arrangements/ADMBase/ADMMacros/interface.ccl").is_file());
     let meta = s.meta();
     let admbase = meta.added.iter().find(|a| a.package == "et/admbase").unwrap();
     assert_eq!(admbase.commit, it.a2);
@@ -1812,13 +1812,13 @@ fn a_base_clone_moved_by_hand_is_read_at_its_head() {
     let s = &it.setup;
     // Upstream moves on, without ADMMacros; the clone is pulled there, and
     // the fetch record left as it was.
-    let up = s.inst.root.parent().unwrap().join("up/admbase");
+    let up = s.inst.home().parent().unwrap().join("up/admbase");
     let a3 = crate::fetch::tests::commit_files(
         &up,
         &[("ADMBase/interface.ccl", "IMPLEMENTS: admbase\n"), ("ADMCoupling/interface.ccl", "IMPLEMENTS: admcoupling\n")],
     )
     .to_string();
-    let state = s.inst.root.join(".cactup/fetch-state.toml");
+    let state = s.inst.home().join(".cactup/fetch-state.toml");
     let recorded = std::fs::read_to_string(&state).unwrap();
     let live = std::fs::read_to_string(s.inst.live_thornlist().unwrap()).unwrap();
     let list = thornlist::parse(&live).unwrap();
@@ -1832,7 +1832,7 @@ fn a_base_clone_moved_by_hand_is_read_at_its_head() {
 
     // ADMMacros is not at HEAD: no link into it; the add says why.
     let result = s.add(&["max/app3"], yes());
-    let macros = s.inst.root.join("Cactus/arrangements/ADMBase/ADMMacros/interface.ccl");
+    let macros = s.inst.home().join("Cactus/arrangements/ADMBase/ADMMacros/interface.ccl");
     match result {
         Ok(()) => assert!(macros.is_file(), "a link to a thorn the clone does not have"),
         Err(e) => {
@@ -1861,7 +1861,7 @@ fn clones_changed_while_the_prompt_waits_are_caught() {
     super::same_fetch(&checked, &again).unwrap();
 
     // Edited: the fetch would now leave it alone.
-    let solo = s.inst.root.join("Cactus/repos/solo");
+    let solo = s.inst.home().join("Cactus/repos/solo");
     std::fs::write(solo.join("Solo/interface.ccl"), "IMPLEMENTS: solo\n# edited\n").unwrap();
     let err = super::fetch_plan_for(&start.inst, &composed, &base, &added).map_err(super::clones_changed).unwrap_err();
     assert!(format!("{err:#}").contains("changed while the plan waited"), "{err:#}");
@@ -1915,8 +1915,8 @@ fn an_interrupt_between_the_fetch_and_its_links_fails_the_add() {
     let err = result.unwrap_err();
     assert_eq!(format!("{err:#}"), "Interrupted");
     // Cloned, and not linked.
-    assert!(s.inst.root.join("Cactus/repos/solo/Solo/interface.ccl").is_file());
-    assert!(std::fs::symlink_metadata(s.inst.root.join("Cactus/arrangements/Solo")).is_err());
+    assert!(s.inst.home().join("Cactus/repos/solo/Solo/interface.ccl").is_file());
+    assert!(std::fs::symlink_metadata(s.inst.home().join("Cactus/arrangements/Solo")).is_err());
     assert_eq!(std::fs::read_to_string(&live).unwrap(), list);
     assert_eq!(s.added(), added);
     let _ = (&it.a1, &it.a2, &it.log, &it.fake);
@@ -2433,7 +2433,7 @@ fn replaced_base(pinned: bool, head: bool, tag: Option<&str>) -> (Setup, Shared)
     let (cactarium, _, fake) = fake.serve_shared();
     let setup = Setup::new(tmp, &base, &cactarium);
     // Then et/carpet 2.0.0, its branch's new tip.
-    let up = setup.inst.root.parent().unwrap().join("up/carpet");
+    let up = setup.inst.home().parent().unwrap().join("up/carpet");
     let c2 = crate::fetch::tests::commit_files(&up, &[("Carpet/interface.ccl", "IMPLEMENTS: carpet\n"), ("README", "2\n")]);
     if let Some(tag) = tag {
         let repo = gix::open(&up).unwrap();
@@ -2479,17 +2479,17 @@ fn removing_a_replacement_counts_the_base_that_comes_back() {
             let mut progress = prodash::tree::Root::new().add_child("plan");
             let plan = crate::fetch::plan(&list, &s.inst.site().unwrap(), &mut progress).unwrap();
             let carpet = plan.git.iter().find(|g| g.repo == "carpet").expect("carpet fetched, not skipped");
-            let (branch, _) = crate::fetch::git::head_of(&s.inst.root.parent().unwrap().join("up/carpet")).unwrap();
+            let (branch, _) = crate::fetch::git::head_of(&s.inst.home().parent().unwrap().join("up/carpet")).unwrap();
             assert_eq!(carpet.branch.as_deref(), Some(branch.as_str()), "tag {tag}");
         }
         // The replacement left the base's clone detached at its own pin:
         // cactup's doing, so the remove restores it (onto the branch, for a
         // base that follows one).
         s.remove(&["et/carpet"], remove_yes()).unwrap_or_else(|e| panic!("pinned {pinned} tag {tag:?}: {e:#}"));
-        let clone = s.inst.root.join("Cactus/repos/carpet");
+        let clone = s.inst.home().join("Cactus/repos/carpet");
         let (branch, head) = crate::fetch::git::head_of(&clone).unwrap();
         if !pinned {
-            let tip = crate::fetch::git::head_of(&s.inst.root.parent().unwrap().join("up/carpet")).unwrap();
+            let tip = crate::fetch::git::head_of(&s.inst.home().parent().unwrap().join("up/carpet")).unwrap();
             assert_eq!((branch, head), tip, "back on the base's branch, at its tip (tag {tag:?})");
         }
     }
@@ -2497,7 +2497,7 @@ fn removing_a_replacement_counts_the_base_that_comes_back() {
     // left alone, and the remove refuses before anything is asked.
     let (s, _) = replaced_base(false, true, None);
     s.add(&["et/carpet@=2.0.0"], AddFlags { upgrade: true, yes: true, ..AddFlags::default() }).unwrap();
-    let clone = s.inst.root.join("Cactus/repos/carpet");
+    let clone = s.inst.home().join("Cactus/repos/carpet");
     let mine = crate::fetch::tests::commit_files(&clone, &[("Carpet/interface.ccl", "IMPLEMENTS: carpet\n"), ("README", "2\n"), ("MINE", "x\n")]);
     assert_eq!(crate::fetch::git::head_of(&clone).unwrap(), (crate::fetch::git::DETACHED.to_owned(), mine));
     let flags = RemoveFlags { dry_run: true, ..remove_yes() };
@@ -2523,7 +2523,7 @@ fn removing_a_replacement_counts_the_base_that_comes_back() {
 fn what_comes_back_holds_only_what_it_meets() {
     for (range, needs) in [("^2.0.0", "Carpet"), (">=1.0.0", "CarpetX")] {
         let (s, fake) = replaced_base(true, true, None);
-        let up = s.inst.root.parent().unwrap().join("up");
+        let up = s.inst.home().parent().unwrap().join("up");
         crate::fetch::git::testrepo::init(&up.join("d"));
         let d = crate::fetch::tests::commit_files(&up.join("d"), &[("D/interface.ccl", "IMPLEMENTS: d\n")]).to_string();
         let durl = up.join("d").display().to_string();
@@ -2556,7 +2556,7 @@ fn what_comes_back_holds_only_what_it_meets() {
 #[test]
 fn an_unread_returning_base_is_said_beside_every_orphan() {
     let (s, fake) = replaced_base(false, false, None);
-    let up = s.inst.root.parent().unwrap().join("up");
+    let up = s.inst.home().parent().unwrap().join("up");
     crate::fetch::git::testrepo::init(&up.join("p"));
     let p = crate::fetch::tests::commit_files(&up.join("p"), &[("P/interface.ccl", "IMPLEMENTS: p\n")]).to_string();
     let purl = up.join("p").display().to_string();
@@ -2595,7 +2595,7 @@ fn an_unread_returning_base_is_said_beside_every_orphan() {
 fn the_base_comes_back_where_the_restore_puts_it() {
     let (s, _fake) = replaced_base(false, true, None);
     s.add(&["et/carpet@=2.0.0"], AddFlags { upgrade: true, yes: true, ..AddFlags::default() }).unwrap();
-    let up = s.inst.root.parent().unwrap().join("up/carpet");
+    let up = s.inst.home().parent().unwrap().join("up/carpet");
     let (branch, tip) = crate::fetch::git::head_of(&up).unwrap();
     let repo = gix::open(&up).unwrap();
     repo.reference("refs/heads/trunk", tip, gix::refs::transaction::PreviousValue::Any, "branch").unwrap();
@@ -2603,7 +2603,7 @@ fn the_base_comes_back_where_the_restore_puts_it() {
     let c3 = crate::fetch::tests::commit_files(&up, &[("Carpet/interface.ccl", "IMPLEMENTS: carpet\n"), ("README", "3\n")]);
     assert_eq!(crate::fetch::git::head_of(&up).unwrap(), ("trunk".to_owned(), c3));
     s.remove(&["et/carpet"], remove_yes()).unwrap_or_else(|e| panic!("{e:#}"));
-    let clone = s.inst.root.join("Cactus/repos/carpet");
+    let clone = s.inst.home().join("Cactus/repos/carpet");
     assert_eq!(crate::fetch::git::head_of(&clone).unwrap(), (branch, tip), "back on the clone's own default");
 }
 
@@ -2650,17 +2650,17 @@ fn a_restore_with_no_branch_is_refused_before_the_prompt() {
         }
     }
     s.add(&["et/carpet@=2.0.0"], AddFlags { upgrade: true, yes: true, ..AddFlags::default() }).unwrap();
-    let clone = s.inst.root.join("Cactus/repos/carpet");
+    let clone = s.inst.home().join("Cactus/repos/carpet");
     // The clone knows no remote branch, its record no label, and its remote is gone.
     let git_dir = gix::open(&clone).unwrap().git_dir().to_owned();
     let _ = std::fs::remove_dir_all(git_dir.join("refs/remotes"));
     let _ = std::fs::remove_file(git_dir.join("packed-refs"));
     assert_eq!(crate::fetch::git::default_branch(&clone), None);
-    let state_path = s.inst.root.join(".cactup/fetch-state.toml");
+    let state_path = s.inst.home().join(".cactup/fetch-state.toml");
     let state = std::fs::read_to_string(&state_path).unwrap();
     let state: String = state.lines().filter(|l| !l.starts_with("branch = ")).map(|l| format!("{l}\n")).collect();
     std::fs::write(&state_path, state).unwrap();
-    std::fs::remove_dir_all(s.inst.root.parent().unwrap().join("up/carpet")).unwrap();
+    std::fs::remove_dir_all(s.inst.home().parent().unwrap().join("up/carpet")).unwrap();
     let flags = RemoveFlags { dry_run: true, ..remove_yes() };
     let err = format!("{:#}", s.remove(&["et/carpet"], flags).unwrap_err());
     assert!(err.contains("Repo carpet has no branch to go back to") && err.contains("is still added"), "{err}");
@@ -2692,16 +2692,16 @@ fn a_restore_whose_remote_cannot_be_asked_is_refused_before_the_prompt() {
         }
     }
     s.add(&["et/carpet@=2.0.0"], AddFlags { upgrade: true, yes: true, ..AddFlags::default() }).unwrap();
-    let clone = s.inst.root.join("Cactus/repos/carpet");
+    let clone = s.inst.home().join("Cactus/repos/carpet");
     let before = crate::fetch::git::head_of(&clone).unwrap();
     // The clone knows no remote branch; its record keeps the label of its pinned fetch.
     let git_dir = gix::open(&clone).unwrap().git_dir().to_owned();
     let _ = std::fs::remove_dir_all(git_dir.join("refs/remotes"));
     let _ = std::fs::remove_file(git_dir.join("packed-refs"));
     assert_eq!(crate::fetch::git::default_branch(&clone), None);
-    let state = std::fs::read_to_string(s.inst.root.join(".cactup/fetch-state.toml")).unwrap();
+    let state = std::fs::read_to_string(s.inst.home().join(".cactup/fetch-state.toml")).unwrap();
     assert!(state.contains("branch = \"v2.0.0\""), "{state}");
-    std::fs::remove_dir_all(s.inst.root.parent().unwrap().join("up/carpet")).unwrap();
+    std::fs::remove_dir_all(s.inst.home().parent().unwrap().join("up/carpet")).unwrap();
     for dry_run in [true, false] {
         let err = format!("{:#}", s.remove(&["et/carpet"], RemoveFlags { dry_run, ..remove_yes() }).unwrap_err());
         assert!(err.starts_with("Repo carpet cannot go back to a branch.\nIts remote "), "{err}");
@@ -2808,16 +2808,16 @@ fn a_detached_base_clone_takes_more_thorns_and_refusals_come_before_the_prompt()
     // HEAD there.
     let it = admbase_full("^2.0", false, true, |f| f);
     let s = &it.setup;
-    let clone = s.inst.root.join("Cactus/repos/admbase");
+    let clone = s.inst.home().join("Cactus/repos/admbase");
     std::fs::write(clone.join(".git/HEAD"), format!("{}\n", it.a2)).unwrap();
     assert_eq!(super::clone_head(&s.inst.site().unwrap(), "Cactus", "admbase").as_deref(), Some(it.a2.as_str()));
     s.add(&["max/app"], yes()).unwrap_or_else(|e| panic!("{e:#}"));
     let added = s.added();
     assert!(added.contains(&("et/admbase".to_owned(), vec!["ADMBase/StaticConformal".to_owned()])), "{added:?}");
-    assert!(s.inst.root.join("Cactus/arrangements/ADMBase/StaticConformal/interface.ccl").is_file());
+    assert!(s.inst.home().join("Cactus/arrangements/ADMBase/StaticConformal/interface.ccl").is_file());
 
     s.add(&["max/solo"], yes()).unwrap_or_else(|e| panic!("{e:#}"));
-    let solo = s.inst.root.join("Cactus/repos/solo");
+    let solo = s.inst.home().join("Cactus/repos/solo");
     std::fs::write(solo.join("Solo/interface.ccl"), "IMPLEMENTS: solo\n# edited\n").unwrap();
     let before = std::fs::read_to_string(s.inst.live_thornlist().unwrap()).unwrap();
     let flags = AddFlags { dry_run: true, ..AddFlags::default() };
@@ -3147,7 +3147,7 @@ fn flesh() -> Flesh {
 
 impl Flesh {
     fn cactus(&self) -> std::path::PathBuf {
-        self.setup.inst.root.join("Cactus")
+        self.setup.inst.home().join("Cactus")
     }
 
     /// Every link at the root points into `repos/<clone>`, and the flesh
@@ -3219,7 +3219,7 @@ fn a_flesh_package_takes_the_base_flesh_s_place_and_gives_it_back() {
     it.flesh_is("flesh", "base");
     assert_eq!(it.live(), pristine);
     assert!(s.meta().added.is_empty());
-    assert!(s.inst.root.join("Cactus/repos/cactus-mp").is_dir(), "its clone stays, for a prune");
+    assert!(s.inst.home().join("Cactus/repos/cactus-mp").is_dir(), "its clone stays, for a prune");
 
     // Pruned while the package was there: fetched again at the base's pin.
     s.add(&["max/mp"], yes()).unwrap_or_else(|e| panic!("{e:#}"));
@@ -3320,7 +3320,7 @@ fn a_symbolic_copy_gets_a_flesh_package() {
     let s = &it.setup;
     let home = s._tmp.path().join("copy");
     let copy = super::super::copy::symbolic_copy(&s.inst, &home, "c").unwrap();
-    let path = copy.root.display().to_string();
+    let path = copy.home().display().to_string();
     s.ctx
         .db
         .update(move |d| {
@@ -3334,7 +3334,7 @@ fn a_symbolic_copy_gets_a_flesh_package() {
         })
         .unwrap();
     let source_live = it.live();
-    let cactus = copy.root.join("Cactus");
+    let cactus = copy.home().join("Cactus");
     let source_makefile = it.cactus().join("repos/flesh/Makefile");
     assert_eq!(std::fs::read_link(cactus.join("repos/flesh/Makefile")).unwrap(), source_makefile, "a copy link");
 
@@ -3849,7 +3849,7 @@ fn check_says_what_it_could_not_check() {
 fn check_says_when_cactarium_cannot_list_providers() {
     let (s, fake) = overridable_with_fake(false);
     s.add(&["max/plain"], yes()).unwrap();
-    let ccl = s.inst.root.join("Cactus/repos/plain/Plain/interface.ccl");
+    let ccl = s.inst.home().join("Cactus/repos/plain/Plain/interface.ccl");
     std::fs::write(&ccl, "IMPLEMENTS: plain\nINHERITS: grid\n").unwrap();
     let lines = |s: &Setup| crate::commands::claims::problems(&s.ctx, &s.inst, &s.meta()).unwrap().lines;
     assert_eq!(
@@ -3871,7 +3871,7 @@ fn check_says_when_cactarium_cannot_list_providers() {
 fn check_names_the_provider_of_a_header() {
     let (s, fake) = overridable_with_fake(false);
     s.add(&["max/plain"], yes()).unwrap();
-    let ccl = s.inst.root.join("Cactus/repos/plain/Plain/interface.ccl");
+    let ccl = s.inst.home().join("Cactus/repos/plain/Plain/interface.ccl");
     std::fs::write(&ccl, "IMPLEMENTS: plain\nUSES INCLUDE: Plain_Guts.h\n").unwrap();
     {
         let mut f = fake.lock().unwrap();
@@ -3970,7 +3970,7 @@ fn a_refetch_to_a_stack_warns_of_claim_problems_without_failing() {
         super::super::refetch::dispatch(&s.ctx, args)
     };
     refetch(&s).unwrap_or_else(|e| panic!("{e:#}"));
-    assert!(s.inst.root.join("Cactus/arrangements/Solo/Solo/interface.ccl").is_file(), "the stack is installed");
+    assert!(s.inst.home().join("Cactus/arrangements/Solo/Solo/interface.ccl").is_file(), "the stack is installed");
     let asked: Vec<String> = log.lock().unwrap().iter().map(|(p, _)| p.clone()).collect();
     let at = asked.iter().position(|p| p.contains("/stacks/max/stack/releases/1.0.0")).unwrap();
     assert!(asked[at..].iter().any(|p| p == "/api/v1/lookup"), "checked after the fetch: {asked:?}");
@@ -4057,9 +4057,9 @@ fn pack_of_a_repo_the_installation_never_fetched_is_refused() {
          !REPO_PATH = $2\n!CHECKOUT = Priv/One\n",
         section(&aurl, &a, &["App/App"])
     );
-    let th = s.inst.root.join("pack.th");
+    let th = s.inst.home().join("pack.th");
     std::fs::write(&th, &list).unwrap();
-    let par = s.inst.root.join("run.par");
+    let par = s.inst.home().join("run.par");
     std::fs::write(&par, "ActiveThorns = \"App\"\n").unwrap();
     let ctx = Ctx {
         globals: crate::args::GlobalOpts { installation: Some("t".into()), ..s.ctx.globals.clone() },
@@ -4068,36 +4068,36 @@ fn pack_of_a_repo_the_installation_never_fetched_is_refused() {
     let args = crate::args::SimPackArgs {
         thornlist: th,
         parfile: par.clone(),
-        file: Some(s.inst.root.join("out.sim")),
+        file: Some(s.inst.home().join("out.sim")),
         describe: crate::args::SimDescribeArgs { force: true, yes: true, ..Default::default() },
         trim: false,
     };
     let err = format!("{:#}", crate::sim::export::pack(&ctx, args).unwrap_err());
-    let shown = s.inst.root.join("pack.th").display().to_string();
+    let shown = s.inst.home().join("pack.th").display().to_string();
     let hint = format!("\n  nofetch: not in the installation's thornlist; fetch it with `cactup inst refetch {shown}`\n");
     assert!(err.contains(&hint), "{err}");
     // A repo with a URL refused is said once, for its URL.
     assert!(err.contains("\n  tok: https://***@unfetched.pack.test/o/tok.git carries"), "{err}");
     assert!(err.contains("\n  priv: git@private.pack.test:o/priv.git is an ssh URL"), "{err}");
     assert_eq!(err.matches("\n  tok: ").count() + err.matches("\n  priv: ").count(), 2, "{err}");
-    assert!(!s.inst.root.join("out.sim").exists());
+    assert!(!s.inst.home().join("out.sim").exists());
 
     // The hint works: a refetch from the packed list fetches a repo the
     // installation's list lacked, and pack then pins it.
-    let (lurl, l) = upstream(s.inst.root.parent().unwrap(), "late", &[("Late/interface.ccl", "IMPLEMENTS: late\n")]);
+    let (lurl, l) = upstream(s.inst.home().parent().unwrap(), "late", &[("Late/interface.ccl", "IMPLEMENTS: late\n")]);
     let list = format!("!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n{}{}", section(&aurl, &a, &["App/App"]), section(&lurl, &l, &["Late/Late"]));
-    let th = s.inst.root.join("late.th");
+    let th = s.inst.home().join("late.th");
     std::fs::write(&th, &list).unwrap();
     let pack_local = |th: &std::path::Path| {
         let args = crate::args::SimPackArgs {
             thornlist: th.to_owned(),
             parfile: par.clone(),
-            file: Some(s.inst.root.join("out.sim")),
+            file: Some(s.inst.home().join("out.sim")),
             describe: crate::args::SimDescribeArgs { force: true, yes: true, local: true, ..Default::default() },
             trim: false,
         };
         crate::sim::export::pack(&ctx, args).unwrap_or_else(|e| panic!("{e:#}"));
-        let text = std::fs::read_to_string(s.inst.root.join("out.sim")).unwrap();
+        let text = std::fs::read_to_string(s.inst.home().join("out.sim")).unwrap();
         cactup_ecosystem_common::sim::SimFile::from_toml(&text).unwrap()
     };
     let late = |file: &cactup_ecosystem_common::sim::SimFile| file.repos.iter().find(|r| r.name == "late").unwrap().commit.clone();

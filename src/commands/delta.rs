@@ -85,7 +85,7 @@ pub fn installation_delta(ctx: &Ctx, alias: Option<String>) -> Res<()> {
                 .installations
                 .get(&alias)
                 .ok_or_else(|| anyhow::anyhow!("No installation named \"{alias}\" (see `cactup list`)"))?;
-            Installation::new(alias, &entry.path)
+            Installation::of(entry)
         }
         None => Installation::resolve(ctx)?,
     };

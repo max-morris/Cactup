@@ -227,7 +227,7 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
             let Some(entry) = db.installations.get(&alias) else {
                 bail!("The installation was not created");
             };
-            summary.did("installation", format!("{} installed at '{}'", alias.bold(), entry.path));
+            summary.did("installation", format!("{} installed at '{}'", alias.bold(), Installation::of(entry).shown_path().display()));
             // The same import again would not find it: it installs anew with
             // --new-installation, and finds no installation for a file
             // without commit pins.
@@ -344,10 +344,10 @@ fn refetch_to_pins(
     bundle: Option<Arc<Bundle>>,
 ) -> Res<Vec<String>> {
     let (content, _) = super::install::pinned_thornlist(sim_file, path)?;
-    let imports = inst.root.join("imports");
+    let imports = inst.imports_dir();
     std::fs::create_dir_all(&imports).with_context(|| format!("Failed to create '{}'", imports.display()))?;
     let thornlist = imports.join(&sim_file.thornlist.filename);
-    crate::cow::Cow::at(&inst.root)?.before_replace(&thornlist)?;
+    crate::cow::Cow::at(inst)?.before_replace(&thornlist)?;
     std::fs::write(&thornlist, content).with_context(|| format!("Failed to write '{}'", thornlist.display()))?;
     super::refetch::dispatch(
         ctx,
@@ -375,7 +375,7 @@ fn refetch_to_pins(
 fn still_differs(inst: &Installation, differences: &[String], path: &Path, sim_file: &SimFile) -> String {
     let mut out = format!("Installation {} still differs from the file:\n  {}", inst.alias, differences.join("\n  "));
     if differences.iter().any(|d| d.ends_with("has uncommitted changes there")) {
-        let thornlist = inst.root.join("imports").join(&sim_file.thornlist.filename);
+        let thornlist = inst.imports_dir().join(&sim_file.thornlist.filename);
         out.push_str(&format!(
             "\nRefetch over the local changes with `cactup -I {} inst refetch --overwrite-modified {}`.",
             paste_word(&inst.alias),
@@ -437,7 +437,7 @@ fn matching_installation(ctx: &Ctx, sim: &SimFile) -> Res<Option<String>> {
     // so it must not stop the import, which installs a fresh copy instead.
     // An interrupt still stops it.
     for entry in candidates {
-        let inst = Installation::new(entry.alias.clone(), &entry.path);
+        let inst = Installation::of(entry);
         match differences(&inst, sim) {
             Ok(differences) if differences.is_empty() => return Ok(Some(entry.alias.clone())),
             Ok(_) => {}
@@ -652,10 +652,10 @@ pub(crate) fn create_from_sim(
     knobs: IndexMap<String, String>,
     req: &crate::sim::CreateRequest,
 ) -> Res<crate::sim::Simulation> {
-    let imports = inst.root.join("imports");
+    let imports = inst.imports_dir();
     std::fs::create_dir_all(&imports).with_context(|| format!("Failed to create '{}'", imports.display()))?;
     let parfile = imports.join(&sim_file.parfile.filename);
-    crate::cow::Cow::at(&inst.root)?.before_replace(&parfile)?;
+    crate::cow::Cow::at(inst)?.before_replace(&parfile)?;
     std::fs::write(&parfile, &sim_file.parfile.text)
         .with_context(|| format!("Failed to write '{}'", parfile.display()))?;
     let mut sim = crate::sim::create(ctx, machine, inst, &crate::sim::CreateRequest { parfile: &parfile, ..*req })?;

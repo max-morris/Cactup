@@ -274,7 +274,7 @@ impl World {
     }
 
     fn cactus(&self) -> PathBuf {
-        self.inst.root.join("Cactus")
+        self.inst.home().join("Cactus")
     }
 
     /// The pristine thornlist with every upstream path named by [`public`].
