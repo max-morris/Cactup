@@ -559,7 +559,8 @@ View one simulation:
 cactup sim show mysim              # Summary
 cactup sim show mysim --long       # Full details with per-restart info
 cactup sim show mysim --output-dir          # Print the current output directory
-cactup sim show mysim --output-dir --restart-id 2  # Print the 3rd restart output dir
+cactup sim show mysim --output-dir --restart 2  # Print the 3rd restart output dir
+cactup sim show mysim --restart 2  # The 3rd restart in detail
 ```
 
 `--long` also prints the paths of the optionlist and thornlist that this
@@ -574,6 +575,7 @@ Stream simulation output:
 
 ```sh
 cactup sim log mysim               # Last 100 lines
+cactup sim log mysim --restart 1   # Those of the 2nd restart
 cactup sim log mysim --follow      # Live split-pane view of stdout/stderr
 ```
 
