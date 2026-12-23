@@ -1778,6 +1778,33 @@ mod tests {
         assert!(sim.exe().is_file());
     }
 
+    /// `-f` replaces the directory of the simulation named, never one that
+    /// holds others: not through the name, not through `--sim-dir`.
+    #[test]
+    fn a_forced_create_never_takes_other_simulations_with_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let machine = fake_machine(&tmp.path().join("mdb-fake"));
+        let inst = fake_installation(&tmp.path().join("inst"));
+        let ctx = fake_ctx(&tmp.path().join("db"));
+        let parfile = tmp.path().join("bbh.par");
+        fs::write(&parfile, "x\n").unwrap();
+        let kept = crate::sim::create(&ctx, &machine, &inst, &create_req(&parfile)).unwrap();
+        let forced = |name: &str, sim_dir: Option<&Path>| {
+            let req = crate::sim::CreateRequest { overwrite: true, force: true, name, sim_dir, ..create_req(&parfile) };
+            crate::sim::create(&ctx, &machine, &inst, &req).map(|_| ()).map_err(|e| format!("{e:#}"))
+        };
+
+        for name in [".", "..", "", "../sim", "bbh/", "bbh/output-0000", kept.dir.to_str().unwrap()] {
+            let err = forced(name, None).unwrap_err();
+            assert!(err.contains("cannot name a simulation"), "{name}: {err}");
+        }
+        let err = forced("other", kept.dir.parent()).unwrap_err();
+        assert!(err.contains("it holds simulation bbh"), "{err}");
+        assert!(kept.exe().is_file());
+        forced("bbh", None).unwrap();
+        forced("with space..+", None).unwrap();
+    }
+
     #[test]
     fn resubmit_allocates_a_fresh_restart_and_leaves_checkpoints_alone() {
         let tmp = tempfile::tempdir().unwrap();

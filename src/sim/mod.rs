@@ -346,6 +346,28 @@ impl Replaced {
     }
 }
 
+/// Fails when replacing `dir` for simulation `name` would take cactup's home,
+/// an installation, or another simulation with it: `--sim-dir` can name any
+/// directory.
+fn check_replaceable(
+    dir: &Path,
+    name: &str,
+    registry: &crate::installation::SimRegistry,
+    db: &crate::database::Database,
+    cactup_home: &Path,
+) -> Res<()> {
+    let others = registry.simulations.iter().filter(|(other, _)| *other != name);
+    let held = std::iter::once(("cactup's home".to_owned(), cactup_home))
+        .chain(db.installations.iter().map(|(alias, e)| (format!("installation {alias}"), Path::new(&e.path))))
+        .chain(others.map(|(other, e)| (format!("simulation {other}"), e.dir.as_path())));
+    for (what, path) in held {
+        if path.exists() && crate::commands::removal_takes(dir, path) {
+            bail!("Cannot replace '{}': it holds {what}", dir.display());
+        }
+    }
+    Ok(())
+}
+
 /// Take back a create, under the installation lock held by the caller:
 /// remove what it made at `made` (once it has begun making it) and its
 /// registry entry, then put back what it moved out of the way. The caller
@@ -400,6 +422,10 @@ fn create_provisional(
     req: &CreateRequest,
 ) -> Res<(Simulation, Provisional)> {
     let CreateRequest { overwrite, force, ignore_machine, name, parfile, config, sim_dir } = *req;
+    // Its directory is named so: `../sim` would be all simulations of a config.
+    if !crate::commands::is_plain_name(name) {
+        bail!("\"{name}\" cannot name a simulation: a simulation is named, not given as a path");
+    }
     let inst_meta = inst.meta()?;
     let sim_home = inst_meta.sim_home()?.to_owned();
     let cactus_root = inst.cactus_root()?;
@@ -456,6 +482,14 @@ fn create_provisional(
     // check/insert and the skeleton creation must not race another create.
     let locked = inst.locked()?;
     let mut registry = locked.simulations()?;
+
+    if overwrite {
+        let database = ctx.db.read()?;
+        check_replaceable(&dir, name, &registry, &database, &crate::CACTUP_ROOT)?;
+        if let Some(old) = registry.simulations.get(name) {
+            check_replaceable(&old.dir, name, &registry, &database, &crate::CACTUP_ROOT)?;
+        }
+    }
 
     // What stands in the way is moved aside, not removed: a create that
     // fails part way puts it back, and keeping the new simulation removes it.
@@ -690,6 +724,28 @@ mod tests {
 
         // Missing file.
         assert!(validate_parfile(&dir.path().join("ghost.par")).is_err());
+    }
+
+    #[test]
+    fn a_simulation_replaces_neither_cactups_home_nor_an_installation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, src) = (tmp.path().join("home"), tmp.path().join("src"));
+        let (cactup, et) = (home.join(".cactup"), src.join("et"));
+        let sim = cactup.join("simulations/et/sim/bbh");
+        fs::create_dir_all(&sim).unwrap();
+        fs::create_dir_all(&et).unwrap();
+        let mut db = crate::database::Database::new();
+        let entry = serde_json::json!({ "alias": "et", "path": et });
+        db.installations.insert("et".to_owned(), serde_json::from_value(entry).unwrap());
+        let check = |dir: &Path| check_replaceable(dir, "bbh", &Default::default(), &db, &cactup);
+        for (dir, what) in
+            [(&home, "cactup's home"), (&cactup, "cactup's home"), (&src, "installation et"), (&et, "installation et")]
+        {
+            let err = format!("{:#}", check(dir).unwrap_err());
+            assert!(err.contains(what), "{}: {err}", dir.display());
+        }
+        check(&sim).unwrap();
+        check(&et.join("Cactus")).unwrap();
     }
 
     #[test]

@@ -800,7 +800,9 @@ one path component (`commands::is_plain_name`): never empty, `.`, `..`, or
 anything with a `/`. A config's name is checked as an argument, of every
 command that takes one; the names taken from a `.sim` file by `import`, and a
 new simulation's in `sim create`, where they are used. Existing ones are
-looked up whatever they are named.
+looked up whatever they are named. A `sim create` that replaces (`--overwrite`,
+`-f`) refuses a directory that holds cactup's home, an installation, or another
+of the installation's simulations.
 
 **Symbolic copies (`installation cp -s`).** A symbolic copy makes the same
 real directories as a copy, and in them, for every file of the Cactus tree

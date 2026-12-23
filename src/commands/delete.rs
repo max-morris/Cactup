@@ -10,7 +10,7 @@
 //! the installation's own entries go, by name. Nothing that holds cactup's
 //! home or another installation is ever removed ([`Deletion::new`]).
 
-use super::{prompt_with_default, remove_tree_until, Ctx};
+use super::{prompt_with_default, removal_takes, remove_tree_until, Ctx};
 use crate::database::Database;
 use crate::installation::Installation;
 use crate::Res;
@@ -207,20 +207,6 @@ impl Deletion {
         deletion.tree = deletion.targets.contains(&tree).then_some(tree);
         Ok(deletion)
     }
-}
-
-/// Whether removing `target` takes `path` with it: `path` is `target`, lies
-/// under it, or is reached through it when `target` is a symlink. Canonical
-/// paths are compared, `target`'s own last component as it is: only the link
-/// goes when that is one.
-fn removal_takes(target: &Path, path: &Path) -> bool {
-    let resolve = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
-    let entry = |p: &Path| match (p.parent(), p.file_name()) {
-        (Some(parent), Some(name)) => resolve(parent).join(name),
-        _ => p.to_owned(),
-    };
-    let target = entry(target);
-    resolve(path).starts_with(&target) || path.ancestors().any(|p| entry(p) == target)
 }
 
 /// Whether the state directory `dir` is also the home of a cactup, be it one
