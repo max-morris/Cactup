@@ -1552,9 +1552,9 @@ fn log(ctx: &Ctx, name: Option<String>, attempt: Option<u32>, mode: crate::tail:
         crate::tail::note_unreadable_record(&subject, e, &sources);
     }
     let machine = machine::LogMachine::new(ctx);
-    crate::tail::tail_log(&sources, mode, &subject, &dir.join("running.lock"), |progress| {
+    crate::tail::tail_log(&sources, mode, &subject, || {
         let attempt = BuildAttempt::open(&config_dir, id).map_err(|_| anyhow!("its record cannot be read"))?;
-        run_record(&attempt).has_ended(|| machine.scheduler(), progress)
+        run_record(&attempt).look(|| machine.scheduler())
     })
 }
 

@@ -256,14 +256,12 @@ cactup sim log mysim --restart 1 --follow-out | grep ERROR
 terminal it opens the split-pane view, of a finished run too, and stays there
 until you leave it.
 
-A run has ended once nothing is executing it and the scheduler no longer lists
-its job. A finished job that is still leaving the queue is waited for, and one
-that was queued again is followed into its next run. A job that vanished while
-it ran counts as ended after five minutes without a sign of life. If cactup
-cannot tell, for example because the scheduler does not answer, it says so
-once: a run that recorded its end is then taken to have ended, and any other
-one is followed until `Ctrl-C`. A run that has ended without leaving a log is
-an error naming the files that cactup looked for.
+A run has ended once the scheduler no longer knows its job; one in the
+foreground, once nothing executes it. A job that is still leaving the queue,
+or was queued again, is waited for. A killed job counts as running for five
+minutes after its last sign of life. If cactup cannot tell, it says so once,
+and follows the run until `Ctrl-C` unless the run recorded its end. An ended
+run without a log is an error.
 
 ## Output files
 

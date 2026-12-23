@@ -439,21 +439,6 @@ impl Statuses {
     }
 }
 
-/// Run `ask`, a query about `jobs` jobs, under a progress line; `ask` counts
-/// the jobs answered.
-fn shown_asking<T>(jobs: usize, ask: impl FnOnce(&(dyn Fn(usize) + Sync)) -> T) -> T {
-    let (progress, renderer) = crate::manifest::setup_prodash_if_tty();
-    let asking = progress.add_child("ask the scheduler");
-    asking.init(Some(jobs), Some(prodash::unit::label("jobs")));
-    let asking = std::sync::Mutex::new(asking);
-    let answer = ask(&|n| asking.lock().expect("progress poisoned").inc_by(n));
-    drop(asking);
-    if let Some(renderer) = renderer {
-        renderer.shutdown_and_wait();
-    }
-    answer
-}
-
 /// Scheduler driver for one machine.
 pub struct Scheduler<'m> {
     meta: &'m Meta,
@@ -670,18 +655,7 @@ impl<'m> Scheduler<'m> {
     /// asking is only the best-effort check for a requeued job, and must not
     /// hold up a record that ended for good. Before the end it is the error.
     pub fn get_status_of(&self, job: JobRef<'_>, ended: bool) -> Res<JobStatus> {
-        Self::taken_after_end(self.get_status(job), job, ended)
-    }
-
-    /// [`Self::get_status_of`] under a progress line, for a command that has
-    /// printed nothing yet.
-    pub fn get_status_shown(&self, job: JobRef<'_>, ended: bool) -> Res<JobStatus> {
-        let answer = shown_asking(1, |_| self.get_status(job));
-        Self::taken_after_end(answer, job, ended)
-    }
-
-    fn taken_after_end(answer: Res<JobStatus>, job: JobRef<'_>, ended: bool) -> Res<JobStatus> {
-        match answer {
+        match self.get_status(job) {
             Err(e) if ended && e.downcast_ref::<FailedQuery>().is_some() => {
                 note_taken_as_ended(job.id);
                 Ok(JobStatus::Unknown)
@@ -864,7 +838,15 @@ impl<'m> Scheduler<'m> {
     /// failing with "interrupted" on Ctrl-C rather than handing back the
     /// statuses it did not get.
     pub fn get_statuses_shown(&self, jobs: &[JobRef<'_>]) -> Res<Statuses> {
-        let statuses = shown_asking(jobs.len(), |done| self.get_statuses_counted(jobs, done));
+        let (progress, renderer) = crate::manifest::setup_prodash_if_tty();
+        let asking = progress.add_child("ask the scheduler");
+        asking.init(Some(jobs.len()), Some(prodash::unit::label("jobs")));
+        let asking = std::sync::Mutex::new(asking);
+        let statuses = self.get_statuses_counted(jobs, &|n| asking.lock().expect("progress poisoned").inc_by(n));
+        drop(asking);
+        if let Some(renderer) = renderer {
+            renderer.shutdown_and_wait();
+        }
         if gix::interrupt::is_triggered() {
             bail!("Interrupted");
         }

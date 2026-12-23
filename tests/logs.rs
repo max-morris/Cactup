@@ -168,6 +168,26 @@ submitted = "2026-05-01T12:00:00Z"
         }
     }
 
+    /// Let the run of this record have ended before any requeue window.
+    fn long_ago(&self, record: &str) {
+        let old = text(&self.path(record));
+        let lines = old.lines().map(|line| match line.starts_with("finished = ") {
+            true => "finished = \"2026-05-01T13:00:00Z\"",
+            false => line,
+        });
+        self.write(record, &lines.collect::<Vec<_>>().join("\n"));
+    }
+
+    /// A lock and a heartbeat in `dir`, last written `age` seconds ago by a
+    /// run on another host.
+    fn beat(&self, dir: &str, age: u64) {
+        for (name, content) in [("running.lock", "another-host\n12\n34\n"), ("heartbeat", "")] {
+            self.write(&format!("{dir}/{name}"), content);
+            let file = fs::File::options().write(true).open(self.path(&format!("{dir}/{name}"))).unwrap();
+            file.set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+        }
+    }
+
     fn command(&self, args: &str) -> Command {
         let mut command = Command::new(CACTUP);
         command
@@ -386,6 +406,9 @@ fn following_a_finished_run_prints_its_whole_log() {
     home.logs(&format!("{dir}/build"), "attempt0");
     home.sim(&[(true, false), (true, false)]);
     home.logs("sims/bbh/output-0000/bbh", "restart0");
+    home.long_ago(&format!("{dir}/build.toml"));
+    home.long_ago("sims/bbh/output-0000/.cactup/restart.toml");
+    home.write("queue", "40 R\n70 R\n");
     let files = |stem: &str| (text(&home.path(&format!("{stem}.out"))), text(&home.path(&format!("{stem}.err"))));
     for (command, stem, subject) in [
         ("build log", format!("{dir}/build"), "sim attempt 0000"),
@@ -451,8 +474,8 @@ fn an_unanswered_question_does_not_hold_up_a_recorded_end() {
     }
 }
 
-/// Runs that ended without recording it: an interrupted foreground build,
-/// whose heartbeat is still fresh, and a job gone before it started.
+/// Runs that ended without recording it: a job gone before it started, and an
+/// interrupted foreground build, whose heartbeat is still fresh.
 #[test]
 fn a_run_that_ended_without_saying_so_is_not_waited_on() {
     let home = Home::new();
@@ -472,51 +495,66 @@ fn a_run_that_ended_without_saying_so_is_not_waited_on() {
     assert_eq!(home.cactup("build log -o").success().out, whole, "interrupted in the foreground");
 }
 
-/// A follow returns once the run ends under it, with its last lines: a live
-/// run from the last 100 lines on; one that recorded its end while its job is
-/// leaving the queue, whole.
+/// A killed job leaves its lock, which counts as held from another host for
+/// 15 minutes. That holds nothing up, nor cuts the log short.
+#[test]
+fn the_lock_of_a_killed_job_does_not_count() {
+    let home = Home::new();
+    let (stopped, killed) = (home.attempt(0, true), home.attempt(1, false));
+    for (id, dir, ages) in [(0, stopped, [10, 1000]), (1, killed, [400, 1000])] {
+        home.logs(&format!("{dir}/build"), "killed");
+        for age in ages {
+            home.beat(&dir, age);
+            let out = home.cactup(&format!("build log --attempt {id} -o")).success().out;
+            assert_eq!(out, text(&home.path(&format!("{dir}/build.out"))), "{id}, {age} s");
+        }
+    }
+    // Without a recorded end and with a fresh heartbeat, it may be alive.
+    let dir = "et/Cactus/configs/sim/.cactup-builds/0001";
+    home.beat(dir, 10);
+    home.follows("build log --attempt 1 -o", &format!("{dir}/build.out"));
+}
+
+/// A follow of a live run starts at its last lines and returns when the run
+/// ends, with its last ones.
 #[test]
 fn a_follow_returns_when_the_run_ends() {
     let home = Home::new();
     let dir = home.attempt(0, false);
     home.logs(&format!("{dir}/build"), "attempt0");
-    let log = home.path(&format!("{dir}/build.out"));
-    // Held by this test, a live process on this host.
-    let lock = home.path(&format!("{dir}/running.lock"));
-    let start = fs::read_to_string("/proc/self/stat").unwrap();
-    let start = start.rsplit(')').next().unwrap().split_whitespace().nth(19).unwrap().to_owned();
-    let host = gethostname::gethostname().into_string().unwrap();
-    fs::write(&lock, format!("{host}\n{}\n{start}\n", std::process::id())).unwrap();
-    home.write("queue", "40 R\n");
+    home.beat(&dir, 0);
     let seen = home.path("seen");
-    let follow = || {
-        let child = home.command("build log -o").stdout(fs::File::create(&seen).unwrap()).spawn().unwrap();
-        let started = Instant::now();
-        while !text(&seen).contains("attempt0 out 299\n") {
-            assert!(started.elapsed() < Duration::from_secs(60), "nothing printed");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        child
-    };
-    let append = |line: &str| fs::File::options().append(true).open(&log).unwrap().write_all(line.as_bytes()).unwrap();
-
-    let child = follow();
-    append("the last line\n");
-    fs::remove_file(&lock).unwrap();
+    let child = home.command("build log -o").stdout(fs::File::create(&seen).unwrap()).spawn().unwrap();
+    let started = Instant::now();
+    while !text(&seen).contains("attempt0 out 299\n") {
+        assert!(started.elapsed() < Duration::from_secs(60), "nothing printed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut log = fs::File::options().append(true).open(home.path(&format!("{dir}/build.out"))).unwrap();
+    log.write_all(b"the last line\n").unwrap();
     home.attempt(0, true);
-    home.write("queue", "no such job\n");
     assert!(finish(child, "build log -o").status.success());
     let out = text(&seen);
     assert!(out.starts_with("attempt0 out 200\n") && out.ends_with("299\nthe last line\n"), "{out}");
+}
 
+/// Torque copies the output back after the run has recorded its end, while it
+/// lists the job as exiting, a state that no pattern reads.
+#[test]
+fn a_follow_waits_for_a_log_that_is_copied_back() {
+    let home = Home::new();
+    let dir = home.attempt(0, true);
     home.write("queue", "40 R\n");
-    let mut child = follow();
+    let mut child = home.command("build log -o").spawn().unwrap();
     std::thread::sleep(Duration::from_secs(1));
+    home.write("queue", "40 E\n");
+    std::thread::sleep(Duration::from_secs(11));
     assert!(child.try_wait().unwrap().is_none(), "its job is still listed");
-    append("from the job script\n");
+    home.logs(&format!("{dir}/build"), "attempt0");
     home.write("queue", "no such job\n");
-    assert!(finish(child, "build log -o").status.success());
-    assert_eq!(text(&seen), text(&log));
+    let output = finish(child, "build log -o");
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), text(&home.path(&format!("{dir}/build.out"))));
 }
 
 /// Without --machine: the detected machine is asked, silently. A host that
@@ -561,19 +599,19 @@ fn the_log_commands_never_prompt_and_print_only_the_log() {
     assert!(err.contains("claimed by several machines (fake, fake2)"), "{err}");
 }
 
-/// A finished run whose log is gone is an error that names the files.
+/// Following a finished run whose log is gone is an error that names the
+/// files; without a flag there is just no output.
 #[test]
 fn a_finished_run_without_a_log_is_an_error() {
     let home = Home::new();
     let dir = home.attempt(0, true);
-    home.sim(&[(true, false)]);
-    for command in ["build log", "build log -o", "build log -f"] {
+    home.long_ago(&format!("{dir}/build.toml"));
+    assert!(home.cactup("build log").success().out.contains("No output yet for sim attempt 0000"));
+    for command in ["build log -o", "build log -f"] {
         let err = home.cactup(command).refused();
         assert!(err.contains("sim attempt 0000 has no readable log\nLooked for '"), "{command}: {err}");
         assert!(err.contains(&format!("{dir}/build.out'")), "{command}: {err}");
     }
-    let err = home.cactup("sim log bbh").refused();
-    assert!(err.contains("bbh output-0000 has no readable log"), "{err}");
 }
 
 /// `test log` follows by the same rule.
