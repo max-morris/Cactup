@@ -72,7 +72,8 @@ Non-goals (dropped per §0): remote/SSH execution, source-tree sync, archiving.
   ordinary case, not a fixed name: it is the thornlist's `!DEFINE ROOT`
   (`root-dir`, recorded once at install time — §8.1), which must name a real
   subdirectory of the installation directory — a `!DEFINE ROOT` that is
-  absent, `.`, absolute, or contains `..` is a hard error at install.
+  absent, `.`, absolute, contains `..`, or is in `.cactup` or `imports` is a
+  hard error at install.
 - **Active installation** — the default target for installation-local commands.
 - **config** — a particular build of Cactus within an installation (compile
   flags + thornlist). Each installation has an **active config**.
@@ -783,6 +784,45 @@ test scripts, as it picks every script (§11.2); `--variants` on `machine
 show`, now `--flavors`. They are kept indefinitely (`args::RETIRED_FLAGS`). This
 paragraph is the one place they are documented: user docs never mention them.
 
+**What a deletion never takes.** An installation's state directory is
+`<prefix>/.cactup`, so with `install --install-prefix $HOME` it is cactup's own
+home, and `install` accepts that. `installation delete` compares canonical
+paths. Where the state directory is or holds a cactup home (this one, or any
+directory with a `database.json`, `bin`, `mdb`, or `machines` in it), only the
+installation's own entries go, by name
+(`Installation::state_entries`; whatever is added to the state directory must
+be listed there), and the directory stays. A tree that holds cactup's home is
+kept. Another installation's home or Cactus tree inside the tree is refused,
+even with `-f`: delete that one first. A directory registered under two aliases
+stays until the last of them is deleted, and so does a tree shared by two
+installations with nested homes (`~/src` with the root `a/Cactus`, `~/src/a`
+with the root `Cactus`). A home that is left empty but cannot be removed (it is
+a symlink, or its parent is not writable) is kept and named; the installation
+is unregistered all the same. `import` does not record what it writes in
+`<prefix>/imports/`, so where the prefix holds anything not put there by
+cactup, or the state directory is a cactup home, `imports/` stays and
+`installation delete` says so.
+
+**Names that become directories.** A config, a machine, or a new simulation is
+named by one path component (`commands::is_plain_name`): never empty, `.`, `..`, or
+anything with a `/`. A config's name is checked as an argument, of every
+command that takes one; the names taken from a `.sim` file by `import`, and a
+new simulation's in `sim create`, where they are used. Existing ones are
+looked up whatever they are named. A machine is found by such a name only
+(`Mdb::machine_dir`), so `machine delete` never removes a directory given as a
+path.
+
+**What a new simulation may replace.** `sim create --overwrite` (or `-f`)
+replaces an empty directory or a simulation: a directory with
+`.cactup/simulation.toml`, or the one registered under the same name, so that a
+simulation without its record can be replaced. Any other directory is refused,
+since `--sim-dir` can name any. So is a simulation that holds cactup's home, an
+installation, its Cactus tree, or another of the installation's simulations. The
+"already exists" error suggests `--overwrite` only where it would be accepted.
+A path with a `..` after a directory that does not exist is refused: creating
+that directory would make the path name another place, unchecked. A create that
+fails removes the simulation directory only if it made that directory itself.
+
 **Symbolic copies (`installation cp -s`).** A symbolic copy makes the same
 real directories as a copy, and in them, for every file of the Cactus tree
 and of `imports/`, an absolute symlink to the same file in the source (a
@@ -863,7 +903,12 @@ resolved value is recorded **once, at install time**, as `root-dir` in
 tree cannot move; the remedy for a thornlist that wants a different one is a
 fresh install (and `installation refetch` runs the same validation, so a
 thornlist that newly omits `ROOT` fails there too, before the recorded-value
-comparison below). From here on this section writes `<root-dir>` for the
+comparison below). A new installation's root may not be in `.cactup` or
+`imports` either (`validate_new_root_dir`; `install` and `bundle`); an existing
+one with such a root keeps working, and its deletion keeps the tree where
+`.cactup` is a cactup home. A recorded `root-dir` that is empty, `.`, absolute,
+or has a `..` is a damaged record and an error wherever the tree is asked for.
+From here on this section writes `<root-dir>` for the
 resolved directory (`Cactus` in the ordinary Einstein Toolkit case) and
 `<installation home>` for the directory one level up. `install`'s optional
 convenience symlink (`--symlink-prefix`/`--symlink-name`/`--no-symlink`)
@@ -4080,8 +4125,9 @@ Port of `create()` (`simfactory-docs.txt` §14.1):
    `<sim-home>/<config>/<SimName>` (§8.1). Register it in the per-installation
    `simulations.toml` registry (§8.1).
 4. Create the simulation skeleton (§9). `--overwrite` (or `-f`) replaces a
-   pre-existing simulation of the same name, or a directory standing where the
-   new one goes (simfactory fataled instead; cactup overwrites per
+   pre-existing simulation of the same name, and an empty directory or an
+   unregistered simulation where the new one goes, and nothing else (§3.1;
+   simfactory fataled instead; cactup overwrites per
    `cactup-simfactory-design.txt`). Only `-f` proceeds while a build of the
    config is running.
 5. Write the cactup simulation metadata (§9.3), and hard-link the executable from

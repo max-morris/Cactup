@@ -102,6 +102,28 @@ pub fn p2s(pb: PathBuf) -> Res<String> {
         .ok_or(anyhow!("Failed to convert path to string"))
 }
 
+/// Whether `name` is the name of a directory, and not a path: what a config,
+/// a simulation, or a machine is named must be, since its directory is found (and
+/// deleted) by it.
+pub(crate) fn is_plain_name(name: &str) -> bool {
+    std::path::Path::new(name).file_name().is_some_and(|last| last == name)
+}
+
+/// Whether removing `target` takes `path` with it: `path` is `target`, lies
+/// under it, or is reached through it when `target` is a symlink. Canonical
+/// paths are compared, `target`'s own last component as it is: only the link
+/// goes when that is one.
+pub(crate) fn removal_takes(target: &std::path::Path, path: &std::path::Path) -> bool {
+    use std::path::Path;
+    let resolve = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let entry = |p: &Path| match (p.parent(), p.file_name()) {
+        (Some(parent), Some(name)) => resolve(parent).join(name),
+        _ => resolve(p), // `X/..`
+    };
+    let target = entry(target);
+    resolve(path).starts_with(&target) || path.ancestors().any(|p| entry(p) == target)
+}
+
 /// `remove_dir_all`, but checking `stop` (Ctrl-C) before every entry, failing
 /// with "interrupted" when it is set, and calling `removed` after each entry
 /// it deletes (for a progress count). Symlinks are removed, never followed.

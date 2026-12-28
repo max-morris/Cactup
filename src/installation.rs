@@ -505,6 +505,9 @@ pub fn cactus_root_of(install_home: &Path, root_dir: &str) -> PathBuf {
 /// `root-dir`, and a later refetch of the same list written without the
 /// `./` would then compare unequal and fail with the misleading "source tree
 /// cannot move" error.
+///
+/// For an installation to be made there is one rule more:
+/// [`validate_new_root_dir`].
 pub fn validate_root_dir(root: &str) -> Res<()> {
     let path = Path::new(root);
     if root.is_empty() || root == "." {
@@ -528,6 +531,18 @@ pub fn validate_root_dir(root: &str) -> Res<()> {
         bail!("Thornlist !DEFINE ROOT \"{root}\" contains \"..\"; it must stay inside the installation home");
     }
     Ok(())
+}
+
+/// [`validate_root_dir`], and a tree in none of the directories that cactup
+/// makes beside it. An installation from before this rule keeps working.
+pub fn validate_new_root_dir(root: &str) -> Res<()> {
+    validate_root_dir(root)?;
+    match Path::new(root).components().next().and_then(|first| first.as_os_str().to_str()) {
+        Some(taken @ (".cactup" | "imports")) => {
+            bail!("Thornlist !DEFINE ROOT \"{root}\" is in \"{taken}\", a directory used by cactup itself")
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `preferred` if it exists, else `legacy` if *that* exists, else `preferred`
@@ -607,6 +622,17 @@ impl Installation {
             return Ok(root_dir);
         }
         let root_dir = self.meta()?.root_dir.unwrap_or_else(|| DEFAULT_ROOT_DIR.to_owned());
+        // Checked before it is recorded: only an edited or a damaged record
+        // names the installation home or a directory outside it, which would
+        // be deleted as the tree.
+        use std::path::Component::{CurDir, Normal};
+        let parts = || Path::new(&root_dir).components();
+        if !parts().all(|c| matches!(c, Normal(_) | CurDir)) || !parts().any(|c| matches!(c, Normal(_))) {
+            bail!(
+                "root-dir \"{root_dir}\" in '{}' does not name a directory inside the installation",
+                self.meta_path().display()
+            );
+        }
         Ok(self.root_dir.get_or_init(|| root_dir))
     }
 
@@ -747,6 +773,25 @@ impl Installation {
 
     pub fn cactup_dir(&self) -> PathBuf {
         self.root.join(".cactup")
+    }
+
+    /// Everything cactup keeps in [`Installation::cactup_dir`], the record
+    /// (which names the root-dir) last. `installation delete` removes these by
+    /// name where that directory is cactup's own home too, so an entry added
+    /// there belongs in this list.
+    pub fn state_entries(&self) -> Vec<PathBuf> {
+        [
+            "simulations.toml",
+            "tests.toml",
+            "fetch-state.toml",
+            "thornlists",
+            "pruning",
+            ".cactup-fetch.lock",
+            ".cactup-install.lock",
+            "installation.toml",
+        ]
+        .map(|name| self.cactup_dir().join(name))
+        .to_vec()
     }
 
     /// The fetch lock (§2.3 item 6): held by whatever rewrites the source
@@ -1631,6 +1676,39 @@ mod tests {
         }
         for bad in [".", "", "./Cactus", "/abs", "../x", "a/../../x", ".."] {
             assert!(validate_root_dir(bad).is_err(), "{bad:?} should be invalid");
+        }
+    }
+
+    /// Refused where an installation is made, and only there.
+    #[test]
+    fn a_new_tree_is_in_none_of_cactups_directories() {
+        for root in [".cactup", ".cactup/Cactus", "imports", "imports/x"] {
+            validate_root_dir(root).unwrap();
+            let err = format!("{:#}", validate_new_root_dir(root).unwrap_err());
+            assert!(err.contains("a directory used by cactup itself"), "{root}: {err}");
+        }
+        for root in ["Cactus", "a/imports", ".cactup2"] {
+            validate_new_root_dir(root).unwrap();
+        }
+        assert!(validate_new_root_dir("..").is_err());
+    }
+
+    /// The recorded root is what `installation delete` removes.
+    #[test]
+    fn a_recorded_root_outside_the_installation_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = |root: &str| {
+            let inst = Installation::new("et", tmp.path());
+            let meta = InstallationMeta { root_dir: Some(root.to_owned()), ..Default::default() };
+            inst.locked().unwrap().set_meta(&meta).unwrap();
+            Installation::new("et", tmp.path()).cactus_root()
+        };
+        for root in ["", ".", "./.", "..", "a/..", "a/../../b", "/abs", "/"] {
+            let err = format!("{:#}", tree(root).unwrap_err());
+            assert!(err.contains("installation.toml' does not name a directory inside"), "{root}: {err}");
+        }
+        for root in ["Cactus", "./Cactus", "a/b", ".cactup/Cactus"] {
+            assert_eq!(tree(root).unwrap(), tmp.path().join(root));
         }
     }
 

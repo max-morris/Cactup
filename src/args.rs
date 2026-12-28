@@ -241,6 +241,15 @@ impl std::fmt::Display for MakeJobs {
     }
 }
 
+/// clap adapter for a config's name, wherever a command takes one: it is
+/// joined to a path, and `config delete` removes that.
+fn parse_config_name(s: &str) -> Result<String, String> {
+    match crate::commands::is_plain_name(s) {
+        true => Ok(s.to_owned()),
+        false => Err("a config is named, not given as a path".to_owned()),
+    }
+}
+
 /// clap adapter for `-j`: a positive integer or the word `max`.
 fn parse_make_jobs(s: &str) -> Result<MakeJobs, String> {
     if s.eq_ignore_ascii_case("max") {
@@ -1019,6 +1028,7 @@ impl BuildOpts {
 #[derive(clap::Args, Debug)]
 pub(crate) struct BuildStartArgs {
     /// The config to build (default: the active config).
+    #[clap(value_parser = parse_config_name)]
     pub name: Option<String>,
     #[clap(flatten)]
     pub opts: BuildOpts,
@@ -1088,6 +1098,7 @@ pub(crate) enum BuildCommand {
     /// Show one config's most recent build attempt in detail
     Show {
         /// Config to inspect (default: the active config).
+        #[clap(value_parser = parse_config_name)]
         name: Option<String>,
         #[clap(long, help = "Show extended per-attempt details.")]
         long: bool,
@@ -1095,6 +1106,7 @@ pub(crate) enum BuildCommand {
     /// Tail the build's stdout/stderr
     Log {
         /// Config to inspect (default: the active config).
+        #[clap(value_parser = parse_config_name)]
         name: Option<String>,
         #[clap(short, long, conflicts_with_all = ["follow_out", "follow_err"], help = "Side-by-side live TUI of stdout and stderr, until Ctrl-C.")]
         follow: bool,
@@ -1106,6 +1118,7 @@ pub(crate) enum BuildCommand {
     /// Stop a running/queued build
     Stop {
         /// Config to stop (default: the active config).
+        #[clap(value_parser = parse_config_name)]
         name: Option<String>,
         #[clap(short, long, help = "Kill the build process directly instead of a graceful stop.")]
         force: bool,
@@ -1113,6 +1126,7 @@ pub(crate) enum BuildCommand {
     /// Remove old build attempts, keeping only the most recent ones
     Prune {
         /// Config to prune (default: the active config).
+        #[clap(value_parser = parse_config_name)]
         name: Option<String>,
         #[clap(long, value_name = "N", help = "Number of most-recent attempts to keep.")]
         keep: Option<u32>,
@@ -1137,12 +1151,13 @@ pub(crate) enum CacheCommand {
     #[clap(verbatim_doc_comment)]
     Report {
         /// Config whose build to report on (default: the active config).
+        #[clap(value_parser = parse_config_name)]
         name: Option<String>,
         /// Build attempt to report on (default: the newest that recorded its compiles).
         #[clap(long, value_name = "N")]
         attempt: Option<u32>,
         /// Compare with a build of this config (default: the same config).
-        #[clap(long, value_name = "CONFIG")]
+        #[clap(long, value_name = "CONFIG", value_parser = parse_config_name)]
         against: Option<String>,
         /// Compare with a build in this installation (default: the same installation).
         #[clap(long, value_name = "ALIAS")]
@@ -1182,6 +1197,7 @@ pub(crate) enum CacheCommand {
     #[clap(verbatim_doc_comment)]
     Doctor {
         /// Config whose build to look at (default: the active config).
+        #[clap(value_parser = parse_config_name)]
         name: Option<String>,
         /// Build attempt to look at (default: the newest that went through the cache).
         #[clap(long, value_name = "N")]
@@ -1242,12 +1258,19 @@ pub(crate) enum ConfigCommand {
     /// List configs in the active installation
     List,
     /// Show a config's metadata (default: the active config)
-    Show { name: Option<String> },
+    Show {
+        #[clap(value_parser = parse_config_name)]
+        name: Option<String>,
+    },
     /// Set the installation's active config
-    Use { name: String },
+    Use {
+        #[clap(value_parser = parse_config_name)]
+        name: String,
+    },
     // §7.1
     /// Remove a config build and its metadata
     Delete {
+        #[clap(value_parser = parse_config_name)]
         name: String,
         #[clap(short, long, help = "Delete even if simulations were built from this config.")]
         force: bool,
@@ -1255,6 +1278,7 @@ pub(crate) enum ConfigCommand {
     /// Show how the source trees have diverged since this config was built
     Delta {
         /// Config to inspect (default: the active config).
+        #[clap(value_parser = parse_config_name)]
         name: Option<String>,
     },
 }
@@ -1559,7 +1583,7 @@ pub(crate) struct ImportArgs {
     #[clap(long, conflicts_with_all = ["alias", "install_prefix", "no_symlink"])]
     pub in_place: bool,
     /// Name of the config to build (default: the .sim's name).
-    #[clap(long, value_name = "NAME")]
+    #[clap(long, value_name = "NAME", value_parser = parse_config_name)]
     pub config: Option<String>,
     /// Name of the simulation (default: the .sim's name).
     #[clap(long, value_name = "NAME")]
@@ -1737,7 +1761,7 @@ pub(crate) enum SimCommand {
         /// inputs are set on the simulation.
         parfile: PathBuf,
         /// Config to attach (default: active config).
-        #[clap(long, value_name = "CONFIG")]
+        #[clap(long, value_name = "CONFIG", value_parser = parse_config_name)]
         config: Option<String>,
         // §8.1
         /// Simulation directory (default: under sim-home).
@@ -1848,7 +1872,7 @@ pub(crate) struct SimStartArgs {
     /// per task, and walltime fill in the options not given.
     pub parfile: Option<PathBuf>,
     /// Config for the implicit create (default: active config).
-    #[clap(long, value_name = "CONFIG")]
+    #[clap(long, value_name = "CONFIG", value_parser = parse_config_name)]
     pub config: Option<String>,
     /// Skip all confirmations and checks
     ///
@@ -1986,7 +2010,7 @@ pub(crate) enum TestCommand {
 #[derive(clap::Args, Debug)]
 pub(crate) struct TestStartArgs {
     /// Config whose testsuite to run (default: the active config).
-    #[clap(long, value_name = "CONFIG")]
+    #[clap(long, value_name = "CONFIG", value_parser = parse_config_name)]
     pub config: Option<String>,
     /// Skip all confirmations and checks
     ///
@@ -2081,6 +2105,43 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
     use std::path::Path;
+
+    #[test]
+    fn a_config_is_named_never_given_as_a_path() {
+        let commands: &[&[&str]] = &[
+            &["build"],
+            &["build", "run"],
+            &["build", "submit"],
+            &["build", "show"],
+            &["build", "log"],
+            &["build", "stop"],
+            &["build", "prune"],
+            &["cache", "report"],
+            &["cache", "report", "--against"],
+            &["cache", "doctor"],
+            &["config", "show"],
+            &["config", "use"],
+            &["config", "delete"],
+            &["config", "delta"],
+            &["import", "x.sim", "--config"],
+            &["sim", "create", "bbh", "bbh.par", "--config"],
+            &["sim", "submit", "bbh", "bbh.par", "--config"],
+            &["sim", "run", "bbh", "bbh.par", "--config"],
+            &["test", "run", "--config"],
+            &["test", "submit", "--config"],
+        ];
+        for command in commands {
+            let parse = |name: &str| Args::try_parse_from([&["cactup"], *command, &[name]].concat());
+            for path in ["..", ".", "", "../..", "sim/../..", "sim/", "a/b", "/home/you"] {
+                let err = parse(path).expect_err(&format!("{command:?} took '{path}'")).to_string();
+                assert!(err.contains("not given as a path"), "{command:?} '{path}': {err}");
+            }
+            // Whatever `configs/` can hold is a name.
+            for name in ["sim", "sim-debug", ".hidden", "with space", "a+b..c", "naïve"] {
+                parse(name).unwrap_or_else(|e| panic!("{command:?} '{name}': {e}"));
+            }
+        }
+    }
 
     #[test]
     fn cli_is_well_formed() {

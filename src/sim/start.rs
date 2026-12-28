@@ -93,7 +93,11 @@ fn obtain_sim(
         // that it created is used as it is.
         let mut existing = Simulation::locate(inst, &name)?;
         if let Some(why) = why_not_reusable(inst, &existing, &filename, &text, &config)? {
-            bail!("Simulation {name} already exists\n{why}.\nPass --overwrite to replace it.");
+            let (registry, database) = (inst.simulations()?, ctx.db.read()?);
+            match super::check_replaceable(&existing.dir, &name, &registry, &database, &crate::CACTUP_ROOT) {
+                Ok(()) => bail!("Simulation {name} already exists\n{why}.\nPass --overwrite to replace it."),
+                Err(e) => bail!("Simulation {name} already exists\n{why}.\n{e}"),
+            }
         }
         println!("Using simulation {}.", existing.name.bold());
         println!("It has the same parfile and build, and it never started.");
@@ -1778,6 +1782,103 @@ mod tests {
         assert!(sim.exe().is_file());
     }
 
+    /// `-f` replaces the directory of the simulation named, never one that
+    /// holds others: not through the name, not through `--sim-dir`.
+    #[test]
+    fn a_forced_create_never_takes_other_simulations_with_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let machine = fake_machine(&tmp.path().join("mdb-fake"));
+        let inst = fake_installation(&tmp.path().join("inst"));
+        let ctx = fake_ctx(&tmp.path().join("db"));
+        let parfile = tmp.path().join("bbh.par");
+        fs::write(&parfile, "x\n").unwrap();
+        let kept = crate::sim::create(&ctx, &machine, &inst, &create_req(&parfile)).unwrap();
+        let forced = |name: &str, sim_dir: Option<&Path>| {
+            let req = crate::sim::CreateRequest { overwrite: true, force: true, name, sim_dir, ..create_req(&parfile) };
+            crate::sim::create(&ctx, &machine, &inst, &req).map(|_| ()).map_err(|e| format!("{e:#}"))
+        };
+
+        for name in [".", "..", "", "../sim", "bbh/", "bbh/output-0000", kept.dir.to_str().unwrap()] {
+            let err = forced(name, None).unwrap_err();
+            assert!(err.contains("cannot name a simulation"), "{name}: {err}");
+        }
+        let err = forced("other", kept.dir.parent()).unwrap_err();
+        assert!(err.contains("it holds simulation bbh"), "{err}");
+        assert!(kept.exe().is_file());
+        // The tree is no simulation, and the flag is not suggested for it.
+        let tree = inst.cactus_root().unwrap();
+        for dir in [tree.clone(), tree.join("configs/..")] {
+            let err = forced("other", Some(&dir)).unwrap_err();
+            assert!(err.contains("it is not a simulation"), "{err}");
+            let req = crate::sim::CreateRequest { name: "other", sim_dir: Some(&dir), ..create_req(&parfile) };
+            let err = format!("{:#}", crate::sim::create(&ctx, &machine, &inst, &req).map(|_| ()).unwrap_err());
+            assert!(err.contains("already exists") && !err.contains("--overwrite"), "{err}");
+            assert!(err.ends_with("\nRemove it, or choose another path."), "{err}");
+        }
+        assert!(tree.join("configs/sim").is_dir());
+        let empty = tmp.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        let req = crate::sim::CreateRequest { name: "other", sim_dir: Some(&empty), ..create_req(&parfile) };
+        let err = format!("{:#}", crate::sim::create(&ctx, &machine, &inst, &req).map(|_| ()).unwrap_err());
+        assert!(err.contains("Pass --overwrite"), "{err}");
+        forced("other", Some(&empty)).unwrap();
+        // A simulation without its record is replaced by its own name.
+        fs::remove_file(kept.dir.join(".cactup/simulation.toml")).unwrap();
+        forced("bbh", None).unwrap();
+        forced("with space..+", None).unwrap();
+    }
+
+    /// `missing/../run` is `run` once `missing` is made: a `--sim-dir` that
+    /// changes its meaning is refused, and a create that fails removes only
+    /// what it made.
+    #[test]
+    fn a_create_never_takes_a_directory_reached_through_a_missing_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let machine = fake_machine(&tmp.path().join("mdb-fake"));
+        let inst = fake_installation(&tmp.path().join("inst"));
+        let ctx = fake_ctx(&tmp.path().join("db"));
+        let parfile = tmp.path().join("bbh.par");
+        fs::write(&parfile, "x\n").unwrap();
+        let run = tmp.path().join("run");
+        fs::create_dir(&run).unwrap();
+        fs::write(run.join("precious"), "mine\n").unwrap();
+        let cache = crate::sim::cache::cache_dir(inst.meta().unwrap().sim_home().unwrap());
+        // `fails`: with a file where the cache of executables goes, after the
+        // simulation directory is made.
+        let create = |fails: bool, sim_dir: &Path, overwrite: bool| {
+            if fails {
+                fs::create_dir_all(cache.parent().unwrap()).unwrap();
+                fs::write(&cache, "").unwrap();
+            }
+            let req = crate::sim::CreateRequest { overwrite, name: "s", sim_dir: Some(sim_dir), ..create_req(&parfile) };
+            let made = crate::sim::create(&ctx, &machine, &inst, &req).map(|sim| sim.dir).map_err(|e| format!("{e:#}"));
+            if fails {
+                fs::remove_file(&cache).unwrap();
+            }
+            made
+        };
+        for fails in [false, true] {
+            for overwrite in [false, true] {
+                let err = create(fails, &tmp.path().join("missing/../run"), overwrite).unwrap_err();
+                assert!(err.contains("missing' does not exist"), "{err}");
+                assert_eq!(fs::read_dir(&run).unwrap().count(), 1);
+                assert!(!tmp.path().join("missing").exists());
+            }
+        }
+        // Nothing is there and nothing can be made there: the link stays.
+        let dangling = tmp.path().join("dangling");
+        std::os::unix::fs::symlink(tmp.path().join("nowhere"), &dangling).unwrap();
+        create(false, &dangling, false).unwrap_err();
+        assert!(dangling.is_symlink());
+        // A `..` out of a directory that exists is fine, and is not recorded.
+        let new = tmp.path().join("run/../new/sim");
+        let err = create(true, &new, false).unwrap_err();
+        assert!(err.contains(cache.to_str().unwrap()), "{err}");
+        assert!(!tmp.path().join("new/sim").exists() && tmp.path().join("new").is_dir());
+        assert_eq!(create(false, &new, false).unwrap(), fs::canonicalize(tmp.path()).unwrap().join("new/sim"));
+        assert!(run.join("precious").is_file());
+    }
+
     #[test]
     fn resubmit_allocates_a_fresh_restart_and_leaves_checkpoints_alone() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1885,6 +1986,17 @@ mod tests {
         args.parfile = Some(parfile.clone());
         let err = obtain_sim(&ctx, &machine, &inst, &args, &|_, _| Ok(())).unwrap_err().to_string();
         assert!(err.contains("--overwrite"), "{err}");
+        // …which is not suggested where it would be refused…
+        let inside = Simulation::locate(&inst, "bbh").unwrap().dir.join("inside");
+        let req = crate::sim::CreateRequest { name: "inside", sim_dir: Some(&inside), ..create_req(&parfile) };
+        crate::sim::create(&ctx, &machine, &inst, &req).unwrap();
+        let err = obtain_sim(&ctx, &machine, &inst, &args, &|_, _| Ok(())).unwrap_err().to_string();
+        assert!(err.contains("it holds simulation inside") && !err.contains("--overwrite"), "{err}");
+        let locked = inst.locked().unwrap();
+        let mut registry = locked.simulations().unwrap();
+        registry.simulations.shift_remove("inside");
+        locked.set_simulations(&registry).unwrap();
+        drop(locked);
         // …and recreates with it.
         args.overwrite = true;
         assert!(obtain_sim(&ctx, &machine, &inst, &args, &|_, _| Ok(())).unwrap().created, "a simulation made anew");

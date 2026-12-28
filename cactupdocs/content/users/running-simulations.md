@@ -15,7 +15,7 @@ A simulation is created from a **parfile** (`.par`) or computed parfile (`.py`):
 cactup sim create mysim mysim.par
 ```
 
-This creates a simulation named `mysim` using the active config. You can also specify a config:
+This creates a simulation named `mysim` using the active config. The name is one path component: it can't contain a `/`. You can also specify a config:
 
 ```sh
 cactup sim create mysim mysim.par --config myconfig
@@ -32,6 +32,8 @@ To replace an existing simulation:
 ```sh
 cactup sim create mysim mysim.par --overwrite
 ```
+
+With `--sim-dir`, `--overwrite` also replaces an empty directory at that path, or a simulation that `cactup sim list` doesn't show. It refuses any other directory: remove that yourself, or choose another path.
 
 ### Parfile substitution
 
