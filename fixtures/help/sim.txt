@@ -1,4 +1,4 @@
-Create, run and manage simulations
+Create, run, and manage simulations
 
 Usage: cactup sim <verb> [simulation] [options]
 

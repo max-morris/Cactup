@@ -1,5 +1,5 @@
 //! What the help says beyond the clap definitions (spec §3, "Help"): which
-//! commands lead a list, the usage lines and the examples.
+//! commands lead a list, the usage lines, and the examples.
 //!
 //! The documentation generator includes this file too
 //! (`cactupdocs/src/introspect/cli.rs`), so it uses nothing of the crate. A

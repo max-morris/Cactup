@@ -191,7 +191,7 @@ fn text_wraps_at_spaces_with_its_indent() {
 /// The commands with subcommands that do something by themselves.
 const RUNS_BY_ITSELF: [&str; 2] = ["build", "knob"];
 
-/// `-h`, `--help`, `help X` and a bare parent command show the same page.
+/// `-h`, `--help`, `help X`, and a bare parent command show the same page.
 #[test]
 fn every_way_to_help_shows_the_page() {
     for (path, _) in parents() {
@@ -260,7 +260,7 @@ fn job_options_are_the_topology_flags() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 7, "bare build, and run and submit of build, sim and test");
+    assert_eq!(seen, 7, "bare build, and run and submit of build, sim, and test");
 }
 
 /// The pages of the main commands, as printed. After a change that is meant,

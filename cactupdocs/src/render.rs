@@ -375,7 +375,7 @@ fn cli_command_id(cmd: &CliCommand) -> String {
     format!("cmd-{}", cmd.path.join("-"))
 }
 
-/// The section of one command: what it does, its usage, examples and
+/// The section of one command: what it does, its usage, examples, and
 /// subcommands if it has any, and its arguments.
 fn push_cli_command_section(html: &mut String, cmd: &CliCommand) {
     html.push_str(&format!(

@@ -773,14 +773,14 @@ installation is active.
 **Help.** The grammar is `cactup <subject> <verb> [name] [options]`, beside
 plain commands (`install`, `import`, `show`, …). Every command with subcommands
 gets a help page of cactup's own, written by `src/cli/mod.rs` over the clap
-tree: usage lines, examples, "Common commands" and "Other commands"
+tree: usage lines, examples, "Common commands", and "Other commands"
 (alphabetical in each), arguments, options, and the global options under a
 heading of their own. A row says `<verb>` after a command that needs one and
 `[verb]` after one that also works alone (`build`, `knob`). Which commands are
-common, the usage lines and the examples are the tables of `src/cli/tables.rs`;
+common, the usage lines, and the examples are the tables of `src/cli/tables.rs`;
 everything else comes from the clap definitions, so a new command appears under
 "Other commands" with no entry anywhere. A command without an entry in the
-common table has one list, "Commands". `-h`, `--help`, `cactup help X` and a bare
+common table has one list, "Commands". `-h`, `--help`, `cactup help X`, and a bare
 command that needs a verb show the same page (`--help` with the long texts of
 the clap definitions). It is laid out for the width of
 the terminal, at most 100 columns, and 100 when there is none. The

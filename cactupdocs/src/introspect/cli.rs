@@ -9,7 +9,7 @@ use syn::{
     PathArguments, Type, TypePath, Variant,
 };
 
-/// Which commands lead a list, usage lines and examples: the same table that
+/// Which commands lead a list, usage lines, and examples: the same table that
 /// cactup's own help is made from.
 #[path = "../../../src/cli/tables.rs"]
 mod tables;

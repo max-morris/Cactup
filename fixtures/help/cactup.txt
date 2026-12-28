@@ -13,9 +13,9 @@ Common commands:
   build [verb]     Build a config, or manage builds
   config <verb>    Manage configs
   inst <verb>      Manage installations
-  install          Install a Cactus release, stack or thornlist
-  show             Show the active installation, config and machine
-  sim <verb>       Create, run and manage simulations
+  install          Install a Cactus release, stack, or thornlist
+  show             Show the active installation, config, and machine
+  sim <verb>       Create, run, and manage simulations
   test <verb>      Run thorn test suites
 
 Other commands:

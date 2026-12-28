@@ -369,14 +369,14 @@ pub(crate) enum Commands {
     },
     /// List installations (same as `inst list`)
     List,
-    /// Show the active installation, config and machine
+    /// Show the active installation, config, and machine
     Show,
     /// Set the active installation (same as `inst use`)
     Use {
         #[clap(help = "The alias of the installation to activate.")]
         alias: String,
     },
-    /// Install a Cactus release, stack or thornlist
+    /// Install a Cactus release, stack, or thornlist
     Install(InstallArgs),
     // §8.9
     /// Reproduce a .sim file
@@ -557,7 +557,7 @@ pub(crate) enum Commands {
         command: Option<BuildCommand>,
     },
     // §8
-    /// Create, run and manage simulations
+    /// Create, run, and manage simulations
     #[clap(subcommand)]
     Sim(SimCommand),
     // §11
