@@ -9,11 +9,18 @@ The reference below is **generated directly from cactup's command definitions**,
 
 ## Full command reference
 
-Most commands read `cactup <subject> <verb> [name] [options]`: `cactup sim submit bbh`, `cactup config list`. `cactup installation` is another spelling of `cactup inst`.
+Most commands read `cactup <SUBJECT> <VERB> [NAME] [OPTIONS]`: `cactup sim submit bbh`, `cactup config list`. `cactup installation` is another spelling of `cactup inst`.
 
-The common commands come first, in this page as in `cactup --help`. `cactup <command> --help` prints the same for one command.
+The common commands come first, in this page as in `cactup --help`. `cactup <COMMAND> --help` prints the same for one command.
 
 A command shows the options that it uses. Every command also accepts the other global options, so an alias such as `alias cactup='cactup --machine mel5'` works with all of them. `--no-validate-certs` covers every connection made by any command, updates of cactup and of the machine database included. A job option such as `--nodes` on a build that runs here is ignored with a warning.
+
+The help says in one line what an option does. What follows from it is in the guides. Two of the global options accept a risk; read about them before you use them:
+
+- `--risky-allow-untrusted-artifacts` builds code that nobody has reviewed, and sends your Cactarium token with the requests: see [Code that nobody has reviewed](../users/sharing-simulations.html#code-that-nobody-has-reviewed).
+- `--no-validate-certs` lets anyone on the network replace the code that you download, and read your passwords: see [When certificates cannot be validated](../users/updating.html#when-certificates-cannot-be-validated).
+
+`cactup releases`, `cactup install`, and `cactup inst refetch` read the releases of the Einstein Toolkit from `https://bitbucket.org/einsteintoolkit/manifest.git`, unless `--manifest-url` names another git repository. The machine is found by the host's name: `--hostname` gives another one (see [Machine Discovery](../authors/machine-discovery.html)), and `--machine` skips the search.
 
 {{cactup:cli}}
 

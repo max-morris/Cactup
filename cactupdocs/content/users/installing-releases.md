@@ -257,7 +257,7 @@ Two things to know:
 
 - **Edit by hand only what is its own.** An editor may write through a link
   into the original's file. Make the files that you are about to edit its own
-  first, by path (relative to the Cactus directory, or to where you are):
+  first, by path (absolute, or relative to the Cactus directory or to where you are):
 
   ```sh
   cactup inst reify experiment repos/carpetx

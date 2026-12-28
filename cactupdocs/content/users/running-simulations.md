@@ -181,7 +181,8 @@ Control thread count per MPI rank:
 cactup sim submit mysim -c 2        # 2 CPUs (threads) per task
 ```
 
-This is useful for hybrid MPI+OpenMP runs. Default is 1 CPU per task.
+This is useful for hybrid MPI+OpenMP runs. The default is the machine's
+`default-cpus-per-task`, or 1 where it declares none.
 
 cactup doesn't stop you from asking a node for more CPUs than it has: threads
 can share a core. It warns you, though, and says what fits:
@@ -301,7 +302,8 @@ leaves the account out of the job script.
 
 ### Job name
 
-By default, the job name is the simulation name. Override it:
+By default, the job name is the simulation's name (for a queued build,
+`build-` and the config's name; for tests, the test run's name). Override it:
 
 ```sh
 cactup sim submit mysim --job-name my-run-123
@@ -315,6 +317,11 @@ A **knob** is a value that cactup remembers for you on this machine. The
 flags above: `-a` beats the `allocation` knob, which beats the machine's
 default. `-a`, `--mail` and `--mail-type` are shorthand for `-K allocation=`,
 `-K mail=` and `-K mail-type=`.
+
+`wisdom-frequency` says how often a command ends with a piece of cactup
+wisdom: `off`, `rare` (1 command in 15), `normal` (1 in 8, the default),
+`chatty` (1 in 4), or `always`. `wisdom-kind` is `all` (the default) or
+`relevant`, for cactup tips only.
 
 Releases before December 2026 also had `user` and `email` knobs. Both are
 retired: cactup takes the user from whoever runs it, and `mail` is now the one
@@ -443,7 +450,11 @@ cactup sim submit mysim --force              # Bypass all checks
 cactup sim submit mysim --force-queue        # Bypass queue compatibility check
 ```
 
-Use `--force` only if you know what you're doing — it skips warnings about incompatible queues and unresolved parfiles.
+`--force` on `sim submit` and `sim run` stands for `--force-queue`,
+`--ignore-machine`, `--no-sim-check`, and `--overwrite`: with a parfile on the
+command line, **it replaces an existing simulation of that name**. On
+`sim create` it stands for the last three, and also creates the simulation while
+a build of its config is running. Use it only if you know what you're doing.
 
 ## Stopping and cleaning
 

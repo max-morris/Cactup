@@ -87,6 +87,10 @@ cactup test submit -n 1 -w 1:00:00   # 1 node, 1 hour
 
 Pass `--config` and `--universe` like with `test run`.
 
+`--force` on `test run` and `test submit` stands for `--force-queue`,
+`--ignore-machine`, and `--overwrite`: **it replaces an existing test run of that
+name**.
+
 ## Topology and resource control
 
 Test runs use the same topology flags as simulations:

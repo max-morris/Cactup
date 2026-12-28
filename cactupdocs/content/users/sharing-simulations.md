@@ -239,6 +239,11 @@ cactup knob inputs-home /work/$USER/cactup-inputs
 cactup cache inputs              # what is there, and how big
 cactup cache inputs --clear      # remove it all
 ```
+
+A simulation reads its inputs from there for as long as it runs or restarts, so
+clear them only when no simulation still needs one. The next import downloads
+what it needs again.
+
 The values belong to the imported simulation only — your own knobs are never
 changed — and `-K` on the command line still overrides them. If one of your
 knobs has a different value, submit says which value it is using.
@@ -481,45 +486,8 @@ Without a version, the installation stays on the track that its release came fro
 
 `@head` (the stack's branches as they are now) and `@master` (every
 repository's default branch) install unpinned, for development; cactup says
-so, because such an installation cannot be reproduced.
-
-Nobody reviews those branch tips. For a stack not trusted by Cactarium,
-Cactarium may refuse to serve them at all; if it does serve one, cactup
-warns that it may fetch and build arbitrary code and asks you to type `yes`.
-`--risky-allow-untrusted-artifacts` skips the question (the warning still
-prints), and is the only way to take such a tip in a script.
-
-The same flag covers versions that nobody has approved yet. Without it,
-`add`, `remove`, `claims`, `import`, `install`, `inst refetch`, and `bundle` ask
-Cactarium anonymously: no token, and approved versions only. So do `sim create`,
-`sim run`, and `sim submit` with a `.sim` that has an input in its own
-repository. With it, each request of those commands carries
-`x-cactarium-include-unreviewed: true` and
-your token (`CACTARIUM_TOKEN`, else the one stored by `cactup login`), if
-there is one, to the Cactarium server named by the `cactarium-url` knob,
-whatever server that is. The other commands never send the header, so a
-shared `.sim` rests on approved versions only. Those that need your token
-(`sim publish`, `download submit`, `package init`, `stack init`, `refresh`,
-`login`) send it to authenticate. Cactarium then
-serves versions awaiting review as its settings allow: to an admin's token
-always, to anyone only when the site serves unreviewed code. An answer that
-includes one is warned about, and `cactup add` lists each such release in red
-(`et/foo@1.2.0 awaits review`). Ranges prefer approved versions: a version
-awaiting review is taken only when named exactly (`@=1.2.0`), or when no
-approved version fits. An installed package is never moved to an older
-version for being awaiting review; a move to an older version is shown as a
-`downgrade`. A package added from a release awaiting review is marked so in
-`installation.toml`. Without the flag, Cactarium hides that release, so later
-commands can't read the package. They say why, and `cactup inst show` lists it
-as "awaited review when added".
-
-A sim awaiting review downloads to
-`~/.cactup/simfiles/<owner>/<name>/[<sim>/]<version>.unreviewed.sim`
-(`<sim>/` only for one sim of a multi-sim entry).
-When Cactarium cannot be asked, `cactup import` uses the cached copy of an
-approved version and never one of these. An unreviewed copy is kept while an
-installation made from it exists; once none does, a later sim download deletes
-it (after a week, so an import in progress keeps its copy).
+so, because such an installation cannot be reproduced. For what nobody has
+reviewed, see [below](#code-that-nobody-has-reviewed).
 
 A stack release is installed as it was frozen: nothing is resolved. After
 `install` and `inst refetch --release` to a stack, once their own output is
@@ -531,6 +499,56 @@ not answer in time, and does not read base packages at commits not frozen
 by any version (it says how many it left unchecked). Ctrl-C ends the check alone:
 the install or refetch that it followed stays a success. Run
 `cactup claims check` for the full check.
+
+### Code that nobody has reviewed
+
+Nobody reviews the tips of branches (`@head`, `@master`). For a stack not
+trusted by Cactarium, Cactarium may refuse to serve them at all; if it does
+serve one, cactup warns that it may fetch and build arbitrary code and asks you
+to type `yes`. `--risky-allow-untrusted-artifacts` skips the question (the
+warning still prints), and is the only way to take such a tip in a script. A
+package at a commit that is no published version (`cactup add
+owner/name#commit`) is treated the same.
+
+The same flag covers versions that nobody has approved yet. It changes what
+these commands ask of Cactarium:
+
+- `add`, `remove`, and `claims`;
+- `install`, `bundle install`, and `inst refetch`, for a stack;
+- `import` and `bundle import`;
+- `sim create`, `sim run`, and `sim submit`, for a `.sim` with an input that is
+  a file in its own repository.
+
+Without the flag they ask anonymously: no token, and approved versions only.
+**With it, each of their requests carries your token** (`CACTARIUM_TOKEN`, else
+the one stored by `cactup login`), if there is one, and
+`x-cactarium-include-unreviewed: true`. Both go to the Cactarium server named by
+the `cactarium-url` knob, whatever server that is.
+
+The other commands never send that header, so a shared `.sim` rests on approved
+versions only. Some of them need your token and send it to authenticate:
+`sim publish`, `stack publish`, `download submit`, `package init`, `stack init`,
+`refresh`, and `login`.
+
+With the header, Cactarium serves versions awaiting review as its settings
+allow: to an admin's token always, to anyone only when the site serves
+unreviewed code. An answer that includes one is warned about, and `cactup add`
+lists each such release in red (`et/foo@1.2.0 awaits review`). Ranges prefer
+approved versions: a version awaiting review is taken only when named exactly
+(`@=1.2.0`), or when no approved version fits. An installed package is never
+moved to an older version for being awaiting review; a move to an older version
+is shown as a `downgrade`. A package added from a release awaiting review is
+marked so in `installation.toml`. Without the flag, Cactarium hides that
+release, so later commands can't read the package. They say why, and `cactup
+inst show` lists it as "awaited review when added".
+
+A sim awaiting review downloads to
+`~/.cactup/simfiles/<owner>/<name>/[<sim>/]<version>.unreviewed.sim`
+(`<sim>/` only for one sim of a multi-sim entry).
+When Cactarium cannot be asked, `cactup import` uses the cached copy of an
+approved version and never one of these. An unreviewed copy is kept while an
+installation made from it exists; once none does, a later sim download deletes
+it (after a week, so an import in progress keeps its copy).
 
 ### Adding a package
 
@@ -718,7 +736,8 @@ cactup claims override --remove 'drop max/foo:incompatible-with:et/bar'
 ```
 
 `drop` and `needs` name a claim that Cactarium serves for the package in some
-version. `satisfies X Y` lets X take every need for Y without a version check.
+version, and change it in every version. `satisfies X Y` lets X take every need
+for Y without a version check.
 Name a repo of the base list that no registered package stands for as
 `local:NAME`.
 
