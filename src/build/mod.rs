@@ -5127,7 +5127,7 @@ mod tests {
         assert_eq!(fs::read_dir(exe.parent().unwrap()).unwrap().count(), 1, "nothing is left beside it");
     }
 
-    /// A copy that is refused, interrupted or fails leaves what is at the
+    /// A copy that is refused, interrupted, or fails leaves what is at the
     /// target as it was, and nothing beside it.
     #[test]
     fn an_unfinished_virtual_copy_changes_nothing() {
