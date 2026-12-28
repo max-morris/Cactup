@@ -803,9 +803,15 @@ one path component (`commands::is_plain_name`): never empty, `.`, `..`, or
 anything with a `/`. A config's name is checked as an argument, of every
 command that takes one; the names taken from a `.sim` file by `import`, and a
 new simulation's in `sim create`, where they are used. Existing ones are
-looked up whatever they are named. A `sim create` that replaces (`--overwrite`,
-`-f`) refuses a directory that holds cactup's home, an installation, or another
-of the installation's simulations.
+looked up whatever they are named.
+
+**What a new simulation may replace.** `sim create --overwrite` (or `-f`)
+replaces an empty directory or a simulation: a directory with
+`.cactup/simulation.toml`, or the one registered under the same name, so that a
+simulation without its record can be replaced. Any other directory is refused,
+since `--sim-dir` can name any. So is a simulation that holds cactup's home, an
+installation, its Cactus tree, or another of the installation's simulations. The
+"already exists" error suggests `--overwrite` only where it would be accepted.
 
 **Symbolic copies (`installation cp -s`).** A symbolic copy makes the same
 real directories as a copy, and in them, for every file of the Cactus tree
@@ -4104,8 +4110,9 @@ Port of `create()` (`simfactory-docs.txt` §14.1):
    `<sim-home>/<config>/<SimName>` (§8.1). Register it in the per-installation
    `simulations.toml` registry (§8.1).
 4. Create the simulation skeleton (§9). `--overwrite` (or `-f`) replaces a
-   pre-existing simulation of the same name, or a directory standing where the
-   new one goes (simfactory fataled instead; cactup overwrites per
+   pre-existing simulation of the same name, and an empty directory or an
+   unregistered simulation where the new one goes, and nothing else (§3.1;
+   simfactory fataled instead; cactup overwrites per
    `cactup-simfactory-design.txt`). Only `-f` proceeds while a build of the
    config is running.
 5. Write the cactup simulation metadata (§9.3), and hard-link the executable from

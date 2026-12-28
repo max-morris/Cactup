@@ -1801,6 +1801,24 @@ mod tests {
         let err = forced("other", kept.dir.parent()).unwrap_err();
         assert!(err.contains("it holds simulation bbh"), "{err}");
         assert!(kept.exe().is_file());
+        // The tree is no simulation, and the flag is not suggested for it.
+        let tree = inst.cactus_root().unwrap();
+        for dir in [tree.clone(), tree.join("configs/..")] {
+            let err = forced("other", Some(&dir)).unwrap_err();
+            assert!(err.contains("it is not a simulation"), "{err}");
+            let req = crate::sim::CreateRequest { name: "other", sim_dir: Some(&dir), ..create_req(&parfile) };
+            let err = format!("{:#}", crate::sim::create(&ctx, &machine, &inst, &req).map(|_| ()).unwrap_err());
+            assert!(err.contains("already exists") && !err.contains("--overwrite"), "{err}");
+        }
+        assert!(tree.join("configs/sim").is_dir());
+        let empty = tmp.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        let req = crate::sim::CreateRequest { name: "other", sim_dir: Some(&empty), ..create_req(&parfile) };
+        let err = format!("{:#}", crate::sim::create(&ctx, &machine, &inst, &req).map(|_| ()).unwrap_err());
+        assert!(err.contains("Pass --overwrite"), "{err}");
+        forced("other", Some(&empty)).unwrap();
+        // A simulation without its record is replaced by its own name.
+        fs::remove_file(kept.dir.join(".cactup/simulation.toml")).unwrap();
         forced("bbh", None).unwrap();
         forced("with space..+", None).unwrap();
     }

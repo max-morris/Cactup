@@ -102,8 +102,8 @@ pub fn p2s(pb: PathBuf) -> Res<String> {
         .ok_or(anyhow!("Failed to convert path to string"))
 }
 
-/// Whether `name` is the name of a directory, and not a path: what a config
-/// or a simulation is named must be, since its directory is found (and
+/// Whether `name` is the name of a directory, and not a path: what a config,
+/// a simulation, or a machine is named must be, since its directory is found (and
 /// deleted) by it.
 pub(crate) fn is_plain_name(name: &str) -> bool {
     std::path::Path::new(name).file_name().is_some_and(|last| last == name)
@@ -118,7 +118,7 @@ pub(crate) fn removal_takes(target: &std::path::Path, path: &std::path::Path) ->
     let resolve = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
     let entry = |p: &Path| match (p.parent(), p.file_name()) {
         (Some(parent), Some(name)) => resolve(parent).join(name),
-        _ => p.to_owned(),
+        _ => resolve(p), // `X/..`
     };
     let target = entry(target);
     resolve(path).starts_with(&target) || path.ancestors().any(|p| entry(p) == target)
