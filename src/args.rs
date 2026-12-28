@@ -300,14 +300,11 @@ pub(crate) struct GlobalOpts {
     /// Show more detail
     #[clap(short, long, global = true)]
     pub verbose: bool,
-    /// Target this installation for one command instead of the active one.
-    #[clap(short = 'I', long, global = true, value_name = "ALIAS")]
+    /// Use this installation instead of the active one
+    #[clap(short = 'I', long, global = true, value_name = "NAME")]
     pub installation: Option<String>,
     // §5.1
-    /// Override a knob for this command only (repeatable)
-    ///
-    /// Give NAME=VALUE or NAME VALUE. Also applies to `@KNOB(name)@` in
-    /// scripts, optionlists and parfiles. A custom knob need not exist yet.
+    /// Set a knob for this command only (repeatable)
     #[clap(
         short = 'K',
         long = "knob",
@@ -318,45 +315,34 @@ pub(crate) struct GlobalOpts {
     )]
     pub knob: Vec<KnobOverride>,
     // §4.3
-    /// Use this machine, skipping discovery entirely.
+    /// Use this machine instead of detecting one
     #[clap(long, global = true, value_name = "NAME")]
     pub machine: Option<String>,
     // §4.3
-    /// Hostname for machine discovery (default: ~/.hostname, else the system FQDN).
-    #[clap(long, global = true, value_name = "HOSTNAME")]
+    /// Detect the machine for this hostname
+    #[clap(long, global = true, value_name = "NAME")]
     pub hostname: Option<String>,
     // §2.2
-    /// Override the system MDB location.
-    #[clap(long, global = true, value_name = "PATH")]
+    /// Use this machine database
+    #[clap(long, global = true, value_name = "DIR")]
     pub mdb_path: Option<PathBuf>,
-    /// Einstein Toolkit manifest repository to read releases from
-    #[clap(long, global = true, default_value = "https://bitbucket.org/einsteintoolkit/manifest.git")]
+    /// Read Einstein Toolkit releases from this repository
+    #[clap(
+        long,
+        global = true,
+        value_name = "URL",
+        default_value = "https://bitbucket.org/einsteintoolkit/manifest.git",
+        hide_default_value = true
+    )]
     pub manifest_url: String,
-    /// Print every shell command that cactup runs to stderr.
+    /// Print every shell command run by cactup
     #[clap(long, global = true)]
     pub trace: bool,
     /// Accept untrusted and unreviewed code without asking
-    ///
-    /// Covers a stack or package at a branch tip (@head, @master), or a
-    /// package at an unpublished commit (#commit), from a source
-    /// not trusted by Cactarium. Also asks Cactarium for versions awaiting
-    /// review, and for entries awaiting their first review when your token
-    /// (cactup login) is an admin's. Your token (CACTARIUM_TOKEN, else the
-    /// one from cactup login) is sent by add, remove, claims, import,
-    /// install, inst refetch, and bundle, and by sim create, sim run, and
-    /// sim submit with a .sim file, to the Cactarium server named by
-    /// the cactarium-url knob, whatever it is. Without this option those
-    /// commands send no token. Nobody has reviewed such code. It may fetch
-    /// and build arbitrary code. The warning is still printed.
     #[clap(long, global = true)]
     pub risky_allow_untrusted_artifacts: bool,
     // §2.6
-    /// Skip all HTTPS certificate validation
-    ///
-    /// Like `curl -k`, for every connection made by this command, updates of
-    /// cactup itself included. Anyone on the network path can then change
-    /// the code that you download, and read your Cactarium token and git
-    /// passwords. svn and hg are told the same; darcs has no such option.
+    /// Skip all HTTPS certificate validation (insecure)
     #[clap(long, global = true)]
     pub no_validate_certs: bool,
 }
@@ -365,7 +351,7 @@ pub(crate) struct GlobalOpts {
 pub(crate) enum Commands {
     /// List Einstein Toolkit releases
     Releases {
-        #[clap(short, long, help = "List all releases instead of only the few most recent.")]
+        #[clap(short, long, help = "List all releases, not only the newest")]
         all: bool,
     },
     /// List installations (same as `inst list`)
@@ -374,7 +360,7 @@ pub(crate) enum Commands {
     Show,
     /// Set the active installation (same as `inst use`)
     Use {
-        #[clap(help = "The alias of the installation to activate.")]
+        #[clap(value_name = "NAME", help = "Installation to activate")]
         alias: String,
     },
     /// Install a Cactus release, stack, or thornlist
@@ -382,8 +368,7 @@ pub(crate) enum Commands {
     // §8.9
     /// Reproduce a .sim file
     ///
-    /// Installs its sources, builds them, creates the simulation, and
-    /// optionally submits or runs it.
+    /// Installs its sources, builds them, and creates the simulation.
     // `-a` is `--alias` here, as in `install`: the flattened TOPOLOGY
     // allocation keeps its long form only.
     #[command(mut_arg("allocation", |a| a.short(None)))]
@@ -394,77 +379,54 @@ pub(crate) enum Commands {
     Bundle(BundleCommand),
     // §8.11
     /// Add Cactarium packages
-    ///
-    /// Each version is added at the commit recorded for it by Cactarium.
     Add {
-        /// Packages to add: owner/name, or owner/name/Thorn for one thorn
-        ///
-        /// Repeat owner/name/Thorn for several thorns. Choose a version with
-        /// @version or @track:range, or a commit with #commit (7 or more hex
-        /// digits).
+        /// Packages to add: owner/name[/Thorn][@version|#commit]
         #[clap(required = true, value_name = "PACKAGE")]
         packages: Vec<String>,
-        /// Replace a repo already in the thornlist.
+        /// Replace a repo already in the thornlist
         #[clap(long)]
         replace: bool,
-        /// Add even if the thornlist has hand edits (they are overwritten).
+        /// Overwrite hand edits to the thornlist
         #[clap(short, long)]
         force: bool,
-        /// Move installed packages to the versions needed by the plan
-        ///
-        /// Without it, a plan that needs an installed package at another
-        /// version is refused.
+        /// Move installed packages to the versions needed
         #[clap(long)]
         upgrade: bool,
         /// Move every installed package to its newest fitting version
         #[clap(long)]
         upgrade_all: bool,
         /// Add only the packages named, without their dependencies
-        ///
-        /// Libraries are still placed.
         #[clap(long)]
         no_deps: bool,
-        /// Ignore a package's claims for this command (repeatable)
-        ///
-        /// OWNER/PKG ignores all of them. OWNER/PKG:KIND:TARGET ignores one;
-        /// KIND is dependency, incompatible-with or fork-of.
-        #[clap(long, value_name = "OWNER/PKG[:KIND:TARGET]", action = ArgAction::Append)]
+        /// Ignore a package's claims, or only its :KIND:TARGET (repeatable)
+        #[clap(long, value_name = "OWNER/PKG", action = ArgAction::Append)]
         ignore_claim: Vec<String>,
         /// Do not ask for confirmation
-        ///
-        /// Without it, cactup asks when the plan goes beyond the packages
-        /// named.
         #[clap(short, long)]
         yes: bool,
-        /// Show the plan and change nothing.
+        /// Show the plan and change nothing
         #[clap(long)]
         dry_run: bool,
     },
     // §8.11
     /// Remove packages added with `cactup add`
     ///
-    /// Any repo replaced by a package is restored. Packages brought in only for
-    /// the ones named are removed too, after the plan is shown. Refused while
-    /// another package depends on one named.
+    /// Restores the repos replaced by them, and removes the dependencies that
+    /// nothing else needs.
     Remove {
-        /// The packages: owner/name.
+        /// Packages to remove: owner/name
         #[clap(required = true, value_name = "PACKAGE")]
         packages: Vec<String>,
-        /// Remove even if the thornlist has hand edits (they are overwritten).
+        /// Overwrite hand edits to the thornlist
         #[clap(short, long)]
         force: bool,
         /// Remove only the packages named, without checking dependents
-        ///
-        /// Packages brought in for them stay. No Cactarium is needed.
         #[clap(long)]
         no_deps: bool,
         /// Do not ask for confirmation
-        ///
-        /// Without it, cactup asks when packages brought in for the ones named
-        /// would go too.
         #[clap(short, long)]
         yes: bool,
-        /// Show the plan and change nothing.
+        /// Show the plan and change nothing
         #[clap(long)]
         dry_run: bool,
     },
@@ -472,8 +434,7 @@ pub(crate) enum Commands {
     /// Inspect and correct package claims
     ///
     /// A claim is what a package says about another: a dependency, an
-    /// incompatibility, a fork. An override changes a claim for this
-    /// installation, and applies to every add and remove in it.
+    /// incompatibility, or a fork.
     #[clap(subcommand)]
     Claims(ClaimsCommand),
     // Plan §4.7
@@ -487,7 +448,7 @@ pub(crate) enum Commands {
     // §8.10
     /// Ask Cactarium to check for new releases
     Refresh {
-        /// The package or stack: owner/name.
+        /// Package or stack: owner/name
         target: String,
     },
     // §8.10
@@ -497,9 +458,9 @@ pub(crate) enum Commands {
     // §8.10
     /// Store a Cactarium API token
     ///
-    /// Create a token on the Cactarium settings page.
+    /// Create one on the settings page of Cactarium.
     Login {
-        /// The token (default: asked for).
+        /// Token to store (default: ask for it)
         #[clap(long, value_name = "TOKEN")]
         token: Option<String>,
     },
@@ -522,35 +483,7 @@ pub(crate) enum Commands {
     ///
     /// Without a verb, builds here or submits to the queue, as the machine
     /// prefers.
-    ///
-    /// The build cache reuses objects compiled by earlier builds. These
-    /// machine-global knobs control it:
-    ///
-    ///   build-cache          serve (default): reuse and store objects
-    ///                        off: do not use the cache
-    ///                        audit: serve, and check each served object
-    ///                        against a fresh compile
-    ///                        record: only measure, change nothing
-    ///   build-cache-home     absolute path of the cache
-    ///                        (default: .cactup-build-cache in the install-home)
-    ///   build-cache-relocate yes (default): share objects across installations
-    ///                        no: share only within this installation
-    ///   build-cache-size     size such as 200G. A build reports when the
-    ///                        cache exceeds it. Only `cactup cache gc`
-    ///                        removes objects.
-    ///   build-cache-preserve-exact-warnings
-    ///                        false (default): show the warnings of the
-    ///                        original compile (rarely, about another
-    ///                        config's headers)
-    ///                        true: show this build's own warnings, share
-    ///                        fewer objects between configs
-    ///
-    /// Set them with `cactup knob`, or for one build with -K:
-    ///
-    ///   cactup knob build-cache off
-    ///   cactup -K build-cache=audit build
     #[command(args_conflicts_with_subcommands = true)]
-    #[clap(verbatim_doc_comment)]
     Build {
         #[clap(flatten)]
         start: Box<BuildStartArgs>,
@@ -568,17 +501,15 @@ pub(crate) enum Commands {
     // §5
     /// Print or set default values
     ///
-    /// Standard knobs (allocation, queue, mail, …) always exist. Custom knobs
-    /// are read by @KNOB(name)@ in parfiles, scripts and optionlists. Create
-    /// one with -c, remove it with `knob delete`. Custom knob names use
-    /// lowercase letters, digits and inner dashes, and start with a letter.
+    /// Create a custom knob with -c. Scripts, optionlists, and parfiles read one
+    /// as @KNOB(name)@.
     #[command(args_conflicts_with_subcommands = true)]
     Knob {
-        /// Knob to print or set (omit to print all).
+        /// Knob to print or set (default: print all)
         name: Option<String>,
-        /// Value to set (omit to print the knob).
+        /// Value to set (default: print the knob)
         value: Option<String>,
-        /// Create a custom knob (needed the first time one is set).
+        /// Create a custom knob
         #[clap(short, long)]
         custom: bool,
         #[clap(subcommand)]
@@ -591,60 +522,38 @@ pub(crate) enum Commands {
     // §16, §5
     /// Print a piece of cactup wisdom
     ///
-    /// Wisdom may also appear after a command. Two machine-global knobs
-    /// control this:
-    ///
-    ///   wisdom-frequency  How often wisdom appears after a command:
-    ///                     off (never), rare (1 command in 15), normal
-    ///                     (1 in 8, the default), chatty (1 in 4), or
-    ///                     always.
-    ///   wisdom-kind       Which entries are shown: relevant (cactup
-    ///                     tips only) or all (the default: tips and
-    ///                     quotes).
-    ///
-    /// Set them with `cactup knob`:
-    ///
-    ///   cactup knob wisdom-frequency chatty
-    ///   cactup knob wisdom-kind relevant
+    /// Knobs:
+    ///   wisdom-frequency  after a command: off, rare, normal, chatty, or always
+    ///   wisdom-kind       relevant (cactup tips only) or all
     #[clap(verbatim_doc_comment)]
     Wisdom,
     // §18.5
     /// Inspect and clean the build cache
+    ///
+    /// Knobs:
+    ///   build-cache           serve, off, audit, or record
+    ///   build-cache-home      directory of the cache
+    ///   build-cache-relocate  yes, or no: share only within an installation
+    ///   build-cache-size      a build reports a cache larger than this
+    ///   build-cache-preserve-exact-warnings  true or false
+    #[clap(verbatim_doc_comment)]
     #[clap(subcommand)]
     Cache(CacheCommand),
     // §17, §5
     /// Update cactup and its machine database
     ///
-    /// Installs the newest published build in $CACTUP_HOME/bin (default
-    /// ~/.cactup/bin) and refreshes the machine database. Older builds are
-    /// kept for queued jobs. A cactup built from source does not update
-    /// itself. Use git pull and cargo build.
+    /// A cactup built from source does not update itself.
     ///
-    /// cactup also checks for a newer build before an interactive command,
-    /// at most once a day. These machine-global knobs control updating:
-    ///
-    ///   autoupdate  auto (default): install a newer build and continue in it
-    ///               notify: only report it
-    ///               off: do not check
+    /// Knobs:
+    ///   autoupdate  auto, notify, or off
     ///   update-url  where builds are published
-    ///               (default: https://max-morris.github.io/Cactup)
-    ///               Must be https. http is allowed only for 127.0.0.1,
-    ///               localhost or [::1].
-    ///   mdb-url     git repository with the machine database on its mdb branch
-    ///               (default: https://github.com/max-morris/Cactup.git)
-    ///
-    /// Set them with `cactup knob`:
-    ///
-    ///   cactup knob autoupdate notify
+    ///   mdb-url     git repository of the machine database
     #[clap(verbatim_doc_comment)]
     Update {
-        /// Only report the installed and published builds.
+        /// Only report the installed and published builds
         #[clap(long, conflicts_with = "prune")]
         check: bool,
-        /// Also remove builds retired over 30 days ago
-        ///
-        /// Never removes the current or running build. A job still using a
-        /// removed build cannot start its next restart.
+        /// Also remove builds retired over 30 days ago, even if a job needs one
         #[clap(long)]
         prune: bool,
         // §17.4: what cactup-init.sh runs from the offline archive.
@@ -657,9 +566,9 @@ pub(crate) enum Commands {
 // §5
 #[derive(Subcommand, Debug)]
 pub(crate) enum KnobCommand {
-    /// Delete a custom knob, or unset a standard one (back to its default)
+    /// Delete a custom knob, or reset a standard one
     Delete {
-        /// The knob to delete or unset.
+        /// Knob to delete or reset
         name: String,
     },
 }
@@ -670,94 +579,85 @@ pub(crate) enum InstallationCommand {
     List,
     /// Show an installation
     Show {
-        /// Installation to show (default: the active one).
+        /// Installation to show (default: the active one)
+        #[clap(value_name = "NAME")]
         alias: Option<String>,
     },
     /// Set the active installation
-    Use { alias: String },
+    Use {
+        /// Installation to activate
+        #[clap(value_name = "NAME")]
+        alias: String,
+    },
     /// Update the sources, or move to another release
     Refetch(RefetchArgs),
     /// Show source changes since the last fetch
     Delta {
-        /// Installation to inspect (default: the active one).
+        /// Installation to inspect (default: the active one)
+        #[clap(value_name = "NAME")]
         alias: Option<String>,
     },
     // §3.1
     /// Delete an installation with its configs and builds
     ///
-    /// Simulation and test output is kept.
+    /// Keeps simulation and test output.
     Delete {
-        /// The alias of the installation to delete.
+        /// Installation to delete
+        #[clap(value_name = "NAME")]
         alias: String,
-        /// Do not ask, and delete even while a build is running.
+        /// Do not ask, and delete even while a build is running
         #[clap(short, long)]
         force: bool,
     },
     // §3.1
     /// Copy an installation
     ///
-    /// Configs, builds, simulations and test runs are not copied.
+    /// Configs, builds, simulations, and test runs are not copied.
     Cp {
-        /// The alias of the installation to copy.
+        /// Installation to copy
         source: String,
-        /// The alias of the new installation.
+        /// Name of the copy
+        #[clap(value_name = "NAME")]
         new_name: String,
-        /// Directory to copy into (default: <install-home>/<new-name>).
-        #[clap(long, value_name = "PATH")]
+        /// Directory to copy into (default: one named NAME in install-home)
+        #[clap(long, value_name = "DIR")]
         install_prefix: Option<String>,
-        /// Link files to the source instead of copying them
-        ///
-        /// Convert them to real files later with `cactup inst reify`. The
-        /// source cannot be deleted while a symbolic copy depends on it.
+        /// Link to the files of the source instead of copying them
         #[clap(short, long)]
         symbolic: bool,
     },
     // §3.1
     /// Replace a symbolic copy's links with real files
     Reify {
-        /// The alias of the symbolic copy.
+        /// The symbolic copy
+        #[clap(value_name = "NAME")]
         alias: String,
-        /// Reify only these paths (default: everything)
-        ///
-        /// Paths are absolute, relative to the current directory, or relative
-        /// to the Cactus directory (repos/flesh). Reifying everything makes
-        /// the copy independent of its source.
+        /// Files and directories to convert (default: everything)
+        #[clap(value_name = "PATH")]
         paths: Vec<std::path::PathBuf>,
     },
 }
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct RefetchArgs {
-    /// Thornlist file to fetch (default: the live thornlist).
+    /// Thornlist file to fetch (default: the installation's own)
     pub thornlist: Option<PathBuf>,
-    /// Move to this release (see `cactup releases`)
-    ///
-    /// An Einstein Toolkit release tag, `master` for the tip of the
-    /// manifest's master branch, or a Cactarium stack release
-    /// (owner/stack@range). A bare owner/stack takes the newest release on
-    /// the installation's current track.
+    /// Release or stack to move to (see `cactup releases`)
     #[clap(long, value_name = "RELEASE", conflicts_with = "thornlist")]
     pub release: Option<String>,
-    /// Skip all confirmations and checks
-    ///
-    /// Implies --overwrite-modified and --replace-thornlist.
+    /// Do not ask, and overwrite local changes and thornlist edits
     #[clap(short, long)]
     pub force: bool,
-    /// Fetch over local modifications in all repos (they are backed up first).
+    /// Overwrite local changes in every repo (a backup is kept)
     #[clap(long)]
     pub overwrite_modified: bool,
-    /// Fetch over local modifications in these repos (repeatable)
-    ///
-    /// Separate names with spaces or commas. A name may be a repo under
-    /// `repos/` or one of its thorns.
+    /// Overwrite local changes in these repos or thorns (repeatable)
     #[clap(long, value_name = "NAMES")]
     pub overwrite: Vec<String>,
-    /// Discard hand edits to the thornlist (a snapshot is kept).
+    /// Discard hand edits to the thornlist (a backup is kept)
     #[clap(long)]
     pub replace_thornlist: bool,
     /// Remove repos and thorn links no longer in the thornlist
-    ///
-    /// Asks once. -f skips the confirmation.
     #[clap(long)]
     pub prune: bool,
     /// Print only a count of skipped repos
@@ -765,7 +665,7 @@ pub(crate) struct RefetchArgs {
     /// Unlike `install -s`, never answers prompts.
     #[clap(short, long)]
     pub silent: bool,
-    /// Show what would happen and change nothing.
+    /// Show what would happen and change nothing
     #[clap(short = 'n', long, conflicts_with = "silent")]
     pub dry_run: bool,
     /// Set by `import --in-place` of a bundle, as `install`'s is.
@@ -775,29 +675,24 @@ pub(crate) struct RefetchArgs {
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct InstallArgs {
-    /// What to install (default: the most recent release)
-    ///
-    /// A release, "master" for the tip of the manifest's master branch, or a
-    /// Cactarium stack: owner/stack, owner/stack@version or
-    /// owner/stack@track:range. Or a bundle of one (.th.gz), made with
-    /// `cactup bundle install`.
+    /// Release, `master`, owner/stack[@version], or bundle (default: the newest release)
     pub release: Option<String>,
-    #[clap(long, value_name = "PATH", conflicts_with = "release", help = "Install from this thornlist file instead of a release.")]
+    #[clap(long, value_name = "FILE", conflicts_with = "release", help = "Install this thornlist instead of a release")]
     pub thornlist: Option<PathBuf>,
     // §8.9
-    #[clap(long, value_name = "FILE", conflicts_with_all = ["release", "thornlist"], help = "Install the sources recorded in a .sim file, at their pinned commits.")]
+    #[clap(long, value_name = "FILE", conflicts_with_all = ["release", "thornlist"], help = "Install the sources pinned by this .sim file")]
     pub simfile: Option<PathBuf>,
-    #[clap(short, long, help = "The unique name of the installation (default: the release name).")]
+    #[clap(short, long, value_name = "NAME", help = "Name of the installation (default: the release's name)")]
     pub alias: Option<String>,
     #[clap(short, long, help = "Use defaults instead of prompting.")]
     pub silent: bool,
-    #[clap(long, help = "The prefix to install to.")]
+    #[clap(long, value_name = "DIR", help = "Directory to install in")]
     pub install_prefix: Option<String>,
-    #[clap(long, help = "Skip creating a symlink.")]
+    #[clap(long, help = "Do not create a symlink")]
     pub no_symlink: bool,
-    #[clap(long, help = "The directory in which to create the symlink.")]
+    #[clap(long, value_name = "DIR", help = "Directory for the symlink")]
     pub symlink_prefix: Option<String>,
-    #[clap(long, help = "The name of the symlink to create.")]
+    #[clap(long, value_name = "NAME", help = "Name of the symlink")]
     pub symlink_name: Option<String>,
     /// Set by `import`, which settles the .sim's inputs before installing: the
     /// install then has no inputs left to point out.
@@ -814,10 +709,10 @@ pub(crate) struct InstallArgs {
 #[derive(clap::Args, Debug, Clone, Default)]
 pub(crate) struct UniverseFlags {
     // §4.8
-    /// Run inside the named universe, overriding any default.
+    /// Run inside this universe
     #[clap(long, value_name = "UNIVERSE", conflicts_with = "no_universe")]
     pub universe: Option<String>,
-    /// Force the host context, overriding any default universe.
+    /// Run outside any universe
     #[clap(long)]
     pub no_universe: bool,
 }
@@ -846,71 +741,49 @@ const NO_HEADING: Option<&str> = None;
 #[derive(clap::Args, Debug, Clone)]
 pub(crate) struct TopologyFlags {
     /// Account to charge (default: the allocation knob)
-    ///
-    /// Shorthand for -K allocation=ACCOUNT. Outranks the simulation's own
-    /// allocation knob and the global one. A different -K allocation= as
-    /// well is an error.
     #[clap(short, long, value_name = "ACCOUNT")]
     pub allocation: Option<String>,
-    /// Scheduler queue (default: the queue knob, else the machine's default).
+    /// Queue (default: the queue or build-queue knob, else the machine's)
     #[clap(short, long, value_name = "QUEUE")]
     pub queue: Option<String>,
     /// Notification address (default: the mail knob)
-    ///
-    /// Shorthand for -K mail=ADDRESS.
     #[clap(short, long, value_name = "ADDRESS")]
     pub mail: Option<String>,
-    /// Notification type (default: the mail-type knob, else the machine's)
-    ///
-    /// Shorthand for -K mail-type=TYPE. Give it in the scheduler's own words:
-    /// ALL, END,FAIL or NONE for Slurm; abe or n for PBS.
+    /// Notification type, in the scheduler's words (e.g. END,FAIL)
     #[clap(short = 'M', long, value_name = "TYPE")]
     pub mail_type: Option<String>,
-    /// Node count (default: as many as the tasks need)
-    ///
-    /// Default for a queued job: ceil(tasks / tasks-per-node), when --tpn is
-    /// given or the machine declares the node size. Inside a job allocation:
-    /// its own node count (all of it without --tasks). Otherwise 1.
+    /// Nodes (default: as many as the tasks need)
     #[clap(short, long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub nodes: Option<u32>,
-    /// Total tasks (MPI ranks)
-    ///
-    /// Default: the run or submit script's `tasks` setting, else nodes *
-    /// tasks-per-node. `test run` and `test submit` default to 2.
+    /// Total tasks (MPI ranks; default: fill the nodes, or 2 for tests)
     #[clap(short = 'T', long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub tasks: Option<u32>,
     /// Tasks per node (default: fill the node)
-    ///
-    /// Default: floor(MAX_CPUS_PER_NODE / cpus), and on a GPU run no more
-    /// than the node's GPUs can feed. With --tasks, the tasks spread evenly
-    /// over the nodes.
     #[clap(short, long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub tpn: Option<u32>,
-    /// CPUs (threads) per task (default: `default-cpus-per-task`, else 1).
+    /// CPUs (threads) per task (default: the machine's, else 1)
     #[clap(short, long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub cpus: Option<u32>,
-    /// Use GPUs (default: inferred from the queue's gpu flag).
+    /// Use GPUs (default: whether the queue has them)
     #[clap(short, long)]
     pub gpu: bool,
-    /// GPUs per task on a GPU run (default: `default-gpus-per-task`, else 1).
+    /// GPUs per task (default: the machine's, else 1)
     #[clap(short = 'G', long, value_name = "N")]
     pub gpus_per_task: Option<u32>,
-    /// Job name (default: the simulation name).
+    /// Job name (default: named for the simulation, build, or test run)
     // `-J` (not `-j`): `-j`/`--make-jobs` already claims `-j` in `BuildOpts`,
     // which `build`'s subcommands flatten alongside this struct — `-J` is
     // SLURM's own spelling for a job name, and free across this CLI.
     #[clap(short = 'J', long, value_name = "NAME")]
     pub job_name: Option<String>,
     // §8.8
-    /// Walltime for the whole simulation
-    ///
-    /// Split into chained jobs when it exceeds the queue's limit.
-    #[clap(short, long, value_name = "(DD-)?HH:MM:SS", value_parser = parse_walltime)]
+    /// Total walltime (a long simulation is split into chained jobs)
+    #[clap(short, long, value_name = "[D-]H:M:S", value_parser = parse_walltime)]
     pub wall_time: Option<Walltime>,
-    /// stdout filename (default: template default).
+    /// File for stdout
     #[clap(short, long, value_name = "FILE")]
     pub out: Option<String>,
-    /// stderr filename (default: template default).
+    /// File for stderr
     #[clap(short, long, value_name = "FILE")]
     pub err: Option<String>,
 }
@@ -1025,13 +898,11 @@ pub(crate) struct BuildOpts {
     #[clap(flatten)]
     pub flags: BuildFlagArgs,
     // §7.4
-    /// Rebuild a config that was built for another machine, at your own risk.
+    /// Rebuild a config that was built for another machine
     #[clap(long)]
     pub ignore_machine: bool,
-    /// Thornlist to build (default: the one that this config was last built from)
-    ///
-    /// A config never built uses <Cactus root>/thornlists/installation-default.th.
-    #[clap(long, value_name = "PATH")]
+    /// Use this thornlist (default: the one of the last build)
+    #[clap(long, value_name = "FILE")]
     pub thornlist: Option<PathBuf>,
     #[clap(flatten)]
     pub universe: UniverseFlags,
@@ -1043,52 +914,43 @@ pub(crate) struct BuildOpts {
 /// (the thornlist is the .sim's).
 #[derive(clap::Args, Debug, Clone, Default)]
 pub(crate) struct BuildFlagArgs {
-    /// Rebuild from scratch, even if up to date
-    ///
-    /// Runs `make <config>-realclean` first. Implies --ignore-machine.
+    /// Rebuild from scratch
     #[clap(short, long)]
     pub force: bool,
     // §4.4
-    /// Build flavor (required if the machine has several and no default).
+    /// Flavor to build (see `cactup machine show --flavors`)
     #[clap(long, value_name = "FLAVOR")]
     pub flavor: Option<String>,
     // §4.4, §7.8
-    /// Build with this optionlist file instead of the machine's
-    ///
-    /// An MDB-style .toml (with a [cactup] header), an [options]-only .toml,
-    /// or a native Cactus .cfg.
-    #[clap(long, value_name = "PATH", conflicts_with = "flavor")]
+    /// Use this optionlist instead of a flavor
+    #[clap(long, value_name = "FILE", conflicts_with = "flavor")]
     pub optionlist: Option<PathBuf>,
-    /// Debug build.
+    /// Debug build
     #[clap(long)]
     pub debug: bool,
-    /// Optimized build.
+    /// Optimized build (on by default)
     #[clap(long)]
     pub optimize: bool,
-    /// Unsafe (fast-math style) build.
+    /// Optimize with unsafe math (results may change)
     #[clap(long = "unsafe")]
     pub unsafe_build: bool,
-    /// Profiling build.
+    /// Profiling build
     #[clap(long)]
     pub profile: bool,
     // §7.8
-    /// Reconfigure and rebuild, even if up to date
-    ///
-    /// Incremental where possible. -f always rebuilds from scratch.
+    /// Configure again, then build what changed
     #[clap(long)]
     pub reconfig: bool,
-    /// Clean the config before building.
+    /// Clean the config before building
     #[clap(long)]
     pub clean: bool,
     // §7.6
     /// Parallel make jobs (default: the machine's make-jobs, else 1)
-    ///
-    /// A number, or `max` for all threads available in the build context.
     #[clap(long, short = 'j', value_name = "N|max", value_parser = parse_make_jobs)]
     pub make_jobs: Option<MakeJobs>,
     // §7.7
-    /// Copy a prebuilt cactus_<config> into place, skipping configure/make.
-    #[clap(long, alias = "virtual", value_name = "EXE")]
+    /// Use this executable instead of building one
+    #[clap(long, alias = "virtual", value_name = "FILE")]
     pub virtual_executable: Option<PathBuf>,
 }
 
@@ -1109,7 +971,7 @@ impl BuildOpts {
 /// Shared surface of the bare `cactup build`, `build run`, and `build submit`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct BuildStartArgs {
-    /// The config to build (default: the active config).
+    /// Config to build (default: the active config)
     #[clap(value_name = "CONFIG")]
     pub name: Option<String>,
     #[clap(flatten)]
@@ -1128,7 +990,7 @@ pub(crate) struct BuildStartArgs {
     // read the MDB — can accept it too. `build run` accepts it as far as clap
     // is concerned and then rejects it by hand, which is what lets the error
     // say *why* there was no queue wait to do.
-    /// Wait for the queued build to finish (submit only).
+    /// Wait for the queued build to finish
     #[clap(long, help_heading = NO_HEADING)]
     pub block: bool,
 }
@@ -1137,7 +999,7 @@ pub(crate) struct BuildStartArgs {
 pub(crate) struct BuildSubmitArgs {
     #[clap(flatten)]
     pub start: BuildStartArgs,
-    /// Stream the build's output until it finishes, or Ctrl-C.
+    /// Print the build's output until it finishes
     // Conflicts with --block rather than composing with it: on a machine that
     // declares [scheduler].blocking-submit the submit command holds the
     // terminal for the whole build, so there is nothing to stream alongside
@@ -1172,158 +1034,116 @@ pub(crate) enum BuildCommand {
     Submit(BuildSubmitArgs),
     /// List builds
     List {
-        #[clap(long, help = "Show extended per-attempt details.")]
+        #[clap(long, help = "Show more about each attempt")]
         long: bool,
-        #[clap(long, help = "List build attempts across every installation.")]
+        #[clap(long, help = "List the builds of every installation")]
         all: bool,
     },
     /// Show a config's newest build
     Show {
-        /// Config to inspect (default: the active config).
+        /// Config to inspect (default: the active config)
+        #[clap(value_name = "CONFIG")]
         name: Option<String>,
-        #[clap(long, help = "Show extended per-attempt details.")]
+        #[clap(long, help = "Show more about each attempt")]
         long: bool,
     },
     /// Print a build's output
     Log {
-        /// Config to inspect (default: the active config).
+        /// Config to inspect (default: the active config)
+        #[clap(value_name = "CONFIG")]
         name: Option<String>,
-        #[clap(short, long, conflicts_with_all = ["follow_out", "follow_err"], help = "Side-by-side live TUI of stdout and stderr, until Ctrl-C.")]
+        #[clap(short, long, conflicts_with_all = ["follow_out", "follow_err"], help = "Follow stdout and stderr side by side")]
         follow: bool,
-        #[clap(short = 'o', long, conflicts_with = "follow_err", help = "Stream only stdout (tail -f style), until Ctrl-C.")]
+        #[clap(short = 'o', long, conflicts_with = "follow_err", help = "Follow stdout only")]
         follow_out: bool,
-        #[clap(short = 'e', long, help = "Stream only stderr (tail -f style), until Ctrl-C.")]
+        #[clap(short = 'e', long, help = "Follow stderr only")]
         follow_err: bool,
     },
     /// Stop a running or queued build
     Stop {
-        /// Config to stop (default: the active config).
+        /// Config whose build to stop (default: the active config)
+        #[clap(value_name = "CONFIG")]
         name: Option<String>,
-        #[clap(short, long, help = "Kill the build process directly instead of a graceful stop.")]
+        #[clap(short, long, help = "Kill the build instead of stopping it gracefully")]
         force: bool,
     },
     /// Remove old build attempts
     Prune {
-        /// Config to prune (default: the active config).
+        /// Config whose attempts to remove (default: the active config)
+        #[clap(value_name = "CONFIG")]
         name: Option<String>,
-        #[clap(long, value_name = "N", help = "Number of most-recent attempts to keep.")]
+        #[clap(long, value_name = "N", help = "Newest attempts to keep (default: 10)")]
         keep: Option<u32>,
     },
 }
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum CacheCommand {
-    /// Summarize a build's recorded compiles, or compare two builds
+    /// Summarize a build's compiles, or compare two builds
     ///
-    /// A build with the build-cache knob set to record logs the cache key
-    /// of every Cactus source compile. This prints how many compiles got a
-    /// key, why the others did not, and the time spent computing keys.
+    /// Needs a build made with the knob build-cache set to record.
     ///
-    /// With --against, --against-installation or --against-attempt, it also
-    /// prints how many compiles could have been served by the other build,
-    /// and which part of the key differs for the rest.
-    ///
+    ///   cactup -K build-cache=record build sim
+    ///   cactup cache report sim
     ///   cactup cache report sim --against sim-debug
-    ///   cactup cache report sim --against-installation other-install
-    ///   cactup cache report sim --against-attempt 3
     #[clap(verbatim_doc_comment)]
     Report {
-        /// Config whose build to report on (default: the active config).
+        /// Config whose build to report on (default: the active config)
+        #[clap(value_name = "CONFIG")]
         name: Option<String>,
-        /// Build attempt to report on (default: the newest that recorded its compiles).
+        /// Attempt to report on (default: the newest recorded)
         #[clap(long, value_name = "N")]
         attempt: Option<u32>,
-        /// Compare with a build of this config (default: the same config).
+        /// Compare with this config (default: the same one)
         #[clap(long, value_name = "CONFIG")]
         against: Option<String>,
-        /// Compare with a build in this installation (default: the same installation).
-        #[clap(long, value_name = "ALIAS")]
+        /// Compare with this installation (default: the same one)
+        #[clap(long, value_name = "NAME")]
         against_installation: Option<String>,
-        /// Compare with this build attempt (default: the newest other recorded one).
+        /// Compare with this attempt (default: the newest other one)
         #[clap(long, value_name = "N")]
         against_attempt: Option<u32>,
-        /// Also list each compile that the other build would not serve, and why.
+        /// Also list each compile not served by the other build, and why
         #[clap(long)]
         long: bool,
     },
-    /// Diagnose why a config's compiles bypass or miss the build cache
+    /// Explain why compiles miss the build cache
     ///
-    /// First checks the newest build's setup against the cache rules:
-    ///
-    ///   the environment
-    ///   compilers and flags (compiles small probes, builds nothing)
-    ///   what each thorn's make files add to its compiles (read with
-    ///   make, so $(shell ...) commands run)
-    ///
-    /// Each finding names its source and what to change. Compilers and
-    /// flags are checked only if the newest build last configured the
-    /// config.
-    ///
-    /// Then reads the compile log of the newest build that used the cache
-    /// (or --attempt) and reports:
-    ///
-    ///   how many objects the cache served
-    ///   compiles kept out, by reason, with a fix where known
-    ///   objects cached from other sources, by the file that differed
-    ///   objects built otherwise, by what differed
-    ///   compiles whose files were compared whole, by reason
-    ///
-    /// The cache itself is not read.
-    ///
-    ///   cactup cache doctor sim
+    /// Compiles small probes and runs make to read the make files. Builds nothing.
     #[clap(verbatim_doc_comment)]
     Doctor {
-        /// Config whose build to look at (default: the active config).
+        /// Config to look at (default: the active config)
+        #[clap(value_name = "CONFIG")]
         name: Option<String>,
-        /// Build attempt to look at (default: the newest that went through the cache).
+        /// Attempt to look at (default: the newest that used the cache)
         #[clap(long, value_name = "N")]
         attempt: Option<u32>,
     },
     /// Show what the build cache holds
-    ///
-    /// For each machine in the cache directory (the build-cache-home knob):
-    /// object count and size, recent use, and leftovers from interrupted
-    /// builds.
-    #[clap(verbatim_doc_comment)]
     Stats,
     /// Remove unused objects from the build cache
     ///
-    /// The cache is never pruned automatically. --unused-for removes objects
-    /// not used or stored by any build for that long. --to-size then removes the
-    /// least recently used until the cache fits. Either may be given alone.
-    ///
     ///   cactup cache gc --unused-for 60d
-    ///   cactup cache gc --to-size 200G
     ///   cactup cache gc --unused-for 30d --to-size 200G --dry-run
     #[clap(verbatim_doc_comment)]
     Gc {
         /// Remove objects unused for this long (e.g. 60d)
-        ///
-        /// A number with h, d, w, m (30 days) or y.
         #[clap(long, value_name = "AGE")]
         unused_for: Option<String>,
-        /// Then shrink the cache to this size, least recently used first (e.g. 200G).
+        /// Remove the least recently used until this size is reached (e.g. 200G)
         #[clap(long, value_name = "SIZE")]
         to_size: Option<String>,
-        /// Show what would be removed.
+        /// Show what would be removed and change nothing
         #[clap(long)]
         dry_run: bool,
     },
     /// Read every object in the build cache and remove the damaged ones
     Verify,
-    /// List or remove inputs downloaded by cactup import
+    /// List or remove inputs downloaded by `cactup import`
     ///
-    /// Inputs live in inputs-home (the knob, else the machine's value, else
-    /// ~/.cactup/inputs). Each is listed with its size and last change.
-    /// --clear removes them all, and the next import fetches what it needs.
-    /// Existing simulations keep pointing at their inputs, so clear only
-    /// what no simulation still reads.
-    ///
-    ///   cactup cache inputs
-    ///   cactup cache inputs --clear
-    #[clap(verbatim_doc_comment)]
+    /// Simulations read these files; they have no copy.
     Inputs {
-        /// Remove every downloaded and unpacked input.
+        /// Remove them all, even those that a simulation still reads
         #[clap(long)]
         clear: bool,
     },
@@ -1335,21 +1155,29 @@ pub(crate) enum ConfigCommand {
     List,
     /// Show a config
     Show {
-        /// Config to show (default: the active config).
+        /// Config to show (default: the active config)
+        #[clap(value_name = "CONFIG")]
         name: Option<String>,
     },
     /// Set the active config
-    Use { name: String },
+    Use {
+        /// Config to activate
+        #[clap(value_name = "CONFIG")]
+        name: String,
+    },
     // §7.1
     /// Delete a config and its build
     Delete {
+        /// Config to delete
+        #[clap(value_name = "CONFIG")]
         name: String,
-        #[clap(short, long, help = "Delete even if simulations were built from this config.")]
+        #[clap(short, long, help = "Delete even if simulations were made from this config")]
         force: bool,
     },
     /// Show source changes since a config was built
     Delta {
-        /// Config to inspect (default: the active config).
+        /// Config to inspect (default: the active config)
+        #[clap(value_name = "CONFIG")]
         name: Option<String>,
     },
 }
@@ -1358,22 +1186,14 @@ pub(crate) enum ConfigCommand {
 pub(crate) enum ClaimsCommand {
     /// Show the overrides and the any-of choices
     List,
-    #[clap(verbatim_doc_comment)]
     /// Check the installed packages against each other's claims
     ///
-    /// Reports, one line each:
-    ///   clashing thorns
-    ///   incompatibilities
-    ///   forks installed beside their upstream
-    ///   unmet dependency claims
-    ///   CCL requirements not met by any installed thorn
-    ///   `satisfies` overrides naming a missing repo
-    /// Changes nothing. Fails when it finds a problem.
+    /// Fails if it finds a problem.
     Check,
     /// Change or remove a claim override
     #[command(args_conflicts_with_subcommands = true, arg_required_else_help = true)]
     Override {
-        /// Remove an override, named by its key as `claims list` shows it
+        /// Remove the override with this key (see `cactup claims list`)
         #[clap(long, value_name = "KEY")]
         remove: Option<String>,
         #[clap(subcommand)]
@@ -1383,17 +1203,15 @@ pub(crate) enum ClaimsCommand {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum OverrideAction {
-    /// Drop a claim: a dependency, incompatible-with or fork-of
-    ///
-    /// The claim is dropped from every version of the package.
+    /// Drop a claim: a dependency, incompatible-with, or fork-of
     ///
     ///   cactup claims override drop max/foo:incompatible-with:et/bar
     #[clap(verbatim_doc_comment)]
     Drop {
-        /// The claim: OWNER/PKG:KIND:TARGET
+        /// Claim to drop
         #[clap(value_name = "OWNER/PKG:KIND:TARGET")]
         claim: String,
-        /// Why, shown by `claims list`.
+        /// Reason, shown by `cactup claims list`
         #[clap(long)]
         note: Option<String>,
     },
@@ -1402,16 +1220,16 @@ pub(crate) enum OverrideAction {
     ///   cactup claims override add max/foo --dependency et/carpet --needs CarpetSlab
     #[clap(verbatim_doc_comment)]
     Add {
-        /// The package that depends: OWNER/PKG
+        /// Package that depends
         #[clap(value_name = "OWNER/PKG")]
         package: String,
-        /// The package that it depends on: OWNER/PKG, or OWNER/PKG@RANGE.
-        #[clap(long, value_name = "TARGET")]
+        /// Package needed by it
+        #[clap(long, value_name = "OWNER/PKG[@RANGE]")]
         dependency: String,
-        /// Thorns of the target that it needs (comma separated).
+        /// Thorns needed, separated by commas
         #[clap(long, required = true, value_delimiter = ',', value_name = "A,B")]
         needs: Vec<String>,
-        /// Thorns of the package that need it (default: all).
+        /// Thorns that need them (default: all)
         #[clap(long, value_delimiter = ',', value_name = "T,U")]
         needed_by: Vec<String>,
     },
@@ -1420,27 +1238,26 @@ pub(crate) enum OverrideAction {
     ///   cactup claims override needs max/foo:dependency:et/bar Loop
     #[clap(verbatim_doc_comment)]
     Needs {
-        /// The dependency: OWNER/PKG:dependency:TARGET
+        /// Dependency to change
         #[clap(value_name = "OWNER/PKG:dependency:TARGET")]
         claim: String,
-        /// Thorns of the target to add.
+        /// Thorns to add to it
         #[clap(required = true, value_name = "THORN")]
         thorns: Vec<String>,
     },
     /// Let one package stand in for another
     ///
-    /// The first takes every need for the second, with no version check.
-    /// Name an unregistered repo of the installation as local:NAME.
+    /// Its version is not checked. local:NAME is an unregistered repo.
     ///
     ///   cactup claims override satisfies max/carpet-mp et/carpet
     ///   cactup claims override satisfies local:carpetx et/carpetx
     #[clap(verbatim_doc_comment)]
     Satisfies {
-        /// The package that stands in: OWNER/PKG or local:NAME
-        #[clap(value_name = "X")]
+        /// Package or repo that stands in
+        #[clap(value_name = "OWNER/PKG|local:NAME")]
         by: String,
-        /// The package that it stands in for: OWNER/PKG
-        #[clap(value_name = "Y")]
+        /// Package replaced by it
+        #[clap(value_name = "OWNER/PKG")]
         target: String,
     },
 }
@@ -1450,41 +1267,28 @@ pub(crate) enum OverrideAction {
 pub(crate) enum PackageCommand {
     /// Write a cactarium.toml for a repo of the installation
     ///
-    /// Reads the repo's thorns and the active config's build, and writes
-    /// cactarium.toml at the repo's root for you to review and commit: the
-    /// package's name and owners, and a dependency on each installed package
-    /// whose thorns meet the requirements of the repo's thorns. What cactup
-    /// cannot decide is written as a TODO comment.
-    ///
-    /// With --publish, writes nothing: registers the cactarium.toml held by
-    /// the repo's newest release tag on its remote with Cactarium (cactup
-    /// login), or checks the package for new releases if it is registered
-    /// already.
+    /// What cactup cannot decide becomes a TODO comment.
     Init(PackageInitArgs),
 }
 
 /// `cactup package init`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct PackageInitArgs {
-    /// The repo, by its name under repos/ (default: the one holding the
-    /// current directory).
+    /// Repo under repos/ (default: the one of the current directory)
     pub repo: Option<String>,
-    /// The package's name (default: the repo's name, lowercased).
+    /// Name of the package (default: the repo's name, lowercased)
     #[clap(long, conflicts_with = "publish")]
     pub name: Option<String>,
-    /// The owner (default: your Cactarium user)
-    ///
-    /// With --publish: the namespace to register under, one of your
-    /// organizations (default: your own).
+    /// Owner: you or one of your organizations (default: you)
     #[clap(long, value_name = "OWNER")]
     pub owner: Option<String>,
-    /// Depend on exactly the version used by the build (=X.Y.Z, not ~X.Y.Z).
+    /// Depend on exactly the versions in the build (=X.Y.Z, not ~X.Y.Z)
     #[clap(long, conflicts_with = "publish")]
     pub exact: bool,
-    /// Overwrite an existing cactarium.toml.
+    /// Overwrite an existing cactarium.toml
     #[clap(short, long, conflicts_with = "publish")]
     pub force: bool,
-    /// Register the cactarium.toml of the newest pushed release tag; write nothing.
+    /// Register the newest pushed release tag with Cactarium, write nothing
     #[clap(long)]
     pub publish: bool,
 }
@@ -1494,27 +1298,21 @@ pub(crate) struct PackageInitArgs {
 pub(crate) enum StackCommand {
     /// Write a cactarium-stack.toml for the installation
     ///
-    /// Writes a stack that extends the stack release in use by the
-    /// installation, pins the base repos moved since, and adds the packages
-    /// added with `cactup add`: an override where one replaces every checkout
-    /// of a base repo, else a pinned section of cactarium-stack.th. The
-    /// dependencies declared by the installed packages follow, for
-    /// information. Refused while a repo has uncommitted or unpushed changes.
-    ///
-    /// With --publish --version, writes nothing: publishes the
-    /// cactarium-stack.toml found there as that release.
+    /// Refused while a repo has uncommitted or unpushed changes.
     Init(StackInitArgs),
     /// Publish a stack release to Cactarium
     Publish {
-        /// The stack definition, a cactarium-stack.toml.
+        /// The stack's cactarium-stack.toml
+        #[clap(value_name = "FILE")]
         definition: PathBuf,
-        /// The stack: owner/name.
+        /// Stack to publish it as
+        #[clap(value_name = "OWNER/NAME")]
         target: String,
-        /// The release's version: X.Y.Z, or track:X.Y.Z.
+        /// Version of the release: X.Y.Z, or track:X.Y.Z
         #[clap(long, value_name = "VERSION")]
         version: String,
-        /// The stack's own thornlist, when its definition is a flat list.
-        #[clap(long, value_name = "PATH")]
+        /// The stack's thornlist, for a stack that extends no other
+        #[clap(long, value_name = "FILE")]
         thornlist: Option<PathBuf>,
     },
 }
@@ -1522,23 +1320,21 @@ pub(crate) enum StackCommand {
 /// `cactup stack init`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct StackInitArgs {
-    /// Where to write it (default: the current directory).
+    /// Directory to write it in (default: the current one)
     pub dir: Option<PathBuf>,
-    /// The stack's name (default: the installation's alias, lowercased).
+    /// Name of the stack (default: the installation's, lowercased)
     #[clap(long, conflicts_with = "publish")]
     pub name: Option<String>,
-    /// The owner (default: your Cactarium user)
-    ///
-    /// With --publish: the stack's owner (default: the first in its owners).
+    /// Owner (default: you; with --publish, the first one in the file)
     #[clap(long, value_name = "OWNER")]
     pub owner: Option<String>,
-    /// Overwrite existing files.
+    /// Overwrite existing files
     #[clap(short, long, conflicts_with = "publish")]
     pub force: bool,
-    /// Publish the cactarium-stack.toml found there; write nothing.
+    /// Publish the cactarium-stack.toml found there, write nothing
     #[clap(long, requires = "version")]
     pub publish: bool,
-    /// The release's version, with --publish: X.Y.Z, or track:X.Y.Z.
+    /// Version to publish: X.Y.Z, or track:X.Y.Z
     #[clap(long, value_name = "VERSION", requires = "publish")]
     pub version: Option<String>,
 }
@@ -1549,14 +1345,11 @@ pub(crate) struct StackInitArgs {
 pub(crate) enum DownloadCommand {
     /// Submit a download to Cactarium for review
     ///
-    /// Downloads the file once, computes its SHA-256, and submits the URL
-    /// and the hash with your token (cactup login). Cactarium verifies the
-    /// file, then an admin reviews it. A shared .sim may pin a download only
-    /// once it is approved.
+    /// Downloads the file once to compute its SHA-256.
     Submit {
-        /// The download's URL.
+        /// URL of the file
         url: String,
-        /// For the reviewer: what the file is, and why it can be trusted.
+        /// What the file is and why to trust it, for the reviewer
         #[clap(long, value_name = "TEXT")]
         note: Option<String>,
     },
@@ -1566,18 +1359,13 @@ pub(crate) enum DownloadCommand {
 // §8.13
 #[derive(Subcommand, Debug)]
 pub(crate) enum BundleCommand {
-    /// Bundle everything that `cactup import` downloads
+    /// Bundle everything downloaded by `cactup import`
     ///
-    /// Writes one file holding the .sim, the files of its inputs and its
-    /// sources at their pinned commits. Copy it to the other machine and
-    /// give it to `cactup import` there. Nothing is installed here.
+    /// Give the file to `cactup import` on the other machine.
     Import(BundleImportArgs),
-    /// Bundle everything that `cactup install` downloads
+    /// Bundle everything downloaded by `cactup install`
     ///
-    /// Writes one file holding the thornlist and its sources. A repository
-    /// that follows a branch is bundled as the branch is now. Copy the file to
-    /// the other machine and give it to `cactup install` there. Nothing is
-    /// installed here.
+    /// Give the file to `cactup install` on the other machine.
     Install(BundleInstallArgs),
 }
 
@@ -1585,19 +1373,15 @@ pub(crate) enum BundleCommand {
 // §8.13
 #[derive(clap::Args, Debug)]
 pub(crate) struct BundleInstallArgs {
-    /// What to bundle (default: the most recent release)
-    ///
-    /// A release, "master" for the tip of the manifest's master branch, or a
-    /// Cactarium stack: owner/stack, owner/stack@version or
-    /// owner/stack@track:range.
+    /// Release, `master`, or owner/stack[@version] (default: the newest release)
     pub release: Option<String>,
-    /// Bundle this thornlist file and its sources instead of a release.
-    #[clap(long, value_name = "PATH", conflicts_with = "release")]
+    /// Bundle this thornlist instead of a release
+    #[clap(long, value_name = "FILE", conflicts_with = "release")]
     pub thornlist: Option<PathBuf>,
-    /// Where to write it (default: <name>.th.gz in the current directory).
+    /// File to write (default: NAME.th.gz in the current directory)
     #[clap(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
-    /// Overwrite the file if it exists.
+    /// Overwrite the file if it exists
     #[clap(short, long)]
     pub force: bool,
 }
@@ -1606,23 +1390,19 @@ pub(crate) struct BundleInstallArgs {
 // §8.13
 #[derive(clap::Args, Debug)]
 pub(crate) struct BundleImportArgs {
-    /// The .sim file, or a Cactarium sim (owner/name)
-    ///
-    /// Use owner/name/sim for one sim of an entry that holds several.
-    /// Choose the version with @range or @=X.Y.Z.
+    /// .sim file, or Cactarium sim: owner/name[/sim][@version]
+    #[clap(value_name = "FILE|SIM")]
     pub simfile: PathBuf,
-    /// Where to write it (default: <name>-<version>.sim.gz in the current directory).
+    /// File to write (default: NAME-VERSION.sim.gz in the current directory)
     #[clap(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
     /// Leave the sources out
-    ///
-    /// For a machine that has an installation with the .sim's code already.
     #[clap(long)]
     pub no_sources: bool,
-    /// Overwrite the file if it exists.
+    /// Overwrite the file if it exists
     #[clap(short, long)]
     pub force: bool,
-    /// Download large inputs without asking.
+    /// Download large inputs without asking
     #[clap(short, long)]
     pub yes: bool,
 }
@@ -1631,66 +1411,49 @@ pub(crate) struct BundleImportArgs {
 // §8.9
 #[derive(clap::Args, Debug)]
 pub(crate) struct ImportArgs {
-    /// The .sim file, a bundle of one, or a Cactarium sim (owner/name)
-    ///
-    /// Use owner/name/sim for one sim of an entry that holds several.
-    /// Choose the version with @range or @=X.Y.Z. A bundle (.sim.gz) is made
-    /// with `cactup bundle import`.
+    /// .sim file, bundle, or Cactarium sim: owner/name[/sim][@version]
+    #[clap(value_name = "FILE|SIM")]
     pub simfile: PathBuf,
-    /// Alias of the new installation (default: the .sim's name).
-    #[clap(short, long)]
+    /// Name of the new installation (default: the .sim's name)
+    #[clap(short, long, value_name = "NAME")]
     pub alias: Option<String>,
-    /// Install new sources even if an installation already matches the pins.
+    /// Install the sources even if an installation has them already
     #[clap(long, conflicts_with = "in_place")]
     pub new_installation: bool,
-    /// Import into an existing installation instead of a new one
-    ///
-    /// The installation named by -I, else the active one. Unless it has the
-    /// file's code already, it is refetched to the commits pinned by the
-    /// file, and the file's thornlist replaces its live thornlist: thorns
-    /// that the file does not name leave it, for every config built from
-    /// it. Packages added with `cactup add` stay. Repos with uncommitted
-    /// changes are left as they are and stop the import.
+    /// Import into the active installation (or -I), replacing its thornlist
     #[clap(long, conflicts_with_all = ["alias", "install_prefix", "no_symlink"])]
     pub in_place: bool,
-    /// Name of the config to build (default: the .sim's name).
+    /// Name of the config to build (default: the .sim's name)
     #[clap(long, value_name = "NAME")]
     pub config: Option<String>,
-    /// Name of the simulation (default: the .sim's name).
+    /// Name of the simulation (default: the .sim's name)
     #[clap(long, value_name = "NAME")]
     pub sim: Option<String>,
-    /// Set a parfile knob input (repeatable)
-    ///
-    /// Stored with the simulation, never as a global knob.
+    /// Set a parfile knob for this simulation (repeatable)
     #[clap(long = "input", value_name = "KNOB=VALUE")]
     pub inputs: Vec<String>,
     /// Submit the simulation once created
-    ///
-    /// Takes the options below, as `sim submit` does. The .sim's suggestion
-    /// fills in tasks, CPUs and GPUs per task, and walltime.
     #[clap(long, conflicts_with = "run")]
     pub submit: bool,
-    /// Run the simulation in the foreground once created
-    ///
-    /// Takes the options below, as `sim run` does.
+    /// Run the simulation here once created
     #[clap(long)]
     pub run: bool,
-    /// The prefix to install to.
-    #[clap(long)]
+    /// Directory to install in
+    #[clap(long, value_name = "DIR")]
     pub install_prefix: Option<String>,
-    /// Skip creating the installation's symlink.
+    /// Do not create a symlink
     #[clap(long)]
     pub no_symlink: bool,
-    /// Take every default without asking.
+    /// Take every default without asking
     #[clap(short, long)]
     pub yes: bool,
     #[clap(flatten, next_help_heading = "Build options")]
     pub build_flags: BuildFlagArgs,
     // `--universe` is the simulation's.
-    /// Build inside the named universe, overriding any default.
+    /// Build inside this universe
     #[clap(long, value_name = "UNIVERSE", conflicts_with = "no_build_universe", help_heading = "Build options")]
     pub build_universe: Option<String>,
-    /// Build in the host context, overriding any default universe.
+    /// Build outside any universe
     #[clap(long, help_heading = "Build options")]
     pub no_build_universe: bool,
     // §8.9: what `sim submit`/`sim run` take, passed through to the one
@@ -1711,16 +1474,13 @@ pub(crate) struct ImportArgs {
 // §8.9
 #[derive(clap::Args, Debug)]
 pub(crate) struct SimExportArgs {
-    /// The simulation to export.
+    /// Simulation to export
     pub sim: String,
-    /// Where to write it (default: <sim>.sim in the current directory).
+    /// File to write (default: SIM.sim in the current directory)
     pub file: Option<PathBuf>,
     #[command(flatten)]
     pub describe: SimDescribeArgs,
-    /// Trim the thornlist to the thorns needed by the parfile
-    ///
-    /// Keeps the thorns activated by the parfile and what they require. The
-    /// rest become #DISABLED lines.
+    /// Keep only the thorns needed by the parfile
     #[clap(long)]
     pub trim: bool,
 }
@@ -1729,18 +1489,15 @@ pub(crate) struct SimExportArgs {
 // §8.9
 #[derive(clap::Args, Debug)]
 pub(crate) struct SimPackArgs {
-    /// The thornlist (a GetComponents CRL list).
+    /// Thornlist, in GetComponents format
     pub thornlist: PathBuf,
-    /// The parfile (.par, or computed .py).
+    /// Parfile: .par, or .py that prints one
     pub parfile: PathBuf,
-    /// Where to write it (default: <parfile name>.sim in the current directory).
+    /// File to write (default: named for the parfile, in the current directory)
     pub file: Option<PathBuf>,
     #[command(flatten)]
     pub describe: SimDescribeArgs,
-    /// Trim the thornlist to the thorns needed by the parfile
-    ///
-    /// Keeps the thorns activated by the parfile and what they require. The
-    /// rest become #DISABLED lines.
+    /// Keep only the thorns needed by the parfile
     #[clap(long)]
     pub trim: bool,
 }
@@ -1748,55 +1505,38 @@ pub(crate) struct SimPackArgs {
 /// What a .sim says about itself, shared by `sim export` and `sim pack`.
 #[derive(clap::Args, Debug, Default, Clone)]
 pub(crate) struct SimDescribeArgs {
-    /// Overwrite the file if it exists.
+    /// Overwrite the file if it exists
     #[clap(short, long)]
     pub force: bool,
-    /// Take every default without asking.
+    /// Take every default without asking
     #[clap(short, long)]
     pub yes: bool,
-    /// Name for the .sim (default: the simulation or parfile name).
+    /// Name for the .sim (default: the simulation's or parfile's)
     #[clap(long, value_name = "NAME")]
     pub name: Option<String>,
-    /// One-line summary (default: the first line of the parfile's leading comment).
+    /// Summary (default: first line of the parfile's leading comment)
     #[clap(long, value_name = "TEXT")]
     pub summary: Option<String>,
-    /// Description, in Markdown (default: the parfile's leading comment).
+    /// Description, Markdown (default: the parfile's leading comment)
     #[clap(long, value_name = "TEXT")]
     pub description: Option<String>,
-    /// Author, repeatable (default: your git user.name).
+    /// Author (repeatable; default: your git user.name)
     #[clap(long = "author", value_name = "NAME")]
     pub authors: Vec<String>,
-    /// SPDX license expression (default: the default-license knob, if set).
+    /// SPDX license (default: the default-license knob)
     #[clap(long, value_name = "SPDX")]
     pub license: Option<String>,
-    /// Contact for help, an https:// or mailto: URL (default: the default-contact knob).
+    /// https: or mailto: URL for help (default: the default-contact knob)
     #[clap(long, value_name = "URL")]
     pub contact: Option<String>,
-    /// Where an input's file can be downloaded (KNOB=URL; repeatable)
-    ///
-    /// The file is downloaded once and its SHA-256 recorded. An archive
-    /// (.tar, .tar.gz, .tar.xz, .zip) is unpacked on import. The knob then
-    /// points at the archive member that its current value ends with, or the
-    /// one named by --input-path. Lines in the archive's text files that differ
-    /// from your copy only by the unpack location become edits applied
-    /// after unpacking.
+    /// Where an input can be downloaded (repeatable)
     #[clap(long = "input-url", value_name = "KNOB=URL")]
     pub input_urls: Vec<String>,
-    /// Archive member that an input knob points at (KNOB=MEMBER; repeatable).
-    #[clap(long = "input-path", value_name = "KNOB=MEMBER")]
+    /// File inside the archive of an input (repeatable)
+    #[clap(long = "input-path", value_name = "KNOB=FILE")]
     pub input_paths: Vec<String>,
-    /// Skip the checks for sharing: a .sim for this machine only
-    ///
-    /// Without it, these are refused:
-    ///   uncommitted changes; commits on no remote branch or tag
-    ///   repos of no package registered with Cactarium
-    ///   repos that nothing pins: svn, cvs, hg, darcs, git with no commit,
-    ///     several downloads in one section
-    ///   ignore components
-    ///   downloads with no hash, on a private address, or not approved
-    ///   URLs that nobody else can fetch, or with credentials
-    /// Each git remote and Cactarium are asked once, without credentials.
-    #[clap(long, verbatim_doc_comment)]
+    /// Skip the checks for sharing (the file cannot be published)
+    #[clap(long)]
     pub local: bool,
 }
 
@@ -1805,38 +1545,31 @@ pub(crate) enum SimCommand {
     // §8.2
     /// Create a simulation from a parfile
     Create {
-        /// Skip all checks
-        ///
-        /// Implies --overwrite, --no-sim-check and --ignore-machine, and
-        /// proceeds while a build of the config is running.
+        /// Skip all checks, and replace an existing simulation
         #[clap(short, long)]
         force: bool,
-        /// Replace an existing simulation of the same name.
+        /// Replace an existing simulation
         #[clap(long)]
         overwrite: bool,
         // §8.3
-        /// Use a config that does not match the .sim given in place of the parfile.
+        /// Allow a config that does not match the .sim file
         #[clap(long)]
         no_sim_check: bool,
         // §7.4
-        /// Use a config that was built for another machine, at your own risk.
+        /// Allow a config built for another machine
         #[clap(long)]
         ignore_machine: bool,
-        /// The simulation name.
+        /// Name of the simulation
         sim: String,
         // §6.2
-        /// The parfile (.par, or computed .py), or a .sim file
-        ///
-        /// A .sim must match the config: the thorns that it builds, from
-        /// the same repositories, built at the commits that it pins. Its
-        /// inputs are set on the simulation.
+        /// Parfile or .sim file
         parfile: PathBuf,
-        /// Config to attach (default: active config).
+        /// Config to run (default: the active config)
         #[clap(long, value_name = "CONFIG")]
         config: Option<String>,
         // §8.1
-        /// Simulation directory (default: under sim-home).
-        #[clap(long, value_name = "PATH")]
+        /// Directory of the simulation (default: under simulation-home)
+        #[clap(long, value_name = "DIR")]
         sim_dir: Option<PathBuf>,
     },
     // §8.3
@@ -1848,82 +1581,83 @@ pub(crate) enum SimCommand {
     // §8.6
     /// Stop a running or queued simulation
     Stop {
+        /// Simulation to stop
         sim: String,
-        #[clap(short, long, help = "Kill the job through the scheduler instead of stopping it gracefully.")]
+        #[clap(short, long, help = "Kill the job instead of stopping it gracefully")]
         force: bool,
     },
     // §8.6
     /// Clean up aborted restarts
-    Clean { sim: String },
+    Clean {
+        /// Simulation to clean up
+        sim: String,
+    },
     // §8.9 (Cactarium .sim files)
     /// Write a simulation as a .sim file
-    ///
-    /// Records its parfile and the exact sources and build that it ran on.
     Export(SimExportArgs),
     // §8.9
     /// Make a .sim file from a thornlist and a parfile
-    ///
-    /// Pins each repo to what an installation fetched (-I), or to each
-    /// branch's tip today.
     Pack(SimPackArgs),
     // §8.10
     /// Publish a .sim file to Cactarium
     Publish {
-        /// The .sim file; it must be fully specified.
+        /// The .sim file
         file: PathBuf,
-        /// Where to publish it: owner/name.
+        /// Name to publish it as
+        #[clap(value_name = "OWNER/NAME")]
         target: String,
-        /// The version to publish it as, X.Y.Z (default: the next major version).
+        /// Version to publish it as (default: the next major version)
         #[clap(long, value_name = "X.Y.Z")]
         version: Option<String>,
     },
     // §8.9
     /// Write the thornlist and parfile of a .sim file
-    ///
-    /// Pins become !REPO_COMMIT lines in the thornlist.
     Unpack {
-        /// The .sim file.
+        /// The .sim file
         file: PathBuf,
-        /// Where to write them (default: the current directory).
+        /// Directory to write them in (default: the current one)
         #[clap(long, value_name = "DIR")]
         dir: Option<PathBuf>,
-        /// Overwrite files that exist.
+        /// Overwrite files that exist
         #[clap(short, long)]
         force: bool,
     },
     // §8.7
     /// Move a simulation to the trash
     Delete {
+        /// Simulation to delete
         sim: String,
-        #[clap(short, long, help = "Permanently delete instead of moving to TRASH/.")]
+        #[clap(short, long, help = "Stop its job and delete it permanently")]
         force: bool,
     },
     /// List simulations
     List {
-        #[clap(long, help = "Show extended per-simulation details.")]
+        #[clap(long, help = "Show more about each simulation")]
         long: bool,
         // §8.1
-        #[clap(long, help = "List simulations across every installation.")]
+        #[clap(long, help = "List the simulations of every installation")]
         all: bool,
     },
     /// Show a simulation
     Show {
+        /// Simulation to show
         sim: String,
-        #[clap(long, help = "Show extended per-restart details.")]
+        #[clap(long, help = "Show more about each restart")]
         long: bool,
-        #[clap(long, help = "Print only the active (or Nth) restart's output directory.")]
+        #[clap(long, help = "Print only the active (or Nth) restart's output directory")]
         output_dir: bool,
-        #[clap(long, value_name = "N", requires = "output_dir", help = "With --output-dir, select the Nth restart instead of the active one.")]
+        #[clap(long, value_name = "N", requires = "output_dir", help = "With --output-dir, select the Nth restart instead of the active one")]
         restart_id: Option<u32>,
     },
     /// Print a simulation's output
     Log {
+        /// Simulation whose output to print
         sim: String,
-        #[clap(short, long, conflicts_with_all = ["follow_out", "follow_err"], help = "Side-by-side live TUI of stdout and stderr, until Ctrl-C.")]
+        #[clap(short, long, conflicts_with_all = ["follow_out", "follow_err"], help = "Follow stdout and stderr side by side")]
         follow: bool,
-        #[clap(short = 'o', long, conflicts_with = "follow_err", help = "Stream only stdout (tail -f style), until Ctrl-C.")]
+        #[clap(short = 'o', long, conflicts_with = "follow_err", help = "Follow stdout only")]
         follow_out: bool,
-        #[clap(short = 'e', long, help = "Stream only stderr (tail -f style), until Ctrl-C.")]
+        #[clap(short = 'e', long, help = "Follow stderr only")]
         follow_err: bool,
     },
 }
@@ -1932,30 +1666,22 @@ pub(crate) enum SimCommand {
 /// Shared surface of `sim submit` and `sim run`.
 #[derive(clap::Args, Debug, Clone)]
 pub(crate) struct SimStartArgs {
-    /// The simulation name (default: the only simulation of the active config).
+    /// Name of the simulation (default: the only one of the active config)
     pub sim: Option<String>,
     // §8.3
-    /// Parfile or .sim file (creates the simulation if it does not exist)
-    ///
-    /// A .sim must match the config: the thorns that it builds, from the
-    /// same repositories, built at the commits that it pins. Its inputs
-    /// are set on the simulation, and its suggested tasks, CPUs and GPUs
-    /// per task, and walltime fill in the options not given.
+    /// Parfile or .sim file, to create the simulation from
     pub parfile: Option<PathBuf>,
-    /// Config for the implicit create (default: active config).
+    /// Config for a new simulation (default: the active config)
     #[clap(long, value_name = "CONFIG")]
     pub config: Option<String>,
-    /// Skip all confirmations and checks
-    ///
-    /// Implies --overwrite, --no-sim-check, --force-queue and
-    /// --ignore-machine.
+    /// Skip all checks, and replace the simulation if a parfile is given
     #[clap(short, long)]
     pub force: bool,
-    /// Replace an existing simulation on implicit create.
+    /// Replace an existing simulation
     #[clap(long)]
     pub overwrite: bool,
     // §8.3
-    /// Use a config that does not match the .sim given in place of the parfile.
+    /// Allow a config that does not match the .sim file
     #[clap(long)]
     pub no_sim_check: bool,
     // §4.4
@@ -1976,19 +1702,16 @@ pub(crate) struct SimStartArgs {
 #[derive(clap::Args, Debug, Clone, Default)]
 pub(crate) struct StartFlags {
     // §4.4
-    /// Bypass the optionlist↔queue compatibility check.
+    /// Allow a queue not meant for the config's flavor
     #[clap(long)]
     pub force_queue: bool,
     // §7.4
-    /// Use a config or simulation that was built for another machine, at
-    /// your own risk.
+    /// Allow a config or simulation made for another machine
     #[clap(long)]
     pub ignore_machine: bool,
     // §8.8
-    /// Time reserved for the final checkpoint (default: max(wall/24, 10 min))
-    ///
-    /// Sets @CHECKPOINT_WALLTIME@ to the walltime minus this buffer.
-    #[clap(long, value_name = "(DD-)?HH:MM:SS", value_parser = parse_walltime)]
+    /// Time reserved for the last checkpoint (default: at least 10 min)
+    #[clap(long, value_name = "H:M:S", value_parser = parse_walltime)]
     pub checkpt_buffer: Option<Walltime>,
 }
 
@@ -2013,7 +1736,7 @@ impl StartFlags {
 pub(crate) struct SimRunArgs {
     #[clap(flatten)]
     pub start: SimStartArgs,
-    /// Launch under the debugger (@RUNDEBUG@/@DEBUGGER@).
+    /// Run under the debugger
     #[clap(long, help_heading = NO_HEADING)]
     pub debug: bool,
     // §8.3.1, §8.8
@@ -2036,67 +1759,71 @@ pub(crate) enum TestCommand {
     Submit(TestStartArgs),
     // §11.5
     /// Remove test output left in the Cactus tree
-    ///
-    /// Removes TEST/ and configs/<cfg>/TEST.
     Clean,
     // §11.7
     /// List test runs
     List {
-        #[clap(long)]
+        #[clap(long, help = "Show more about each test run")]
         long: bool,
-        #[clap(long, help = "List test runs across every installation.")]
+        #[clap(long, help = "List the test runs of every installation")]
         all: bool,
     },
     // §11.7
     /// Show a test run
-    Show { name: String },
+    Show {
+        /// Test run to show
+        name: String,
+    },
     /// Print a test run's output
     Log {
+        /// Test run whose output to print
         name: String,
-        #[clap(short, long, conflicts_with_all = ["follow_out", "follow_err"], help = "Side-by-side live TUI of stdout and stderr, until Ctrl-C.")]
+        #[clap(short, long, conflicts_with_all = ["follow_out", "follow_err"], help = "Follow stdout and stderr side by side")]
         follow: bool,
-        #[clap(short = 'o', long, conflicts_with = "follow_err", help = "Stream only stdout (tail -f style), until Ctrl-C.")]
+        #[clap(short = 'o', long, conflicts_with = "follow_err", help = "Follow stdout only")]
         follow_out: bool,
-        #[clap(short = 'e', long, help = "Stream only stderr (tail -f style), until Ctrl-C.")]
+        #[clap(short = 'e', long, help = "Follow stderr only")]
         follow_err: bool,
     },
     // §11.7
     /// Stop a submitted test run
     Stop {
+        /// Test run to stop
         name: String,
+        /// Does nothing: `test stop` always cancels the job
         #[clap(short, long)]
         force: bool,
     },
     // §11.7
     /// Move a test run to the trash
     Delete {
+        /// Test run to delete
         name: String,
+        /// Cancel its job and delete it permanently
         #[clap(short, long)]
         force: bool,
-        #[clap(long, help = "Permanently remove instead of moving to TRASH/.")]
+        #[clap(long, help = "Delete it permanently instead of moving it to the trash")]
         purge: bool,
     },
 }
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct TestStartArgs {
-    /// Config whose testsuite to run (default: the active config).
+    /// Config to test (default: the active config)
     #[clap(long, value_name = "CONFIG")]
     pub config: Option<String>,
-    /// Skip all confirmations and checks
-    ///
-    /// Implies --overwrite, --force-queue and --ignore-machine.
+    /// Skip all checks, and replace an existing test run
     #[clap(short, long)]
     pub force: bool,
-    /// Replace an existing test run of the same name.
+    /// Replace an existing test run
     #[clap(long)]
     pub overwrite: bool,
     // §4.4
-    /// Bypass the optionlist↔queue compatibility check.
+    /// Allow a queue not meant for the config's flavor
     #[clap(long)]
     pub force_queue: bool,
     // §7.4
-    /// Use a config that was built for another machine, at your own risk.
+    /// Allow a config built for another machine
     #[clap(long)]
     pub ignore_machine: bool,
     /// Do not warn that the sources changed since the config was built.
@@ -2107,11 +1834,7 @@ pub(crate) struct TestStartArgs {
     #[clap(flatten, next_help_heading = "Job options")]
     pub topology: TopologyFlags,
     // §11.3
-    /// Tests to run (default: all)
-    ///
-    /// Test names, thorns (Thorn or arrangement/Thorn), Thorn/test pairs, or
-    /// arrangements. A name that is both an arrangement and a thorn selects
-    /// the arrangement.
+    /// Arrangements, thorns, or tests to run (default: all)
     #[clap(help_heading = NO_HEADING)]
     pub tests: Vec<String>,
     // §11.6
@@ -2125,27 +1848,28 @@ pub(crate) struct TestStartArgs {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum MachineCommand {
-    /// List all machines in the MDB
+    /// List machines
     List,
     // §4.3
     /// Show the machine that this host resolves to, or a named one
     Show {
+        /// Machine to show (default: the one of this host)
+        #[clap(value_name = "MACHINE")]
         name: Option<String>,
-        /// List the machine's flavors instead of its summary.
+        /// List the machine's flavors
         #[clap(long)]
         flavors: bool,
     },
     // §4.7
-    /// Save a local machine definition to the user MDB
+    /// Save a machine definition of your own
     Create {
-        /// Machine name (default: this host's short hostname).
+        /// Name of the machine (default: this host's short hostname)
+        #[clap(value_name = "MACHINE")]
         name: Option<String>,
-        /// Start from BASE instead of `generic` (no value: the detected machine).
-        #[clap(long, value_name = "BASE", num_args = 0..=1)]
+        /// Start from this machine, not `generic` (alone: the detected one)
+        #[clap(long, value_name = "MACHINE", num_args = 0..=1)]
         from_existing: Option<Option<String>>,
-        /// The kind of machine: generic or slurm, cpu or cuda. Combine kinds
-        /// with commas (--kind slurm,cuda). Kinds not given are inferred from
-        /// this host. A bare --kind describes them.
+        /// Kinds: generic or slurm, cpu or cuda (alone: describe them)
         // An empty value is what the bare flag sends: `kind::parse` answers
         // it with the list of kinds.
         #[clap(
@@ -2160,13 +1884,17 @@ pub(crate) enum MachineCommand {
         /// Take defaults instead of prompting.
         #[clap(long)]
         silent: bool,
-        /// Skip host matching (select the machine with --machine only).
+        /// Do not match this machine to hosts
         #[clap(long)]
         no_discover: bool,
     },
     // §4.7
-    /// Delete a user-MDB machine
-    Delete { name: String },
+    /// Delete a machine definition of your own
+    Delete {
+        /// Machine to delete
+        #[clap(value_name = "MACHINE")]
+        name: String,
+    },
     // §4.3
     /// Clear the cached detected machine
     Forget,

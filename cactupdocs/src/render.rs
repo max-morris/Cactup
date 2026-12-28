@@ -347,7 +347,7 @@ fn push_cli_arg_row(html: &mut String, arg: &crate::model::CliArg) {
     if arg.global {
         hints.push("(global)".to_string());
     }
-    if arg.multiple && !arg.positional {
+    if arg.multiple && !arg.positional && !desc.contains("repeatable") {
         hints.push("(repeatable)".to_string());
     }
     if !hints.is_empty() {

@@ -770,23 +770,36 @@ Most simulation/config commands operate on the **active installation** and its
 **active config** unless overridden. `config`/`sim` commands fail fast if no
 installation is active.
 
-**Help.** The grammar is `cactup <subject> <verb> [name] [options]`, beside
+**Help.** The grammar is `cactup <SUBJECT> <VERB> [NAME] [OPTIONS]`, beside
 plain commands (`install`, `import`, `show`, …). Every command with subcommands
 gets a help page of cactup's own, written by `src/cli/mod.rs` over the clap
 tree: usage lines, examples, "Common commands", and "Other commands"
 (alphabetical in each), arguments, options, and the global options under a
-heading of their own. A row says `<verb>` after a command that needs one and
-`[verb]` after one that also works alone (`build`, `knob`). Which commands are
+heading of their own. A row says `<VERB>` after a command that needs one and
+`[VERB]` after one that also works alone (`build`, `knob`). Which commands are
 common, the usage lines, and the examples are the tables of `src/cli/tables.rs`;
 everything else comes from the clap definitions, so a new command appears under
 "Other commands" with no entry anywhere. A command without an entry in the
 common table has one list, "Commands". `-h`, `--help`, `cactup help X`, and a bare
-command that needs a verb show the same page (`--help` with the long texts of
-the clap definitions). It is laid out for the width of
+command that needs a verb show the same page. The usage line of every other
+command is made there too, from its arguments: names first, then required
+options, then `[OPTIONS]` (clap has the options first). Placeholders are in
+capitals on every page. A page is laid out for the width of
 the terminal, at most 100 columns, and 100 when there is none. The
 documentation generator reads the same tables. The layout runs on every start,
 compute nodes included, and does no I/O beyond asking for that width (D11).
 What parses is defined by `src/args.rs` alone.
+
+**What the help says.** The help of an option is one line of a page 100 columns
+wide, without a final period, and there is no second paragraph. It says what the
+option does, and names a real danger (`--no-validate-certs`: insecure;
+`--in-place`: replaces the thornlist; `-f` of a start: replaces the simulation).
+Defaults that take a formula, reasons, what an option implies, and what a server
+does are in the user docs, never only in the help. A command may add up to eight
+lines to its first one, for what a reader needs before typing it. "Cactus" is
+what cactup installs; "Einstein Toolkit" is that one distribution, named for its
+releases (`releases`, `--manifest-url`). A test (`help_is_terse`) holds all help
+to this. Not yet: the texts of `--silent`.
 
 **Options where they act.** A command shows an option only where its own work
 reads it. `tables::GLOBALS` has a row for every command that does something,
@@ -798,17 +811,17 @@ nothing: an alias may give it with every command (`--no-validate-certs` holds
 for every connection of any command, updates included, shown or not).
 `tables::HIDDEN` names a command's own options that do nothing there, or next to
 nothing: the job options and `--block` of `build run`, `-o` and `-e` of `build`
-and `build submit`, `--virtual-executable` of `build submit`, `-a`, `-m`, `-M`,
-`-J`, `-o`, and `-e` of `sim run` and `test run`, and `-w` of `test run`. They
-still parse. `-J` still sets `@JOB_NAME@` and `-w` `@WALLTIME@` (§8.5), and
-`-a`, `-m`, and `-M` their knobs (§5.1); a job option that a foreground command
-ignores gets one line, `Warning: ignored in the foreground: --queue, --nodes`,
-and `-o` or `-e` of any build `Warning: ignored by builds: --out, --err` (§7.9,
-§8.5); `--block` is refused on `build run`, `--virtual-executable` on `build
-submit` (§7.9). The options that only a job script gives
-(`--config-dir`/`--attempt-id`, `--sim-dir`/`--restart-id` of `sim run`,
-`--test-dir`/`--results-id`) are hidden with `hide = true`, and those runs print
-no warning.
+and `build submit`, `--virtual-executable` of `build submit`, `-f` of `test
+stop`, `-a`, `-m`, `-M`, `-J`, `-o`, and `-e` of `sim run` and `test run`, and
+`-w` of `test run`. They still parse. `-J` still sets `@JOB_NAME@` and `-w`
+`@WALLTIME@` (§8.5), and `-a`, `-m`, and `-M` their knobs (§5.1); a job option
+that a foreground command ignores gets one line, `Warning: ignored in the
+foreground: --queue, --nodes`, and `-o` or `-e` of any build `Warning: ignored
+by builds: --out, --err` (§7.9, §8.5); `--block` is refused on `build run`,
+`--virtual-executable` on `build submit` (§7.9). The options that only a job
+script gives (`--config-dir`/`--attempt-id`, `--sim-dir`/`--restart-id` of `sim
+run`, `--test-dir`/`--results-id`) are hidden with `hide = true`, and those runs
+print no warning.
 
 `main` parses through `cli::parse`, never `Args::parse`. The tests of
 `src/cli` hold the tables to the tree, parse every example and every cactup

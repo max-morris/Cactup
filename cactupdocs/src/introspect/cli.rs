@@ -594,8 +594,8 @@ mod tests {
         assert!(root.subcommands[0].common && !root.subcommands.last().unwrap().common);
         assert_eq!(command(&root, "inst").aliases, ["installation"]);
         assert!(!root.examples.is_empty());
-        assert_eq!(command(&root, "sim").usage, ["cactup sim <verb> [simulation] [options]"]);
-        assert_eq!(command(&root, "cache").usage, ["cactup cache <verb> [arguments] [options]"]);
+        assert_eq!(command(&root, "sim").usage, ["cactup sim <VERB> [SIM] [OPTIONS]"]);
+        assert_eq!(command(&root, "cache").usage, ["cactup cache <VERB> [ARGUMENTS] [OPTIONS]"]);
         assert!(names(command(&root, "cache"), true).is_empty());
         assert!(command(&root, "sim submit").usage.is_empty());
     }

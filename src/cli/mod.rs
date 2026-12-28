@@ -17,7 +17,7 @@ pub(crate) mod tables;
 use crate::args::Args;
 use crate::cli::tables::entry;
 use clap::builder::styling::{Style, Styles};
-use clap::{Arg, Command, CommandFactory, FromArgMatches};
+use clap::{Arg, ArgAction, Command, CommandFactory, FromArgMatches};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 
@@ -89,8 +89,8 @@ fn terminal_width() -> usize {
     if columns == 0 { MAX_WIDTH } else { columns.min(MAX_WIDTH) }
 }
 
-/// `root` with the help of every command that has subcommands laid out for
-/// `width` columns. Nothing about what parses changes.
+/// `root` with the help of every command laid out for `width` columns. Nothing
+/// about what parses changes.
 fn decorated(root: Command, width: usize) -> Command {
     // The name in the usage lines, whatever the binary is called: an
     // installed build is `cactup-<build>`.
@@ -105,7 +105,15 @@ fn decorate(command: &mut Command, path: &mut Vec<String>, width: usize) {
         decorate(sub, path, width);
         path.pop();
     }
-    if command.has_subcommands() {
+    // One page, whichever way it is asked for: clap spreads a page with a long
+    // text over twice the lines under `--help`, and leaves it out under `-h`.
+    if let Some(about) = command.get_long_about().cloned() {
+        *command = std::mem::take(command).about(about).long_about(None);
+    }
+    if !command.has_subcommands() {
+        let usage = usage(&[verb_usage(command, path)], command.get_styles(), width);
+        *command = std::mem::take(command).override_usage(usage);
+    } else {
         let page = Page { command, path, width };
         let (template, usage, footer) = (page.template(), page.usage(), page.footer());
         *command = std::mem::take(command)
@@ -115,6 +123,41 @@ fn decorate(command: &mut Command, path: &mut Vec<String>, width: usize) {
             // The template lists them; `{all-args}` would do it again.
             .mut_subcommands(|sub| sub.hide(true));
     }
+}
+
+/// The usage line of a command without subcommands, in the order of the grammar:
+/// names before options (clap has them the other way round).
+fn verb_usage(command: &Command, path: &[String]) -> String {
+    let names = command.get_positionals().filter(|arg| !arg.is_hide_set());
+    let required = command.get_opts().filter(|arg| arg.is_required_set() && !arg.is_hide_set());
+    let mut words = vec!["cactup".to_owned()];
+    words.extend(path.iter().cloned());
+    words.extend(names.chain(required).map(in_usage));
+    // Every command shows the options in `tables::EVERYWHERE`.
+    words.push("[OPTIONS]".to_owned());
+    words.join(" ")
+}
+
+/// An argument as clap writes it, which can do so only once the tree is built.
+fn in_usage(arg: &Arg) -> String {
+    let value = match arg.get_value_names() {
+        Some(names) => names.join("> <"),
+        None => arg.get_id().as_str().to_uppercase(),
+    };
+    let more = if matches!(arg.get_action(), ArgAction::Append) { "..." } else { "" };
+    match arg.get_long() {
+        Some(long) => format!("--{long} <{value}>"),
+        None if arg.is_required_set() => format!("<{value}>{more}"),
+        None => format!("[{value}]{more}"),
+    }
+}
+
+/// Usage lines below each other after clap's "Usage: ".
+fn usage(lines: &[String], styles: &Styles, width: usize) -> String {
+    const INDENT: usize = 7;
+    let wrapped = lines.iter().map(|line| wrap(line, width.saturating_sub(INDENT), 0)).collect::<Vec<_>>().join("\n");
+    let lines: Vec<String> = wrapped.lines().map(|line| usage_line(line, styles)).collect();
+    lines.join(&format!("\n{:INDENT$}", ""))
 }
 
 /// The help of one command that has subcommands.
@@ -143,10 +186,10 @@ impl Page<'_> {
                 name: sub.get_name(),
                 mark: match (sub.has_subcommands(), sub.is_subcommand_required_set()) {
                     (false, _) => "",
-                    (true, true) => " <verb>",
-                    (true, false) => " [verb]",
+                    (true, true) => " <VERB>",
+                    (true, false) => " [VERB]",
                 },
-                what: sub.get_about().map(ToString::to_string).unwrap_or_default(),
+                what: sub.get_about().and_then(|a| a.to_string().lines().next().map(str::to_owned)).unwrap_or_default(),
             })
             .collect();
         rows.sort_by_key(|row| row.name);
@@ -184,25 +227,22 @@ impl Page<'_> {
         out.push('\n');
     }
 
-    /// The usage lines, below each other after clap's "Usage: ".
     fn usage(&self) -> String {
-        let styles = self.command.get_styles();
-        let lines: Vec<String> = tables::usage(self.path).iter().map(|line| usage_line(line, styles)).collect();
-        lines.join("\n       ")
+        usage(&tables::usage(self.path), self.command.get_styles(), self.width)
     }
 
     fn footer(&self) -> String {
         if self.path.is_empty() {
-            format!("Run `cactup <command> --help` for the options of a command.\nDocumentation: {DOCS_URL}")
+            format!("Run `cactup <COMMAND> --help` for the options of a command.\nDocumentation: {DOCS_URL}")
         } else {
-            format!("Run `cactup {} <verb> --help` for the options of a verb.", self.path.join(" "))
+            format!("Run `cactup {} <VERB> --help` for the options of a verb.", self.path.join(" "))
         }
     }
 }
 
 struct Row<'a> {
     name: &'a str,
-    /// ` <verb>` after a command that takes one.
+    /// ` <VERB>` after a command that takes one.
     mark: &'static str,
     what: String,
 }

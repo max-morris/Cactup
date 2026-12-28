@@ -1,7 +1,7 @@
 The best way to install Cactus
 
-Usage: cactup <subject> <verb> [name] [options]
-       cactup <command> [arguments] [options]
+Usage: cactup <SUBJECT> <VERB> [NAME] [OPTIONS]
+       cactup <COMMAND> [ARGUMENTS] [OPTIONS]
 
 Examples:
   cactup install                 Install the newest release
@@ -10,60 +10,49 @@ Examples:
   cactup sim log bbh -f          Follow its output
 
 Common commands:
-  build [verb]     Build a config, or manage builds
-  config <verb>    Manage configs
-  inst <verb>      Manage installations
+  build [VERB]     Build a config, or manage builds
+  config <VERB>    Manage configs
+  inst <VERB>      Manage installations
   install          Install a Cactus release, stack, or thornlist
   show             Show the active installation, config, and machine
-  sim <verb>       Create, run, and manage simulations
-  test <verb>      Run thorn test suites
+  sim <VERB>       Create, run, and manage simulations
+  test <VERB>      Run thorn test suites
 
 Other commands:
   add              Add Cactarium packages
-  bundle <verb>    Bundle downloads for a machine without internet access
-  cache <verb>     Inspect and clean the build cache
-  claims <verb>    Inspect and correct package claims
-  download <verb>  Submit downloads to Cactarium for review
+  bundle <VERB>    Bundle downloads for a machine without internet access
+  cache <VERB>     Inspect and clean the build cache
+  claims <VERB>    Inspect and correct package claims
+  download <VERB>  Submit downloads to Cactarium for review
   import           Reproduce a .sim file
-  knob [verb]      Print or set default values
+  knob [VERB]      Print or set default values
   list             List installations (same as `inst list`)
   login            Store a Cactarium API token
-  machine <verb>   Manage machine definitions
-  package <verb>   Write or register a cactarium.toml
+  machine <VERB>   Manage machine definitions
+  package <VERB>   Write or register a cactarium.toml
   refresh          Ask Cactarium to check for new releases
   releases         List Einstein Toolkit releases
   remove           Remove packages added with `cactup add`
-  stack <verb>     Write or publish a Cactarium stack
+  stack <VERB>     Write or publish a Cactarium stack
   update           Update cactup and its machine database
   use              Set the active installation (same as `inst use`)
   wisdom           Print a piece of cactup wisdom
 
 Options:
-  -h, --help     Print help (see more with '--help')
+  -h, --help     Print help
   -V, --version  Print version
 
 Global options:
-  -v, --verbose
-          Show more detail
-  -I, --installation <ALIAS>
-          Target this installation for one command instead of the active one
-  -K, --knob <NAME=VALUE>
-          Override a knob for this command only (repeatable)
-      --machine <NAME>
-          Use this machine, skipping discovery entirely
-      --hostname <HOSTNAME>
-          Hostname for machine discovery (default: ~/.hostname, else the system FQDN)
-      --mdb-path <PATH>
-          Override the system MDB location
-      --manifest-url <MANIFEST_URL>
-          Einstein Toolkit manifest repository to read releases from [default:
-          https://bitbucket.org/einsteintoolkit/manifest.git]
-      --trace
-          Print every shell command that cactup runs to stderr
-      --risky-allow-untrusted-artifacts
-          Accept untrusted and unreviewed code without asking
-      --no-validate-certs
-          Skip all HTTPS certificate validation
+  -v, --verbose                          Show more detail
+  -I, --installation <NAME>              Use this installation instead of the active one
+  -K, --knob <NAME=VALUE>                Set a knob for this command only (repeatable)
+      --machine <NAME>                   Use this machine instead of detecting one
+      --hostname <NAME>                  Detect the machine for this hostname
+      --mdb-path <DIR>                   Use this machine database
+      --manifest-url <URL>               Read Einstein Toolkit releases from this repository
+      --trace                            Print every shell command run by cactup
+      --risky-allow-untrusted-artifacts  Accept untrusted and unreviewed code without asking
+      --no-validate-certs                Skip all HTTPS certificate validation (insecure)
 
-Run `cactup <command> --help` for the options of a command.
+Run `cactup <COMMAND> --help` for the options of a command.
 Documentation: https://max-morris.github.io/Cactup

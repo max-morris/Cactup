@@ -1,6 +1,8 @@
 Manage configs
 
-Usage: cactup config <verb> [config] [options]
+A config is one build of Cactus, with its own thornlist and options. Make one with `cactup build`.
+
+Usage: cactup config <VERB> [CONFIG] [OPTIONS]
 
 Examples:
   cactup build myconfig       Create the config "myconfig" and build it
@@ -16,11 +18,11 @@ Other commands:
   delta   Show source changes since a config was built
 
 Options:
-  -h, --help  Print help (see more with '--help')
+  -h, --help  Print help
 
 Global options:
-  -v, --verbose               Show more detail
-  -I, --installation <ALIAS>  Target this installation for one command instead of the active one
-  -K, --knob <NAME=VALUE>     Override a knob for this command only (repeatable)
+  -v, --verbose              Show more detail
+  -I, --installation <NAME>  Use this installation instead of the active one
+  -K, --knob <NAME=VALUE>    Set a knob for this command only (repeatable)
 
-Run `cactup config <verb> --help` for the options of a verb.
+Run `cactup config <VERB> --help` for the options of a verb.
