@@ -669,7 +669,7 @@ impl Installation {
 
     /// The installation home: the directory registered in the database, which
     /// holds the source tree and `.cactup/` (§3.2). Only for the commands that
-    /// make, move, compare or remove that directory itself (`cp`, `delete`,
+    /// make, move, compare, or remove that directory itself (`cp`, `delete`,
     /// `reify`): everything in it has a method of its own here.
     pub fn home(&self) -> &Path {
         &self.home
