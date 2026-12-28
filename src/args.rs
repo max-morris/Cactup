@@ -372,8 +372,11 @@ pub(crate) enum Commands {
     Show,
     /// Set the active Einstein Toolkit installation (same as `installation use`)
     Use {
-        #[clap(help = "The alias of the installation to activate.")]
-        alias: String,
+        /// The alias of the installation to activate (default: keep the active one).
+        alias: Option<String>,
+        /// Stay on it when an installation is created, until the next `use` without --pin.
+        #[clap(long)]
+        pin: bool,
     },
     /// Install an Einstein Toolkit release
     Install(InstallArgs),
@@ -661,7 +664,13 @@ pub(crate) enum InstallationCommand {
     /// Show the active installation, or a named one, in detail
     Show { alias: Option<String> },
     /// Set the active Einstein Toolkit installation
-    Use { alias: String },
+    Use {
+        /// The alias of the installation to activate (default: keep the active one).
+        alias: Option<String>,
+        /// Stay on it when an installation is created, until the next `use` without --pin.
+        #[clap(long)]
+        pin: bool,
+    },
     /// Update repos, or move to a new thornlist or release
     Refetch(RefetchArgs),
     /// Show how the source trees have diverged from the last fetch
@@ -1244,7 +1253,13 @@ pub(crate) enum ConfigCommand {
     /// Show a config's metadata (default: the active config)
     Show { name: Option<String> },
     /// Set the installation's active config
-    Use { name: String },
+    Use {
+        /// The config to activate (default: keep the active one).
+        name: Option<String>,
+        /// Stay on it when a config is created, until the next `config use` without --pin.
+        #[clap(long)]
+        pin: bool,
+    },
     // §7.1
     /// Remove a config build and its metadata
     Delete {

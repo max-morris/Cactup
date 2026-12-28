@@ -1,9 +1,12 @@
 //! `cactup config` — the config subsystem (spec §7).
 
 use super::build as build_cmd;
+use super::use_cmd::active_mark;
 use super::Ctx;
 use crate::args::ConfigCommand;
+use crate::build::attempt::BuildAttempt;
 use crate::build::{self, ConfigMeta, OptionlistSource};
+use crate::database::PIN_CONFIG;
 use crate::installation::Installation;
 use crate::sim::cache;
 use crate::Res;
@@ -15,19 +18,9 @@ use std::path::Path;
 pub fn dispatch(ctx: &Ctx, cmd: ConfigCommand) -> Res<()> {
     let installation = Installation::resolve(ctx)?;
     match cmd {
-        ConfigCommand::List => list(&installation),
+        ConfigCommand::List => list(ctx, &installation),
         ConfigCommand::Show { name } => show(ctx, &installation, name.as_deref()),
-        ConfigCommand::Use { name } => {
-            if ConfigMeta::load(&installation.cactus_root()?, &name)?.is_none() {
-                bail!("No config named \"{name}\" in this installation (see `cactup config list`)");
-            }
-            let locked = installation.locked()?;
-            let mut meta = locked.meta()?;
-            meta.active_config = Some(name.clone());
-            locked.set_meta(&meta)?;
-            println!("{}", format!("Config {} is now active.", name.bold()).bright_green());
-            Ok(())
-        }
+        ConfigCommand::Use { name, pin } => super::use_cmd::config(ctx, &installation, name.as_deref(), pin),
         ConfigCommand::Delete { name, force } => delete(&installation, &name, force),
         ConfigCommand::Delta { name } => {
             super::delta::config_delta(&installation, name, ctx.globals.verbose)
@@ -83,7 +76,7 @@ fn list_suffix(cactus_root: &Path, name: &str, meta: Option<&ConfigMeta>) -> Str
 
 /// `cactup config list`: every config in the active installation (port of
 /// list-configurations, §7.1).
-fn list(installation: &Installation) -> Res<()> {
+fn list(ctx: &Ctx, installation: &Installation) -> Res<()> {
     let cactus_root = installation.cactus_root()?;
     let configs = list_configs(&cactus_root)?;
     if configs.is_empty() {
@@ -91,10 +84,11 @@ fn list(installation: &Installation) -> Res<()> {
         return Ok(());
     }
     let active = installation.meta()?.active_config;
+    let mark = active_mark(&ctx.db.read()?, PIN_CONFIG);
     for (name, meta) in configs {
         print!("- {}{}", name.bold(), list_suffix(&cactus_root, &name, meta.as_ref()));
         if active.as_deref() == Some(&name) {
-            print!("{}", " (active)".bold().bright_green());
+            print!("{mark}");
         }
         println!();
     }
@@ -143,18 +137,30 @@ pub(crate) fn show(ctx: &Ctx, installation: &Installation, name: Option<&str>) -
     let cactus_root = installation.cactus_root()?;
 
     // No name → the contextually-relevant config: the active one.
+    let active = installation.meta()?.active_config;
     let name = match name {
         Some(name) => name.to_owned(),
-        None => installation.meta()?.active_config.ok_or_else(|| {
-            anyhow::anyhow!("No active config; see `cactup config list`")
-        })?,
+        None => active.clone().ok_or_else(|| anyhow::anyhow!("No active config; see `cactup config list`"))?,
     };
     let name = name.as_str();
 
-    let Some(meta) = ConfigMeta::load(&cactus_root, name)? else {
-        bail!("No config named \"{name}\" in this installation (see `cactup config list`)");
+    // A config whose first build has not succeeded has no record of its
+    // own yet: what its latest attempt is to record says what it is.
+    let meta = match ConfigMeta::load(&cactus_root, name)? {
+        Some(meta) => meta,
+        None => {
+            let config_dir = cactus_root.join("configs").join(name);
+            let Some(id) = BuildAttempt::latest_id(&config_dir)? else {
+                bail!("No config named \"{name}\" in this installation (see `cactup config list`)");
+            };
+            BuildAttempt::open(&config_dir, id)?.meta.config_meta
+        }
     };
-    println!("{}", meta.name.bold());
+    print!("{}", meta.name.bold());
+    if active.as_deref() == Some(name) {
+        print!("{}", active_mark(&ctx.db.read()?, PIN_CONFIG));
+    }
+    println!();
     // Labeled for what it actually is: "flavor" would misdescribe a config
     // built from a --optionlist file, and — now that the choice is sticky —
     // that path is what the next bare rebuild will use, so it is worth naming.

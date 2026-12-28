@@ -2966,6 +2966,14 @@ pub fn build(
     }
 }
 
+/// Whether config `name` is one that cactup has built or started to build: it
+/// has a record, or a build attempt. The first build of any other makes a
+/// new config (§7.1).
+pub fn is_known(cactus_root: &Path, name: &str) -> Res<bool> {
+    Ok(ConfigMeta::load(cactus_root, name)?.is_some()
+        || BuildAttempt::latest_id(&cactus_root.join("configs").join(name))?.is_some())
+}
+
 /// `config-data/cctk_Config.h` presence ⇒ configured; + executable ⇒ complete
 /// (§7.2).
 fn is_configured(cactus_root: &Path, name: &str) -> bool {

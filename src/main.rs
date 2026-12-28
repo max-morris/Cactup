@@ -233,7 +233,7 @@ fn run() -> Res<()> {
         Commands::Releases { all } => commands::releases::dispatch(&ctx, all),
         Commands::List => commands::list::dispatch(&ctx),
         Commands::Show => commands::show::dispatch(&ctx),
-        Commands::Use { alias } => commands::use_cmd::dispatch(&ctx, alias),
+        Commands::Use { alias, pin } => commands::use_cmd::dispatch(&ctx, alias, pin),
         Commands::Install(install) => commands::install::dispatch(&ctx, install),
         Commands::Import(import) => commands::import::dispatch(&ctx, import),
         Commands::Bundle(args::BundleCommand::Import(args)) => commands::bundle::import(&ctx, &args),

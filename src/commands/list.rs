@@ -61,7 +61,7 @@ pub fn dispatch(ctx: &Ctx) -> Res<()> {
             print!(", symbolic copy of {}", source.bold());
         }
         if let Some(active_installation) = &database.active_installation && *active_installation == installation.alias {
-            print!("{}", " (active)".bold().bright_green());
+            print!("{}", super::use_cmd::active_mark(&database, crate::database::PIN_INST));
         }
         println!();
         if ctx.globals.verbose {

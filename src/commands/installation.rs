@@ -154,7 +154,7 @@ pub fn dispatch(ctx: &Ctx, cmd: InstallationCommand) -> Res<()> {
     match cmd {
         InstallationCommand::List => super::list::dispatch(ctx),
         InstallationCommand::Show { alias } => show_installation(ctx, alias),
-        InstallationCommand::Use { alias } => super::use_cmd::dispatch(ctx, alias),
+        InstallationCommand::Use { alias, pin } => super::use_cmd::dispatch(ctx, alias, pin),
         InstallationCommand::Refetch(args) => super::refetch::dispatch(ctx, args),
         InstallationCommand::Delta { alias } => super::delta::installation_delta(ctx, alias),
         InstallationCommand::Delete { alias, force } => super::delete::dispatch(ctx, alias, force),
@@ -199,7 +199,7 @@ pub(crate) fn show_installation(ctx: &Ctx, alias: Option<String>) -> Res<()> {
 
     print!("{}", entry.alias.bold());
     if active {
-        print!("{}", " (active)".bold().bright_green());
+        print!("{}", super::use_cmd::active_mark(&database, crate::database::PIN_INST));
     }
     println!();
     match (&entry.release, &entry.thornlist) {

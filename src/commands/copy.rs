@@ -87,7 +87,7 @@ pub fn dispatch(ctx: &Ctx, source: &str, new_name: &str, install_prefix: Option<
     }
     to.ensure_meta(&machine, &ctx.db.read()?, None)?;
 
-    ctx.db.update(|database| {
+    let activation = ctx.db.update(|database| {
         if database.installations.contains_key(new_name) {
             bail!(
                 "An installation named {new_name} appeared during the copy; '{}' was not registered",
@@ -98,8 +98,7 @@ pub fn dispatch(ctx: &Ctx, source: &str, new_name: &str, install_prefix: Option<
         copy.alias = new_name.to_owned();
         copy.path = dest.to_string_lossy().into_owned();
         copy.copied_from = Some(source.to_owned());
-        database.installations.insert(new_name.to_owned(), copy);
-        Ok(())
+        Ok(database.insert_new(new_name, copy))
     })?;
 
     let (made, to_as) = if symbolic { ("Made a symbolic copy of", "as") } else { ("Copied", "to") };
@@ -119,7 +118,7 @@ pub fn dispatch(ctx: &Ctx, source: &str, new_name: &str, install_prefix: Option<
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         println!("{}", format!("Skipped special files: {}{more}.", shown.join(", ")).yellow());
     }
-    println!("Switch to it with `{}`.", format!("cactup use {new_name}").bold());
+    super::use_cmd::print_new_installation(new_name, &activation);
     if symbolic {
         println!("Convert to real files with `{}`.", format!("cactup inst reify {new_name}").bold());
     }
