@@ -4,7 +4,7 @@ use super::{machine, p2s, prompt_with_default, Ctx};
 use crate::args::InstallArgs;
 use crate::bundle::Bundle;
 use crate::database::CactusInstallation;
-use crate::installation::validate_root_dir;
+use crate::installation::validate_new_root_dir;
 use crate::{manifest, shell, Res};
 use anyhow::{anyhow, bail, Context};
 use colored::Colorize;
@@ -134,7 +134,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         println!("{}", format!("Thornlist warning: {w}").yellow());
     }
     let root = list.root().to_owned();
-    validate_root_dir(&root)?;
+    validate_new_root_dir(&root)?;
     if let InstallSource::SimFile { sim, path, .. } = &source
         && sim.sim.root != root
     {

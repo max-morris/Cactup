@@ -214,8 +214,9 @@ An installation made in your home directory (`--install-prefix ~`) keeps its
 records in `~/.cactup`, which is also cactup's own home. Deleting it removes
 only its own files there; your other installations, simulations, and settings
 stay. If another installation lives inside the source tree, cactup asks you to
-delete that one first. If two aliases name the same directory, the files go
-when you delete the last of them.
+delete that one first. If two aliases name the same directory, or two
+installations share one source tree, the shared files go when you delete the
+last of them. An installation directory that is a symlink is emptied and kept.
 
 cactup refuses while a build of one of the installation's configs is running
 or queued; stop it first with `cactup build stop`, or pass `--force`. If you

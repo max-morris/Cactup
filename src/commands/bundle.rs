@@ -79,7 +79,7 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Res<()> {
     let scratch = scratch_for(&file, args.force)?;
     let list = crate::thornlist::parse(source.content()).context("Failed to parse the source thornlist")?;
     // As `install` does: it is a path below where the sources are fetched to.
-    crate::installation::validate_root_dir(list.root())?;
+    crate::installation::validate_new_root_dir(list.root())?;
     check_sources(&list)?;
     // Its name is that of a custom installation's thornlist, which `show` and
     // `list` give.
@@ -139,7 +139,7 @@ fn published_name(sim: &SimFile) -> String {
 fn pinned_sources(sim: &SimFile, file: &Path) -> Res<crate::thornlist::Thornlist> {
     let (text, _) = super::install::pinned_thornlist(sim, file)?;
     let list = crate::thornlist::parse(&text).with_context(|| format!("The thornlist in '{}' does not parse", file.display()))?;
-    crate::installation::validate_root_dir(list.root())?;
+    crate::installation::validate_new_root_dir(list.root())?;
     check_sources(&list).map_err(|e| anyhow!("{e}\nPass --no-sources to leave all sources out."))?;
     Ok(list)
 }
