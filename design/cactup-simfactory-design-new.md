@@ -819,6 +819,9 @@ simulation without its record can be replaced. Any other directory is refused,
 since `--sim-dir` can name any. So is a simulation that holds cactup's home, an
 installation, its Cactus tree, or another of the installation's simulations. The
 "already exists" error suggests `--overwrite` only where it would be accepted.
+A path with a `..` after a directory that does not exist is refused: creating
+that directory would make the path name another place, unchecked. A create that
+fails removes the simulation directory only if it made that directory itself.
 
 **Symbolic copies (`installation cp -s`).** A symbolic copy makes the same
 real directories as a copy, and in them, for every file of the Cactus tree

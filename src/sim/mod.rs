@@ -381,13 +381,38 @@ fn check_replaceable(
         || fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
         || registry.simulations.get(name).is_some_and(|entry| same(&entry.dir));
     if !replaceable {
-        bail!("Cannot replace '{}': it is not a simulation", dir.display());
+        bail!("Cannot replace '{}': it is not a simulation\nRemove it, or choose another path.", dir.display());
     }
     Ok(())
 }
 
+/// `path`, made absolute, as the one name of the directory that it leads to
+/// now and once it is made. A `..` that follows a missing directory is
+/// refused: `missing/../run` leads nowhere until `missing` is created, and to
+/// an existing `run` after that. A path without `..` keeps its symlinks.
+fn settled_path(path: &Path) -> Res<PathBuf> {
+    use std::path::Component;
+    let failed = || format!("Failed to resolve '{}'", path.display());
+    let absolute = std::path::absolute(path).with_context(failed)?;
+    let climbs = |p: &Path| p.components().any(|c| c == Component::ParentDir);
+    if !climbs(&absolute) {
+        return Ok(absolute);
+    }
+    for existing in absolute.ancestors() {
+        let Ok(real) = fs::canonicalize(existing) else { continue };
+        let rest = absolute.strip_prefix(existing).with_context(failed)?;
+        if climbs(rest) {
+            let missing = existing.join(rest.components().next().expect("it has a `..`"));
+            bail!("Cannot use '{}': '{}' does not exist", path.display(), missing.display());
+        }
+        // Joining an empty rest would add a slash.
+        return Ok(if rest.as_os_str().is_empty() { real } else { real.join(rest) });
+    }
+    bail!("{}", failed())
+}
+
 /// Take back a create, under the installation lock held by the caller:
-/// remove what it made at `made` (once it has begun making it) and its
+/// remove what it made at `made` (`None` when it made nothing) and its
 /// registry entry, then put back what it moved out of the way. The caller
 /// writes the registry.
 fn put_back(
@@ -490,15 +515,10 @@ fn create_provisional(
     let (par_basename, _stem) = validate_parfile(parfile)?;
 
     // 3. The simulation directory — fixed now, forever (§8.1).
-    let dir = match sim_dir {
-        // `X/..` has no last component to move aside or to record.
-        Some(p) => match p.file_name() {
-            Some(_) => std::path::absolute(p),
-            None => fs::canonicalize(p),
-        }
-        .with_context(|| format!("Failed to resolve --sim-dir '{}'", p.display()))?,
+    let dir = settled_path(&match sim_dir {
+        Some(p) => p.to_owned(),
         None => sim_home.join(&config).join(name),
-    };
+    })?;
 
     // Steps 4–6 under the per-installation lock (§2.3 item 5): the registry
     // check/insert and the skeleton creation must not race another create.
@@ -553,8 +573,15 @@ fn create_provisional(
         }
     }
 
+    // Set once `dir` is this create's own: only then may a failure remove it.
+    let mut begun = false;
     let made = (|| -> Res<Simulation> {
         // 4. Skeleton (§9.3): .cactup/{cfg,par}.
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("Failed to create '{}'", parent.display()))?;
+        }
+        fs::create_dir(&dir).with_context(|| format!("Failed to create '{}'", dir.display()))?;
+        begun = true;
         let cactup_dir = dir.join(".cactup");
         fs::create_dir_all(cactup_dir.join("cfg"))
             .and_then(|()| fs::create_dir_all(cactup_dir.join("par")))
@@ -636,7 +663,7 @@ fn create_provisional(
             // only if what it replaced had an entry, or if it was the last
             // step, so write it back whenever there is one to restore.
             let registered = registry.simulations.contains_key(name);
-            put_back(&mut registry.simulations, name, Some(&dir), &replaced)?;
+            put_back(&mut registry.simulations, name, begun.then_some(dir.as_path()), &replaced)?;
             if registered || replaced.entry.is_some() {
                 locked.set_simulations(&registry)?;
             }
