@@ -12,7 +12,7 @@
 # It performs platform detection, downloads the prebuilt `cactup` binary for
 # the host platform, verifies its checksum, installs it under $CACTUP_HOME/bin,
 # and (unless told not to) wires that directory onto the user's PATH. From then
-# on the user manages their Einstein Toolkit installations with `cactup`
+# on the user manages their Cactus installations with `cactup`
 # directly, and cactup keeps itself up to date.
 #
 # Install layout: every build lives at $CACTUP_HOME/bin/cactup-<build>, and
@@ -84,7 +84,7 @@ usage() {
     cat <<EOF
 cactup-init
 
-The installer for cactup, the Einstein Toolkit version manager.
+The installer for cactup, the Cactus installation manager.
 
 Usage: cactup-init.sh [OPTIONS]
 
@@ -338,7 +338,7 @@ main() {
         printf '%s\n' "To update cactup, install a newer cactup-offline.tar.gz." >&2
         return 0
     fi
-    printf '%s\n' "then run 'cactup${CACTUP_NO_VALIDATE_CERTS:+ --no-validate-certs} releases' to see available Einstein Toolkit releases." >&2
+    printf '%s\n' "then run 'cactup${CACTUP_NO_VALIDATE_CERTS:+ --no-validate-certs} install' to install the newest release of Cactus." >&2
     printf '\n' >&2
     printf '%s\n' "Documentation: ${CACTUP_UPDATE_ROOT}/" >&2
     printf '%s\n' "cactup keeps itself up to date: ${CACTUP_UPDATE_ROOT}/users/updating.html" >&2

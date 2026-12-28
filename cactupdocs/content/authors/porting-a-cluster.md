@@ -12,7 +12,7 @@ This is a complete, hands-on guide to adding your HPC cluster to cactup. We'll w
 - cactup installed on your cluster
 - Access to the cluster's build system (compilers, MPI, modules, etc.)
 - Administrator or power-user knowledge of your batch scheduler (SLURM, PBS, etc.)
-- A test Einstein Toolkit installation on the cluster (for validation)
+- A test installation on the cluster (for validation)
 
 ## Step 1: Create the machine definition
 

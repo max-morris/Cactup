@@ -16,7 +16,7 @@ cactup build myconfig
 ```
 
 This creates a config named `myconfig` using:
-- The active Einstein Toolkit installation
+- The active installation
 - The machine's default flavor
 - Default compiler flags: **optimized** (optimization is the one build flag that is on by default), no debugging, no profiling
 

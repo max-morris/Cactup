@@ -33,7 +33,7 @@ From then on cactup keeps itself and its machine database up to date; see
 
 ## Step 1: List available releases
 
-See what Einstein Toolkit releases are available:
+See which releases are available:
 
 ```sh
 cactup releases

@@ -1,11 +1,13 @@
 +++
 title = "Installing Releases"
-description = "Install Einstein Toolkit releases with flexible paths and naming"
+description = "Install Cactus releases with flexible paths and naming"
 +++
 
-# Installing Einstein Toolkit Releases
+# Installing Cactus Releases
 
-This guide covers everything that you need to know about installing and managing Einstein Toolkit releases with cactup.
+This guide covers everything that you need to know about installing and managing Cactus with cactup.
+
+A release here is one of the [Einstein Toolkit](http://einsteintoolkit.org/), a collection of Cactus thorns for relativistic astrophysics. Cactus can also be installed from your own thornlist (`cactup install --thornlist FILE`), or as [a stack from Cactarium](sharing-simulations.html#installing-a-stack).
 
 ## Listing releases
 
@@ -281,7 +283,7 @@ know a link stands for its file.
 
 `cactup inst refetch` re-runs the component fetch natively — no
 `GetComponents`, no perl. Use it to pick up newly added thorns, switch to a
-different Einstein Toolkit release, or adopt a different thornlist file
+different release, or adopt a different thornlist file
 entirely, without reinstalling from scratch.
 
 ### Picking up thornlist edits
@@ -298,8 +300,7 @@ clones anything newly referenced that's still missing.
 
 ### Switching release or thornlist
 
-Refetch straight to another Einstein Toolkit release — this switches every
-repo's branch:
+Refetch straight to another release — this switches every repo's branch:
 
 ```sh
 cactup inst refetch --release ET_2026_05_v0

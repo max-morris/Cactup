@@ -5,7 +5,7 @@ description = "Create, submit, and run Cactus simulations with flexible topology
 
 # Running Simulations
 
-This guide covers everything that you need to know about creating, submitting, and running Einstein Toolkit simulations with cactup.
+This guide covers everything that you need to know about creating, submitting, and running Cactus simulations with cactup.
 
 ## Creating a simulation
 

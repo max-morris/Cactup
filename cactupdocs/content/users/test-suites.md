@@ -1,11 +1,11 @@
 +++
 title = "Test Suites"
-description = "Run the Einstein Toolkit thorn test suites to validate your builds"
+description = "Run the test suites of the thorns to validate your builds"
 +++
 
 # Test Suites
 
-The Einstein Toolkit includes comprehensive test suites for each thorn (module). Use cactup to run these tests to validate your config builds before production simulations.
+Many Cactus thorns (modules) come with a test suite; those of the Einstein Toolkit are comprehensive. Use cactup to run these tests to validate your config builds before production simulations.
 
 ## Running tests interactively
 
@@ -22,11 +22,11 @@ This executes interactively in the foreground.
 Run only specific tests:
 
 ```sh
-cactup test run TestArrangement   # All tests in an arrangement
-cactup test run McLachlan/ML_BSSN # All tests in a thorn
-cactup test run ML_BSSN           # The same thorn, without its arrangement
-cactup test run some-test-name    # A specific test
-cactup test run ML_BSSN/some-test # A specific test of one thorn
+cactup test run TestArrangement        # All tests in an arrangement
+cactup test run McLachlan/ML_BSSN_Test # All tests in a thorn
+cactup test run ML_BSSN_Test           # The same thorn, without its arrangement
+cactup test run some-test-name         # A specific test
+cactup test run ML_BSSN_Test/some-test # A specific test of one thorn
 ```
 
 Where a name is both an arrangement and a thorn (CarpetX, for one), the bare
@@ -35,7 +35,7 @@ name selects the whole arrangement; write `CarpetX/CarpetX` for just the thorn.
 Combine multiple selections:
 
 ```sh
-cactup test run McLachlan/ML_BSSN TestArrangement another-test
+cactup test run McLachlan/ML_BSSN_Test TestArrangement another-test
 ```
 
 If no tests are specified, all tests in the suite run.
@@ -266,7 +266,7 @@ cactup test delete mytest --purge
 
 ## Cleaning in-tree test output
 
-The Einstein Toolkit's test harness may leave output in the Cactus source tree (`TEST/` and `configs/<cfg>/TEST`). cactup redirects test output to `test-home`, but to clean up any old in-tree files:
+Cactus's test harness may leave output in the Cactus source tree (`TEST/` and `configs/<cfg>/TEST`). cactup redirects test output to `test-home`, but to clean up any old in-tree files:
 
 ```sh
 cactup test clean
@@ -313,7 +313,7 @@ cactup test run --config optimized
 ### Test a specific thorn
 
 ```sh
-cactup test run McLachlan/ML_BSSN
+cactup test run McLachlan/ML_BSSN_Test
 ```
 
 ### Test on multiple nodes with GPU (submit to queue)

@@ -540,7 +540,7 @@ fn prefer_existing(preferred: PathBuf, legacy: PathBuf) -> PathBuf {
     }
 }
 
-/// One Einstein Toolkit installation on disk.
+/// One Cactus installation on disk.
 pub struct Installation {
     pub alias: String,
     /// The installation home (contains `.cactup/` and the source tree, whose
