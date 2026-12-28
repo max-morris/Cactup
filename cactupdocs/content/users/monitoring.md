@@ -57,7 +57,7 @@ For detailed per-restart information:
 cactup sim show mysim --long
 ```
 
-For one restart (numbered from 0) in detail, with its job, its layout and
+For one restart (numbered from 0) in detail, with its job, its layout, and
 the paths of its output files:
 
 ```sh

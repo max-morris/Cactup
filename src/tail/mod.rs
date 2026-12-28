@@ -1,4 +1,4 @@
-//! Shared `log` machinery for `sim log`, `test log` and `build log`: print the
+//! Shared `log` machinery for `sim log`, `test log`, and `build log`: print the
 //! trailing tail of a run's stdout/stderr, and — depending on [`FollowMode`] —
 //! keep streaming newly-appended bytes (`tail -f` style) until the run has
 //! ended ([`RunRecord::look`]) or Ctrl-C.

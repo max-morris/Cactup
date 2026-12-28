@@ -4697,9 +4697,9 @@ cactup's, missing), `sim show --restart N` fails, and `sim log` says so on
 stderr and shows that restart's log from the default paths; neither falls back
 to another restart.
 
-**Following a run.** `sim log`, `build log` and `test log` share `src/tail/`.
+**Following a run.** `sim log`, `build log`, and `test log` share `src/tail/`.
 Without a flag they print the last 100 lines of both files; the TUI (`-f` on a
-terminal) stays until it is left. `-o`, `-e` and a piped `-f` stream until the
+terminal) stays until it is left. `-o`, `-e`, and a piped `-f` stream until the
 run is over or Ctrl-C (a success). They start at the last 100 lines of a live
 run, and at the top of any other, so that a pipe never searches a fragment;
 live is a fresh heartbeat or a job listed as running, before the recorded end.

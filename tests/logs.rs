@@ -1,4 +1,4 @@
-//! `build log`, `sim log`, `test log` and the `show` commands on earlier
+//! `build log`, `sim log`, `test log`, and the `show` commands on earlier
 //! attempts and restarts, and the follow flags on runs that have and have not
 //! ended: driven through the cactup binary, on hand-built records.
 
