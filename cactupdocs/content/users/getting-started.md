@@ -80,8 +80,10 @@ After installation, you'll see:
 cactup list          # List all your installations
 cactup show          # Show cactup's overall state: installation, config, machine
 cactup inst show myrelease  # Show one installation in detail
-cactup use myrelease   # Set the active installation
 ```
+
+A new installation becomes the active one, so the next steps work on it. To
+switch to another one that you have, run `cactup use` with its name.
 
 ## Step 3: Build a configuration
 
@@ -96,7 +98,8 @@ Build a config with:
 cactup build myconfig
 ```
 
-This creates a Cactus config named `myconfig` with default settings. On most
+This creates a Cactus config named `myconfig` with default settings and makes it
+the active config, the default for the commands below. On most
 machines it compiles right there in your terminal; on a cluster that
 requires building on a compute node, the same command submits the build to
 the queue instead and returns immediately — see

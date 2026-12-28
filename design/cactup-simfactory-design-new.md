@@ -245,12 +245,14 @@ Required model (D11):
 5. **Per-installation lock.** The per-installation on-disk TOML files
    (`installation.toml` — active config, sim-home; and `simulations.toml` — the
    name→dir registry, §8.1) are mutated by `sim create`, `sim delete`,
-   `config use`, and `config delete`. A `link()`-based lock file at
+   `config use`, `config delete`, and the build of a new config. A `link()`-based lock file at
    `<installation home>/.cactup/.cactup-install.lock` serializes those mutations
    so two commands in the same installation cannot race the registry or the
    active-config pointer; different installations never contend. These
    per-installation writes are **not** covered by the global DB lock (the global
-   DB does not hold per-installation state — D6).
+   DB does not hold per-installation state — D6). `config use` takes the
+   global DB lock too, inside this one, for the pin (§3.4); nothing takes the
+   two in the other order.
 6. **Per-installation fetch lock.** `install`'s checkout and `installation
    refetch` mutate `<root-dir>/repos/` and the arrangement symlinks for
    minutes-to-an-hour. That is *not* a mutation of the item-5 TOML files, so it
@@ -663,7 +665,8 @@ cactup show                        (aggregate state view: active installation +
 
 cactup installation list [--all]                  (list installations)
 cactup installation show [<alias>]                (details of one installation)
-cactup installation use <alias>                   (set active installation)
+cactup installation use [<alias>] [--pin]         (set, pin, or unpin the active
+                                                   installation — §3.4)
 cactup installation refetch [THORNLIST | --release TAG] [-f]
        [--overwrite-modified] [--overwrite NAMES] [--replace-thornlist]
        [--prune] [-s|--silent] [-n|--dry-run]     (re-run the component fetch —
@@ -705,7 +708,7 @@ cactup inst …                      (short form of `installation`, a duplicate
                                     clap variant routed identically, so the docs
                                     generator renders both)
 cactup list [--all]                (top-level equivalent of `installation list`)
-cactup use <alias>                 (top-level equivalent of `installation use`)
+cactup use [<alias>] [--pin]       (top-level equivalent of `installation use`)
 
 cactup build [<name>] [-f] [--thornlist P] [--flavor F] [--universe U | --no-universe] [BUILD FLAGS] [BUILD TOPOLOGY]
                                     (auto-selects foreground vs. queued per the
@@ -729,7 +732,7 @@ cactup build prune  [<name>] [--keep N]
                                     **`cactup config build` no longer exists** —
                                     `cactup build` is the only spelling.)
 cactup config show [<name>]
-cactup config use <name>
+cactup config use [<name>] [--pin]   (§3.4)
 cactup config delete <name>
 cactup config delta [<name>]         (how the sources diverged from the last
                                       build of this config — §3.3)
@@ -1085,6 +1088,46 @@ diverge in two independent ways.**
 Resolving ~400 thorn links walks each path component with a `canonicalize` at
 each step, so both phases fan out over the parallel pool under progress, like
 every other whole-tree walk.
+
+### 3.4 Switching and pinning
+
+A command that makes an installation makes it the active one: `install`,
+`import` when it installs, `installation cp`. One that makes a config makes it
+the active config of its installation: `build` and `import` (§7.1). Importing
+into an existing installation (matching, `-I`, `--in-place`) never changes the
+active installation, and a new config in an installation given with `-I`
+changes the active config of that one only.
+
+A **pin** keeps the active one active. It is a maintenance knob (§5), one for
+installations and one for the configs of all installations:
+
+| Command | `pin-inst` / `pin-config` is `never` (default) or `once` | is `always` |
+|---|---|---|
+| `use X` | X active, not pinned (`never`) | X active, knob unchanged |
+| `use --pin X` | X active, pinned (`once`) | X active, knob unchanged |
+| `use` | not pinned | nothing changes |
+| `use --pin` | pinned | nothing changes |
+
+`cactup use` and `installation use` take `pin-inst`, `config use` takes
+`pin-config`. `never` is stored as no value. `always` implies `--pin`, for one
+command with `-K` too, whose effect (`once`) is then stored while the value of
+`-K` is not. A `-K` on a command that makes something decides for that
+command. Only `use` (and `cactup knob`) changes a pin: deleting the active one
+does not. A pin protects a choice, so it keeps nothing where nothing is
+active, or where the active one no longer exists.
+
+The active installation and its pin change in one `Db::update`, as does the
+registration of an installation with the switch to it. The active config is
+in `installation.toml` and its pin in the database: `config use` writes both
+with both locks held, and a build reads the pin under the installation's lock,
+so neither sees half of the other. Of two made at the same time the later one
+is active.
+
+Neither knob needs a new `schema` of `database.json`: a knob is a map entry
+that an older binary keeps and does not act on. To such a binary they are
+custom knobs; its `install` switches only where nothing is active, and its
+`use` leaves the pin alone, so a `once` stays until a newer `use`. A value that
+this binary does not know is read as `never`.
 
 ## 4. The machine database (MDB)
 
@@ -2418,6 +2461,9 @@ depend on them, on a compute node included: `prepare` resolves them and
 freezes the result into the build attempt (§18.2). `KnobSpec::maintenance` is for exactly that kind of knob: one
 that configures cactup rather than a value a job's templates read.
 
+And `pin-inst` and `pin-config` (`never`, the default, `once`, or `always`; read
+leniently — garbage means `never`): §3.4.
+
 **Storage:** knobs live in the **global database** (`~/.cactup/database.json`)
 as a single flat map — a `~/.cactup` lives on exactly one machine, so there is
 nothing to key them by. This is consistent with D4 (the global DB holds global
@@ -2990,7 +3036,7 @@ Local to the active installation. Replaces `sim-build` (`simfactory-docs.txt`
 cactup build <name> [-f] [--thornlist P] [--flavor F] [--universe U | --no-universe] [flags…]
                                     # foreground or queued, auto-selected — §7.9
 cactup config show [<name>]
-cactup config use <name>
+cactup config use [<name>] [--pin] # §3.4
 cactup config delete <name>
 cactup config delta [<name>]       # divergence from the last build (§3.3)
 ```
@@ -3019,7 +3065,8 @@ cactup config delta [<name>]       # divergence from the last build (§3.3)
   (port of `list-configurations`).
 - `show <name>`: print stored metadata (flavor, where the binary runs,
   thornlist, flags, build/config IDs, optionlist).
-- `use <name>`: set the installation's active config.
+- `use [<name>]`: set the installation's active config, to one with a record
+  or with a build attempt; `--pin` and no name: §3.4.
 - `delete <name>`: remove the config build and its metadata, and GC any now-orphaned
   `CACHE/exe/<build-id>` (§8.1). If `<name>` is the active config, the installation
   drops to the **null-config state** (below). If any simulations were built from
@@ -3028,16 +3075,28 @@ cactup config delta [<name>]       # divergence from the last build (§3.3)
   `simulation.toml` `config-id` will point at a config that no longer has metadata;
   `-f` accepts that).
 
+**A new config becomes active** (§3.4) when its first build is staged, not when
+it succeeds: a bare `cactup build` after a failure then retries that config. New
+means no `cactup-config.toml` and no attempt in `.cactup-builds/`
+(`build::is_known`). A foreground build switches before `make` starts; a
+submitted one when the scheduler has taken the job, or may have (a refused
+submit removes its attempt, so nothing was made and nothing switches); a
+blocking submit, which never removes its attempt, before it is sent, since it
+returns only when the build is over. Any build does it while no config is
+active. A failure to switch is a warning, never the build's. So the active
+config may have no finished build: `config show` then shows what its latest
+attempt is to record, and the commands that need its binary say to build it or
+to name another with `--config`.
+
 **Null-config state.** An installation has an **active config** only once one
-has been built and selected. Before the first successful `cactup build`, or after
+has been made or selected. Before the first `cactup build`, or after
 the last config is deleted, the installation is in the **null-config state**: its
 `installation.toml` records no active config. Any command that needs a config
 (`sim create`, and the implicit-create path of `sim submit`/`sim run` when
 `--config` is omitted) fails fast in this state with guidance to build or select
 one. `build` and `config show` remain available (that is how you leave the
-state); the first build automatically becomes active — including a build that
-went through the queue (§7.9), reconciled once the compute-node attempt
-succeeds. The null-config state is
+state); the first config automatically becomes active, whatever the pin.
+The null-config state is
 **only** reachable with zero configs — cactup never leaves an installation that
 still has configs without an active one: deleting the active config while others
 remain re-points the active config to the **most-recently-built** remaining config
@@ -3926,16 +3985,14 @@ discipline has to work around that rather than through it:
   liveness refusal above, not the lock: the lock is the last line of defense,
   the refusal is the one that actually prevents the collision.
 
-**Login-node-only steps stay login-node-only (D11).** Two things a successful
-build does — pointing a null active config at its first successful build
-(§7.1), and best-effort `CACHE/exe` garbage collection (§8.1) — need the
-per-installation lock or the registry, so they cannot run inside `execute` on
-a compute node. They run as a login-node **reconcile** step instead, triggered
-by `build list`/`build show`/the next `cactup build` noticing a newly-finished
-attempt, keyed on the attempt's outcome having recorded a completed build. The
-active-config pointer is set only there — never at submit time — so a build
-that is later found to have failed never leaves the installation pointing at a
-config with no `cactup-config.toml`.
+**Login-node-only steps stay login-node-only (D11).** The active config is set
+by the login node when the build is staged (§7.1). A queued build that ends
+later changes nothing about it, and the compute node never reads the pin. The
+best-effort `CACHE/exe` garbage collection (§8.1) after a successful build
+needs the registry, so it cannot run inside `execute` on a compute node either.
+It is a login-node **reconcile** step of `build list`/`build show`, which also
+points an installation that has no active config at its first finished build
+(one submitted by an older cactup).
 
 #### 7.9.1 Compute-node re-invocation
 

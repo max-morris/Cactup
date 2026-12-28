@@ -178,6 +178,26 @@ Make an installation active (the default for `build`, `config`, `sim`, and `test
 cactup use myrelease
 ```
 
+A new installation becomes the active one by itself. To stay on the one that
+you have, pin it:
+
+```sh
+cactup use myrelease --pin    # switch to it and pin it
+cactup use --pin              # pin the active installation
+cactup use                    # unpin it
+```
+
+The next `use` without `--pin` unpins it too. The `pin-inst` knob holds the pin:
+`never` (the default), `once` (set by `--pin`), or `always`, which pins with
+every `use`:
+
+```sh
+cactup knob pin-inst always
+```
+
+`cactup config use --pin` and the `pin-config` knob do the same for configs; see
+[Building Configs](building-configs.html#switching-configs).
+
 You can also override the active installation for a single command:
 
 ```sh

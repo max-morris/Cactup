@@ -332,6 +332,9 @@ the others, are not frozen into the simulations that you submit. The same goes f
 `build-cache-home`, each an absolute path that wins over your machine's
 value of the same name. `simulation-home` and `test-home` are fixed into an
 installation when it is installed, so set them before `cactup install`.
+`pin-inst` and `pin-config` keep the active installation or config active when a
+new one is made; see
+[Installing Releases](installing-releases.html#setting-the-active-installation).
 
 ```sh
 cactup knob                        # show every knob

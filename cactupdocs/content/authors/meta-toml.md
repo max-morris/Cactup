@@ -590,15 +590,18 @@ cactup knob queue default
 The standard knobs are `allocation`, `mail`, `mail-type`, `queue`,
 `wisdom-frequency` and `wisdom-kind` (`mail` falls back to
 `git config user.email` when unset; `mail-type` has no default, so each script
-names its scheduler's own), plus twelve that configure cactup itself
+names its scheduler's own), plus others that configure cactup itself
 rather than a job — `autoupdate`, `update-url` and `mdb-url` (see
 [Updating cactup](../users/updating.html)), `build-cache`,
 `build-cache-relocate`, `build-cache-size` and
 `build-cache-preserve-exact-warnings` (see
-[Building Configs](../users/building-configs.html)), and one per `[paths]`
+[Building Configs](../users/building-configs.html)), `pin-inst` and
+`pin-config` (see
+[Installing Releases](../users/installing-releases.html#setting-the-active-installation)),
+and one per `[paths]`
 key, `install-home`, `simulation-home`, `test-home`, `scratch-home`,
 `build-cache-home` and `inputs-home`, an absolute path that wins over the
-machine's value; those thirteen are never recorded with a simulation as knobs (the paths needed
+machine's value; those are never recorded with a simulation as knobs (the paths needed
 by a job are recorded as the paths that they are). Users can also create
 **custom knobs**
 (`cactup knob -c my-name value`, removed with `cactup knob delete my-name`) and
