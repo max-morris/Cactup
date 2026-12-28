@@ -154,7 +154,7 @@ fn implicated<'a>(log: &str, added: &'a [crate::installation::AddedPackage]) -> 
 ///
 /// Waited for, never followed: a queued build's output on this terminal
 /// reads as a build on this node, so it stays in the attempt's log, as a
-/// `sim submit`'s does, and the wait shows the job, its state and how to see
+/// `sim submit`'s does, and the wait shows the job, its state, and how to see
 /// that log. Never through a machine's `blocking-submit` (`sbatch --wait`),
 /// which may hold back even the job id until the job ends: the plain
 /// `submit` names the job at once.

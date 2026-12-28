@@ -3351,7 +3351,7 @@ queued one. The value is read off the resolved make command
 (`build::MakeParallelism`), not off `--make-jobs`, since a machine whose
 `[build].make` has a `-j` of its own, or none, does not run with
 `--make-jobs`. Only a command of plain words is read, with a number, `-j max`'s
-expression, `$(nproc)` or a variable as its `-j`, quoted or not (an expression
+expression, `$(nproc)`, or a variable as its `-j`, quoted or not (an expression
 is evaluated there); a bare `-j` is `unlimited`, and no `-j` is 1, or "as set by
 MAKEFLAGS" where the environment has one. The flesh's own `TJOBS` and `FJOBS`
 are a `-j` on the makes that it runs: in the environment they are named in

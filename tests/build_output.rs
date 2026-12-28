@@ -204,7 +204,7 @@ fn queueing() -> World {
     World::new("fakemake -j@MAKEJOBS@", "make-jobs = 4")
 }
 
-/// An import whose build goes to the queue names the job, how to see its log
+/// An import whose build goes to the queue names the job, how to see its log,
 /// and its parallelism, waits for it, and shows none of its output; the
 /// simulation is then made from the finished build.
 #[test]
