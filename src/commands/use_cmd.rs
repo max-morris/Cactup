@@ -56,8 +56,10 @@ pub(super) fn config(ctx: &Ctx, inst: &Installation, name: Option<&str>, pin: bo
     {
         bail!("No config named \"{name}\" in this installation (see `cactup config list`)");
     }
-    // The active config and the pin are in two files; both locks are held
-    // before either is written.
+    // The active config and the pin are in two files. A new config reads
+    // the pin under the installation's lock (`build::switch_to_new_config`),
+    // so holding it over both writes makes them one change to it; both
+    // locks are held before either file is written.
     let locked = inst.locked()?;
     let mut meta = locked.meta()?;
     if let Some(name) = name {
@@ -114,6 +116,20 @@ pub(super) fn print_new_installation(alias: &str, activation: &Activation) {
         Activation::KeptPinned { active } => {
             println!("{}", format!("Installation {} is pinned and stays active.", active.bold()).yellow());
             println!("Switch with `{}`.", format!("cactup use {alias}").bold());
+        }
+        Activation::AlreadyActive => {}
+    }
+}
+
+/// The same for config `name`, of installation `other` where that is not the
+/// active one ([`not_active`]).
+pub(super) fn print_new_config(name: &str, other: Option<&str>, activation: &Activation) {
+    match activation {
+        Activation::Switched => print_switched_config(name, other),
+        Activation::KeptPinned { active } => {
+            println!("{}", format!("Config {} is pinned and stays active.", active.bold()).yellow());
+            let target = other.map(|alias| format!("-I {alias} ")).unwrap_or_default();
+            println!("Switch with `{}`.", format!("cactup {target}config use {name}").bold());
         }
         Activation::AlreadyActive => {}
     }

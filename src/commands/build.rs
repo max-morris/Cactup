@@ -3,11 +3,11 @@
 //! between the two, and the compute-node entry point generated submit
 //! scripts invoke. `list`/`show`/`log`/`stop`/`prune` land in a later chunk.
 
-use super::{machine, Ctx};
+use super::{machine, use_cmd, Ctx};
 use crate::args::{BuildCommand, BuildOpts, BuildStartArgs, BuildSubmitArgs};
 use crate::build::attempt::{BuildAttempt, BuildMeta, BuildOutcomeRecord, Reservation};
 use crate::build::{self, OptionlistSource, Prepared, SubmitReservation};
-use crate::database::Database;
+use crate::database::{activate_new, Activation, Database, Db, PIN_CONFIG};
 use crate::installation::Installation;
 use crate::lock::LinkLock;
 use crate::mdb::{BuildAction, Machine, Phase, ScriptKind, HOST_UNIVERSE};
@@ -66,7 +66,7 @@ fn auto_with(ctx: &Ctx, machine: &Machine, installation: &Installation, start: B
     if choose_submit(machine, &start.opts)? {
         let db = ctx.db.read()?;
         let submitted =
-            submit_impl(installation, machine, &db, &start, ctx.globals.hostname.as_deref())?;
+            submit_staged(&ctx.db, installation, machine, &db, &start, ctx.globals.hostname.as_deref())?;
         // `submitted` is None when the config was already up to date: there
         // is no job, so there is nothing to block on either.
         let Some((name, attempt_id)) = submitted.filter(|_| start.block) else { return Ok(()) };
@@ -76,7 +76,7 @@ fn auto_with(ctx: &Ctx, machine: &Machine, installation: &Installation, start: B
         if start.block {
             return Err(no_queue_to_block_on(machine, &start.opts));
         }
-        run_with(machine, installation, start)
+        run_with(&ctx.db, machine, installation, start)
     }
 }
 
@@ -179,12 +179,12 @@ fn build_to_completion_with(
     mut start: BuildStartArgs,
 ) -> Res<()> {
     if !choose_submit(machine, &start.opts)? {
-        return run_with(machine, installation, start);
+        return run_with(&ctx.db, machine, installation, start);
     }
     // The plain submit: `blocking-submit` is only ever `--block`'s.
     start.block = false;
     let db = ctx.db.read()?;
-    let submitted = submit_impl(installation, machine, &db, &start, ctx.globals.hostname.as_deref())?;
+    let submitted = submit_staged(&ctx.db, installation, machine, &db, &start, ctx.globals.hostname.as_deref())?;
     drop(db);
     // None: the config was already up to date, so there is no job.
     let Some((name, attempt_id)) = submitted else { return Ok(()) };
@@ -401,7 +401,7 @@ fn run(ctx: &Ctx, args: BuildStartArgs) -> Res<()> {
 
     let machine = machine::resolve(ctx)?;
     let installation = Installation::resolve(ctx)?;
-    run_with(&machine, &installation, args)
+    run_with(&ctx.db, &machine, &installation, args)
 }
 
 /// The config a nameless `cactup build` / `build run` / `build submit` acts
@@ -450,23 +450,61 @@ fn config_name_list(names: &[String]) -> String {
     format!("{}, and {} more", names[..MAX].join(", "), names.len() - MAX)
 }
 
-fn run_with(machine: &Machine, installation: &Installation, args: BuildStartArgs) -> Res<()> {
+/// How long a build waits for the installation's lock to make its new config
+/// the active one: other commands hold it for moments.
+const SWITCH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Config `name` has a staged build (§7.1): one that is `new`, or any while
+/// no config is active, becomes the active config, unless the active one is
+/// pinned (§3.4). The pin is read under the installation's lock, which
+/// `config use --pin` holds while it changes both. A failure is a warning:
+/// it must not cost the build.
+fn switch_to_new_config(db: &Db, inst: &Installation, name: &str, new: bool) {
+    let switch = || -> Res<_> {
+        if !new && inst.meta()?.active_config.is_some() {
+            return Ok(None);
+        }
+        let configs = inst.cactus_root()?.join("configs");
+        let locked = inst.locked_within(SWITCH_WAIT)?;
+        let database = db.read()?;
+        let mut meta = locked.meta()?;
+        if !new && meta.active_config.is_some() {
+            return Ok(None);
+        }
+        // One that cannot be looked at counts as there.
+        let exists = |active: &str| configs.join(active).try_exists().unwrap_or(true);
+        let activation = activate_new(&mut meta.active_config, name, database.pin(PIN_CONFIG), exists);
+        if activation == Activation::Switched {
+            locked.set_meta(&meta)?;
+        }
+        Ok(Some((activation, use_cmd::not_active(&database, inst))))
+    };
+    match switch() {
+        Ok(Some((activation, other))) => use_cmd::print_new_config(name, other.as_deref(), &activation),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("{}", format!("Warning: could not switch to config {name}: {e:#}").yellow());
+            eprintln!("Switch with `cactup -I {} config use {name}`.", inst.alias);
+        }
+    }
+}
+
+fn run_with(db: &Db, machine: &Machine, installation: &Installation, args: BuildStartArgs) -> Res<()> {
     let name = start_name(installation, args.name.as_deref())?;
 
     // Builds never chain (§7.9): a config with a live attempt already in
     // flight refuses a second one, foreground included.
-    let config_dir = installation.cactus_root()?.join("configs").join(&name);
+    let cactus_root = installation.cactus_root()?;
+    let config_dir = cactus_root.join("configs").join(&name);
     let sched = Scheduler::for_machine(machine);
     guard_no_live_attempt(&config_dir, &name, &sched, args.opts.flags.force)?;
 
-    let outcome = build::build(installation, machine, &name, &args.opts)?;
-    // First build becomes active; later builds keep the pointer (§7.1).
-    let locked = installation.locked()?;
-    let mut meta = locked.meta()?;
-    if meta.active_config.is_none() {
-        meta.active_config = Some(name.clone());
-        locked.set_meta(&meta)?;
-        println!("Config {} is now the active config.", name.bold());
+    let new = !build::is_known(&cactus_root, &name)?;
+    let switch = || switch_to_new_config(db, installation, &name, new);
+    let outcome = build::build_staged(installation, machine, &name, &args.opts, switch)?;
+    if !outcome.rebuilt {
+        // Up to date: still the active one where there was none.
+        switch_to_new_config(db, installation, &name, false);
     }
     if outcome.rebuilt {
         println!(
@@ -491,7 +529,7 @@ fn submit(ctx: &Ctx, args: BuildSubmitArgs) -> Res<()> {
     let installation = Installation::resolve(ctx)?;
     let db = ctx.db.read()?;
     let submitted =
-        submit_impl(&installation, &machine, &db, &args.start, ctx.globals.hostname.as_deref())?;
+        submit_staged(&ctx.db, &installation, &machine, &db, &args.start, ctx.globals.hostname.as_deref())?;
     let Some((name, attempt_id)) = submitted else { return Ok(()) };
     let mode = match (args.start.block, args.follow) {
         (true, _) => Watch::Block,
@@ -515,7 +553,13 @@ fn discard_unsubmitted(attempt: &BuildAttempt) {
 /// the reservation into the attempt), then stage the attempt, generate the
 /// buildsubmitscript, and hand it to the scheduler. Mirrors
 /// `testsuite::run::start_impl`'s submit half.
-fn submit_impl(
+///
+/// A new config becomes the active one (§7.1) once its attempt is there to
+/// stay: when the scheduler has taken the job, or may have. A blocking submit
+/// holds on until the build is over, and never takes the attempt back, so
+/// there the switch comes first.
+fn submit_staged(
+    global: &Db,
     inst: &Installation,
     machine: &Machine,
     db: &Database,
@@ -537,6 +581,7 @@ fn submit_impl(
     let config_dir = cactus_root.join("configs").join(&name);
     let sched = Scheduler::for_machine(machine);
     guard_no_live_attempt(&config_dir, &name, &sched, args.opts.flags.force)?;
+    let new = !build::is_known(&cactus_root, &name)?;
 
     // §2: [build] defaults + the MAKEJOBS/CPUS_PER_TASK coupling, resolved
     // BEFORE the queue is picked — a build must never reserve fewer cores
@@ -593,6 +638,7 @@ fn submit_impl(
     let mut attempt = match build::prepare(inst, machine, &name, &args.opts, Some(&plan))? {
         Prepared::UpToDate(_) => {
             println!("Config {} is up to date; nothing to submit.", name.bold());
+            switch_to_new_config(global, inst, &name, false);
             return Ok(None);
         }
         // `prepare`'s probe is dropped on the submit path on purpose: this
@@ -689,6 +735,7 @@ fn submit_impl(
     // what is on disk now, not into our copy, and never drops an outcome the
     // compute node has already written.
     if args.block && machine.meta.scheduler.blocking_submit.is_some() {
+        switch_to_new_config(global, inst, &name, new);
         // The submit holds the terminal for the whole build, and may hold
         // back the job id until the end too: said up front, and a line shows
         // the wait is alive meanwhile.
@@ -722,7 +769,11 @@ fn submit_impl(
     let record_lock = BuildAttempt::record_lock(&attempt.dir)?;
     let submitted = match sched.submit(&vset, uni) {
         Ok(submitted) => submitted,
-        Err(e) if e.downcast_ref::<crate::scheduler::UnparsedJobId>().is_some() => return Err(e),
+        Err(e) if e.downcast_ref::<crate::scheduler::UnparsedJobId>().is_some() => {
+            drop(record_lock);
+            switch_to_new_config(global, inst, &name, new);
+            return Err(e);
+        }
         Err(e) => {
             drop(record_lock);
             discard_unsubmitted(&attempt);
@@ -737,6 +788,7 @@ fn submit_impl(
     drop(record_lock);
 
     println!("Submitted build of {} as job {}", name.bold(), job_id.bold());
+    switch_to_new_config(global, inst, &name, new);
     Ok(Some((name, attempt.id)))
 }
 
@@ -1112,6 +1164,16 @@ fn requeue_query<'m>(meta: &'m BuildMeta, sched: &Scheduler) -> Option<JobRef<'m
         .then(|| meta.job())
 }
 
+/// The error of a command that takes `--config` for config `name`, which has
+/// no finished build and none in flight ([`in_flight_build`]). The config may
+/// not have been named: a new one is the active one before it is built (§7.1).
+pub fn never_built(name: &str) -> String {
+    format!(
+        "Config \"{name}\" has never been built\nBuild it with `cactup build {name}`.\n\
+         To use another config, name it with --config (see `cactup config list`)."
+    )
+}
+
 /// Best-effort, ready-to-print description of `name`'s in-flight build
 /// attempt, if any — e.g. `a build of config "mp" is RUNNING on the queue
 /// (job 3774765, submitted 4m ago)`. Every place elsewhere in cactup that
@@ -1204,11 +1266,12 @@ fn humanize_ago(d: chrono::Duration) -> String {
 // ---- login-node reconcile (D11) --------------------------------------------
 
 /// A submitted build finishes on a compute node with no access to the global
-/// DB, the installation registry, or the MDB (D11) — so the two steps
-/// `run_with` performs right after a *foreground* build finishes (point
-/// `active_config` at it if nothing is active yet; best-effort GC the
-/// executable cache) can never happen there for a queued one. Run this at the
-/// start of `build list`/`build show` instead. Keyed on each config's own
+/// DB, the installation registry, or the MDB (D11) — so what `run_with` does
+/// right after a *foreground* build finishes (best-effort GC of the executable
+/// cache) can never happen there for a queued one. Run this at the start of
+/// `build list`/`build show` instead; it also points `active_config` at a
+/// built config if nothing is active (one submitted by an older cactup, §7.9),
+/// and never switches from one config to another. Keyed on each config's own
 /// recorded success (`cactup-config.toml`'s `built`), never a stored
 /// "already reconciled" flag: re-running costs nothing, since `cache::gc` is
 /// just an idempotent readdir plus an `nlink() == 1` check, and pointing
@@ -1769,6 +1832,26 @@ mod tests {
     use super::*;
     use crate::args::{BuildOpts, MakeJobs, TopologyFlags};
 
+    /// The global DB, with the pins and the active installation, of a test
+    /// that gives no other.
+    fn no_db(inst: &Installation) -> Db {
+        Db::in_dir(&inst.root.join("db"))
+    }
+
+    fn submit_impl(
+        inst: &Installation,
+        machine: &Machine,
+        db: &Database,
+        args: &BuildStartArgs,
+        hostname: Option<&str>,
+    ) -> Res<Option<(String, u32)>> {
+        submit_staged(&no_db(inst), inst, machine, db, args, hostname)
+    }
+
+    fn run_with(machine: &Machine, inst: &Installation, args: BuildStartArgs) -> Res<()> {
+        super::run_with(&no_db(inst), machine, inst, args)
+    }
+
     /// A failed build's error lines implicate an added thorn by its source
     /// path or its build directory; a mention outside an error line, or a
     /// thorn nobody added, implicates nothing.
@@ -2207,6 +2290,148 @@ mod tests {
         let ctx = fake_ctx(&tmp.path().join("db"));
         run(&ctx, start_args(Some(config_dir.clone()), Some(0))).unwrap();
         assert!(crate::build::is_complete(&cactus, "sim"));
+    }
+
+    // ---- a new config becomes the active one (§7.1, §3.4) ------------------
+
+    /// An installation "et", active, on [`fake_submit_machine`]: configs
+    /// `old`, `new`, and `other` build, `broken` and `fresh` fail in `make`.
+    struct Switching {
+        tmp: tempfile::TempDir,
+        db: Db,
+        machine: Machine,
+        inst: Installation,
+    }
+
+    impl Switching {
+        fn new(active: Option<&str>) -> Switching {
+            let tmp = tempfile::tempdir().unwrap();
+            let cactus = tmp.path().join("inst/Cactus");
+            let body: Vec<String> = ["old", "new", "other"].iter().map(|n| completing_make_body(&cactus, n)).collect();
+            let machine = fake_submit_machine(&tmp.path().join("mdb/fake"), &format!("{}\nbroken*|fresh*) exit 1 ;;", body.join("\n")), "", false);
+            fs::create_dir_all(cactus.join("thornlists")).unwrap();
+            fs::write(cactus.join("thornlists").join(crate::installation::LIVE_THORNLIST), "A/B\n").unwrap();
+            let it = Switching {
+                db: Db::in_dir(&tmp.path().join("db")),
+                inst: Installation::new("et", tmp.path().join("inst")),
+                machine,
+                tmp,
+            };
+            if let Some(name) = active {
+                it.build(name).unwrap();
+                assert_eq!(it.active().as_deref(), Some(name));
+            }
+            it
+        }
+
+        fn build(&self, name: &str) -> Res<()> {
+            super::run_with(&self.db, &self.machine, &self.inst, submit_args(name, bare_topology()))
+        }
+
+        fn submit(&self, name: &str, block: bool) -> Res<Option<(String, u32)>> {
+            let mut args = submit_args(name, bare_topology());
+            args.block = block;
+            submit_staged(&self.db, &self.inst, &self.machine, &Database::new(), &args, Some("h"))
+        }
+
+        fn pin(&self, value: &str) {
+            self.db.update(|d| Ok(d.set_knob(PIN_CONFIG, value.to_owned()))).unwrap();
+        }
+
+        fn active(&self) -> Option<String> {
+            self.inst.meta().unwrap().active_config
+        }
+    }
+
+    /// The first build of a config makes it the active one before `make`
+    /// runs, so also when that fails; no later build does.
+    #[test]
+    fn a_new_config_becomes_active_and_a_rebuilt_one_does_not() {
+        let it = Switching::new(Some("old"));
+        it.build("broken").unwrap_err();
+        assert_eq!(it.active().as_deref(), Some("broken"));
+        it.build("new").unwrap();
+        assert_eq!(it.active().as_deref(), Some("new"));
+        // Failed before, up to date, and submitted: none is new.
+        it.build("broken").unwrap_err();
+        it.build("old").unwrap();
+        assert!(it.submit("old", false).unwrap().is_none(), "up to date");
+        assert_eq!(it.active().as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn a_submitted_new_config_becomes_active_once_its_job_is_queued() {
+        let mut it = Switching::new(Some("old"));
+        // Refused by the scheduler: nothing was made, nothing switches, and
+        // the config is still a new one.
+        let good = it.machine.meta.scheduler.submit.replace("exit 1".to_owned());
+        it.submit("new", false).unwrap_err();
+        assert_eq!(it.active().as_deref(), Some("old"));
+        it.machine.meta.scheduler.submit = good;
+        it.submit("new", false).unwrap().unwrap();
+        assert_eq!(it.active().as_deref(), Some("new"));
+
+        // The build of an older submit that ends now changes nothing: the
+        // compute node touches no installation record, and the login node
+        // finds a config active.
+        it.submit("other", false).unwrap().unwrap();
+        let meta = fs::read(it.inst.cactup_dir().join("installation.toml")).unwrap();
+        let ctx = Ctx { db: it.db.clone(), ..fake_ctx(it.tmp.path()) };
+        run(&ctx, start_args(Some(it.inst.cactus_root().unwrap().join("configs/new")), Some(0))).unwrap();
+        reconcile_finished_builds(&it.inst).unwrap();
+        assert_eq!(fs::read(it.inst.cactup_dir().join("installation.toml")).unwrap(), meta);
+        assert_eq!(it.active().as_deref(), Some("other"));
+    }
+
+    /// A submit that keeps its attempt although it failed (the job may be
+    /// queued) made a config, so it switches.
+    #[test]
+    fn a_submit_that_may_have_queued_a_job_switches() {
+        let mut it = Switching::new(Some("old"));
+        it.machine.meta.scheduler.submit = Some("echo 'no id here'".to_owned());
+        it.submit("new", false).unwrap_err();
+        assert_eq!(it.active().as_deref(), Some("new"));
+        // The switch does not wait for the end of a blocking submit.
+        let record = it.inst.cactup_dir().join("installation.toml");
+        it.machine.meta.scheduler.blocking_submit = Some(format!("grep -q other {} && exit 7", record.display()));
+        let err = format!("{:#}", it.submit("other", true).unwrap_err());
+        assert!(err.contains('7'), "switched before the submit ran: {err}");
+        assert_eq!(it.active().as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn a_pinned_config_stays_active() {
+        let it = Switching::new(Some("old"));
+        for (pin, name) in [("once", "new"), ("always", "other")] {
+            it.pin(pin);
+            it.build(name).unwrap();
+            it.build("broken").unwrap_err();
+            it.submit(&format!("queued-{pin}"), false).unwrap().unwrap();
+            assert_eq!(it.active().as_deref(), Some("old"), "{pin}");
+            assert_eq!(it.db.read().unwrap().knob(PIN_CONFIG), Some(pin));
+        }
+        // A pin holds the config that is active: with none, or one that is
+        // gone, there is nothing to keep.
+        fs::remove_dir_all(it.inst.cactus_root().unwrap().join("configs/old")).unwrap();
+        it.build("fresh").unwrap_err();
+        assert_eq!(it.active().as_deref(), Some("fresh"));
+        let none = Switching::new(None);
+        none.pin("always");
+        none.build("new").unwrap();
+        assert_eq!(none.active().as_deref(), Some("new"));
+    }
+
+    /// Two new configs at once: both are built, and one of them is active.
+    #[test]
+    fn configs_made_at_once_leave_one_active() {
+        let it = Switching::new(Some("old"));
+        std::thread::scope(|scope| {
+            for name in ["new", "other"] {
+                let it = &it;
+                scope.spawn(move || switch_to_new_config(&it.db, &it.inst, name, true));
+            }
+        });
+        assert!(matches!(it.active().as_deref(), Some("new" | "other")), "{:?}", it.active());
     }
 
     // ---- the build job's queue is not the binary's (§7.9) ------------------

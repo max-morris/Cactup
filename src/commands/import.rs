@@ -689,7 +689,7 @@ pub(crate) fn sim_file_for_config(
         None => inst.meta()?.active_config()?.to_owned(),
     };
     let Some(cfg) = crate::build::ConfigMeta::load(&inst.cactus_root()?, &config)? else {
-        bail!("Config \"{config}\" has never been built (see `cactup config list`)");
+        bail!("{}", super::build::never_built(&config));
     };
     let differences = config_differences(inst, &cfg, sim_file)?;
     if !differences.is_empty() {

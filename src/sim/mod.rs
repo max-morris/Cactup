@@ -414,9 +414,12 @@ fn create_provisional(
         Some(cfg) => cfg,
         None => {
             if let Some(phrase) = build_cmd::in_flight_build(&config_dir, &config, Some(machine)) {
-                bail!("{phrase}; wait for it to finish (see `cactup build show {config}`)");
+                bail!(
+                    "{phrase}; wait for it to finish (see `cactup build show {config}`)\n\
+                     To use another config, name it with --config."
+                );
             }
-            bail!("Config \"{config}\" has never been built (see `cactup config list`)");
+            bail!("{}", build_cmd::never_built(&config));
         }
     };
     // §7.4: a build is not portable across machines.
