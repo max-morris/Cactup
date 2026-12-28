@@ -343,7 +343,7 @@ pub(crate) struct GlobalOpts {
     /// review, and for entries awaiting their first review when your token
     /// (cactup login) is an admin's. Your token (CACTARIUM_TOKEN, else the
     /// one from cactup login) is sent by add, remove, claims, import,
-    /// install, inst refetch and bundle, and by sim create, sim run and
+    /// install, inst refetch, and bundle, and by sim create, sim run, and
     /// sim submit with a .sim file, to the Cactarium server named by
     /// the cactarium-url knob, whatever it is. Without this option those
     /// commands send no token. Nobody has reviewed such code. It may fetch
@@ -989,25 +989,30 @@ impl TopologyFlags {
     /// stays: a parfile or a run script may read `@JOB_NAME@`.
     pub fn run_here(&mut self) -> Option<String> {
         let mut given = self.given();
-        given.retain(|flag| QUEUE_ONLY.contains(flag));
+        given.retain(|flag| FILE_FLAGS.contains(flag));
         (self.out, self.err) = (None, None);
         ignored_in_the_foreground(&given)
     }
 
-    /// For a build that runs here (§7.9), which reads none of these flags: the
-    /// warning to print when one was given.
-    pub fn build_here(&self) -> Option<String> {
+    /// The warnings to print for a build (§7.9). One that runs `here` reads
+    /// none of these flags; a queued one reads all but the files, since every
+    /// build writes the `build.out` and `build.err` of its attempt.
+    pub fn build_warnings(&self, here: bool) -> Vec<String> {
         let mut given = self.given();
         given.retain(|flag| !KNOB_FLAGS.contains(flag));
-        ignored_in_the_foreground(&given)
+        let (files, rest): (Vec<&str>, Vec<&str>) = given.into_iter().partition(|flag| FILE_FLAGS.contains(flag));
+        let files = (!files.is_empty()).then(|| format!("Warning: ignored by builds: {}", files.join(", ")));
+        let rest = if here { ignored_in_the_foreground(&rest) } else { None };
+        files.into_iter().chain(rest).collect()
     }
 }
 
 /// The flags that stand for a knob, wherever they are given (§5.1).
 const KNOB_FLAGS: [&str; 3] = ["--allocation", "--mail", "--mail-type"];
 
-/// The flags read by nothing in a simulation or a test that runs here.
-const QUEUE_ONLY: [&str; 2] = ["--out", "--err"];
+/// The flags that name the files of a job's output: read by nothing in a
+/// simulation or a test that runs here, nor in any build.
+const FILE_FLAGS: [&str; 2] = ["--out", "--err"];
 
 fn ignored_in_the_foreground(flags: &[&str]) -> Option<String> {
     (!flags.is_empty()).then(|| format!("Warning: ignored in the foreground: {}", flags.join(", ")))
@@ -2195,17 +2200,61 @@ mod tests {
         );
         assert_eq!(all.given(), names);
         assert_eq!(all.run_here().unwrap(), "Warning: ignored in the foreground: --out, --err");
-        let left: Vec<&String> = names.iter().filter(|n| !QUEUE_ONLY.contains(&n.as_str())).collect();
+        let left: Vec<&String> = names.iter().filter(|n| !FILE_FLAGS.contains(&n.as_str())).collect();
         assert_eq!(all.given().iter().collect::<Vec<_>>(), left);
-        assert_eq!(left.len() + QUEUE_ONLY.len(), names.len());
+        assert_eq!(left.len() + FILE_FLAGS.len(), names.len());
         assert_eq!(all.run_here(), None);
         // The knobs' shorthands act without a queue, too.
         assert_eq!(topology("cactup test run -a A -m M -M T -n 2").run_here(), None);
-        assert_eq!(topology("cactup build run -a A -m M -M T").build_here(), None);
+        for here in [true, false] {
+            assert!(topology("cactup build run -a A -m M -M T").build_warnings(here).is_empty());
+        }
+        let build = topology("cactup build sim -q Q -n 4 -a A -e E");
         assert_eq!(
-            topology("cactup build run sim -q Q -n 4 -a A").build_here().unwrap(),
-            "Warning: ignored in the foreground: --queue, --nodes"
+            build.build_warnings(true),
+            ["Warning: ignored by builds: --err", "Warning: ignored in the foreground: --queue, --nodes"]
         );
+        assert_eq!(build.build_warnings(false), ["Warning: ignored by builds: --err"]);
+    }
+
+    /// The help hides exactly the job options that the command warns about,
+    /// and those that only set a knob or a variable there.
+    #[test]
+    fn the_help_hides_the_job_options_ignored() {
+        use crate::cli::tables;
+        let line = "x -a A -q Q -m M -M T -n 1 -T 2 -t 2 -c 1 -g -G 1 -J J -w 1:00:00 -o O -e E";
+        let all = |command: &str| {
+            let argv = command.split(' ').chain(line.split(' ').skip(1));
+            Args::try_parse_from(argv).unwrap().command.topology().unwrap().clone()
+        };
+        let warned = |warnings: Vec<String>| -> Vec<String> {
+            let flags = warnings.iter().flat_map(|w| w.rsplit(": ").next().unwrap().split(", "));
+            flags.map(|f| f.trim_start_matches('-').replace('-', "_")).collect()
+        };
+        for (path, mut ignored, silent) in [
+            ("build", warned(all("cactup build").build_warnings(false)), &[][..]),
+            ("build submit", warned(all("cactup build submit").build_warnings(false)), &[]),
+            ("build run", warned(all("cactup build run").build_warnings(true)), &["allocation", "mail", "mail_type"]),
+            (
+                "sim run",
+                warned(all("cactup sim run").run_here().into_iter().collect()),
+                &["allocation", "mail", "mail_type", "job_name"],
+            ),
+            (
+                "test run",
+                warned(all("cactup test run").run_here().into_iter().collect()),
+                &["allocation", "mail", "mail_type", "job_name", "wall_time"],
+            ),
+        ] {
+            let at: Vec<String> = path.split(' ').map(str::to_owned).collect();
+            let hidden = tables::entry(tables::HIDDEN, &at).unwrap();
+            let mut hidden: Vec<&str> =
+                hidden.iter().copied().filter(|id| !["block", "virtual_executable"].contains(id)).collect();
+            ignored.extend(silent.iter().map(|id| (*id).to_owned()));
+            ignored.sort();
+            hidden.sort();
+            assert_eq!(ignored, hidden, "{path}");
+        }
     }
 
     #[test]

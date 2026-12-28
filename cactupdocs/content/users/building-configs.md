@@ -86,14 +86,16 @@ run` (`-q`/`--queue`, `-w`/`--wall-time`, `-a`/`--allocation`, `-n`/`--nodes`,
 and so on — see [Running Simulations](running-simulations.html)) for
 overriding the machine's default build-job shape on a one-off basis. Note
 that `-j` still means `--make-jobs` here, not job name — use `-J`/`--job-name`
-if you need to set that. Any of the machine's queues can build any config: a
+if you need to set that. A build takes no `-o` or `-e`: its output is in
+`build.out` and `build.err` of its attempt (`cactup build log`), and it ignores
+the two with a warning. Any of the machine's queues can build any config: a
 CPU-only build may compile on a GPU partition and vice versa. Which queues the
 finished binary may *run* on is checked when you submit a simulation, not
 here, and `--flavor` only says what to build — the build job's script is
 picked by its queue.
 
 A build that runs in the foreground has no job to shape: it ignores these
-flags and prints which ones. (`-a`, `-m` and `-M` still set their knobs for the
+flags and prints which ones. (`-a`, `-m`, and `-M` still set their knobs for the
 command.)
 
 Without `-q`, a build goes to the queue named by your `build-queue` knob, if

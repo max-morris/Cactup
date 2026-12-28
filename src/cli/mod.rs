@@ -12,7 +12,7 @@
 //! This runs on every start, compute nodes included (D11): it reads nothing
 //! but the size of the terminal.
 
-mod tables;
+pub(crate) mod tables;
 
 use crate::args::Args;
 use crate::cli::tables::entry;

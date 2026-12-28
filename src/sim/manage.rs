@@ -1223,8 +1223,21 @@ fn print_output_dir(inst: &Installation, name: &str, restart_id: Option<u32>) ->
     Ok(())
 }
 
+/// Where restart `id`'s stdout and stderr are: the paths frozen in its
+/// `@STDOUT_FILE@`/`@STDERR_FILE@` vars when it has a record (`r`) with them,
+/// else `<sim>.{out,err}` in its directory. A foreground run writes the latter,
+/// whatever an older cactup recorded (§8.4).
+fn log_sources(sim: &Simulation, id: u32, r: Option<&Restart>) -> [(&'static str, PathBuf); 2] {
+    let r = r.filter(|r| !r.meta.foreground);
+    let path = |var: &str, ext: &str| match r.and_then(|r| r.meta.vars.get(var)) {
+        Some(toml::Value::String(s)) => PathBuf::from(s),
+        _ => restart::restart_dir(&sim.dir, id).join(format!("{}.{ext}", sim.name)),
+    };
+    [("stdout", path("STDOUT_FILE", "out")), ("stderr", path("STDERR_FILE", "err"))]
+}
+
 /// `sim log`: print the tail of the active/latest restart's stdout/stderr
-/// (paths from the frozen `@STDOUT_FILE@`/`@STDERR_FILE@` vars when present).
+/// ([`log_sources`]).
 /// Per `mode`, keep streaming newly-appended bytes until Ctrl-C.
 pub fn log_cmd(ctx: &Ctx, name: &str, mode: crate::tail::FollowMode) -> Res<()> {
     let inst = Installation::resolve(ctx)?;
@@ -1234,23 +1247,7 @@ pub fn log_cmd(ctx: &Ctx, name: &str, mode: crate::tail::FollowMode) -> Res<()> 
     let Some(id) = id else {
         bail!("Simulation \"{name}\" has no restarts yet");
     };
-    let rdir = restart::restart_dir(&sim.dir, id);
-
-    let (mut out, mut err) = (
-        rdir.join(format!("{name}.out")),
-        rdir.join(format!("{name}.err")),
-    );
-    // A foreground run writes the default files, whatever an older cactup recorded.
-    if let Ok(r) = Restart::load(&sim.dir, id) && !r.meta.foreground {
-        if let Some(toml::Value::String(s)) = r.meta.vars.get("STDOUT_FILE") {
-            out = PathBuf::from(s);
-        }
-        if let Some(toml::Value::String(s)) = r.meta.vars.get("STDERR_FILE") {
-            err = PathBuf::from(s);
-        }
-    }
-
-    let sources = [("stdout", out), ("stderr", err)];
+    let sources = log_sources(&sim, id, Restart::load(&sim.dir, id).ok().as_ref());
     let subject = format!("{} {}", name.bold(), restart::dir_name(id));
     crate::tail::tail_log(&sources, mode, &subject)
 }
@@ -1741,6 +1738,30 @@ mod tests {
 
         let pids = fake("pids");
         assert!(r.meta.scheduler_job(&Scheduler::new(&pids)).is_some(), "ps is asked about it where job ids are pids");
+    }
+
+    /// A foreground run writes its default files. An older cactup recorded the
+    /// ones named with `--out` and `--err` all the same: `sim log` reads the
+    /// default ones, and those of the record for a queued run.
+    #[test]
+    fn a_foreground_run_is_read_from_its_default_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let entry = fake_sim(tmp.path(), "bbh", "7", true, None, false);
+        let sim = Simulation::open("bbh", &entry.dir).unwrap();
+        let rdir = restart::restart_dir(&sim.dir, 0);
+        let path = rdir.join(".cactup/restart.toml");
+        let text = fs::read_to_string(&path).unwrap();
+        let vars = "[vars]\nSTDOUT_FILE = \"/else/my.out\"\nSTDERR_FILE = \"/else/my.err\"\n";
+        for (key, out, err) in [
+            ("", PathBuf::from("/else/my.out"), PathBuf::from("/else/my.err")),
+            ("foreground = true\n", rdir.join("bbh.out"), rdir.join("bbh.err")),
+        ] {
+            fs::write(&path, format!("{text}{key}{vars}")).unwrap();
+            let r = Restart::load(&sim.dir, 0).unwrap();
+            assert_eq!(r.meta.foreground, !key.is_empty());
+            assert_eq!(log_sources(&sim, 0, Some(&r)), [("stdout", out), ("stderr", err)]);
+        }
+        assert_eq!(log_sources(&sim, 0, None)[0].1, rdir.join("bbh.out"));
     }
 
     /// The newest ended restart's job, which the scheduler could not be

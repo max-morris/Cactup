@@ -451,7 +451,7 @@ fn config_name_list(names: &[String]) -> String {
 }
 
 fn run_with(machine: &Machine, installation: &Installation, args: BuildStartArgs) -> Res<()> {
-    if let Some(warning) = args.topology.build_here() {
+    for warning in args.topology.build_warnings(true) {
         eprintln!("{}", warning.yellow());
     }
     let name = start_name(installation, args.name.as_deref())?;
@@ -533,6 +533,10 @@ fn submit_impl(
             "`cactup build submit` does not take --virtual-executable\nUse `cactup build run \
              --virtual-executable`."
         );
+    }
+
+    for warning in args.topology.build_warnings(false) {
+        eprintln!("{}", warning.yellow());
     }
 
     let name = start_name(inst, args.name.as_deref())?;

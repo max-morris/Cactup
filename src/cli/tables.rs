@@ -89,9 +89,11 @@ pub const EXAMPLES: &[(&[&str], &[(&str, &str)])] = &[
 
 /// Options left out of the help of one command, though it takes them: they do
 /// nothing there, or only set a knob or a variable that is about a queued job
-/// (the run scripts of two machines read `allocation` all the same, and a
-/// parfile may read `@JOB_NAME@`). By argument id.
+/// (the run scripts of two machines read `allocation` all the same, a parfile
+/// may read `@JOB_NAME@`, and a run script `@WALLTIME@`). By argument id.
 pub const HIDDEN: &[(&[&str], &[&str])] = &[
+    // A build writes the files of its attempt, whoever runs it.
+    (&["build"], &["out", "err"]),
     (
         &["build", "run"],
         &[
@@ -113,10 +115,11 @@ pub const HIDDEN: &[(&[&str], &[&str])] = &[
             "block",
         ],
     ),
-    // Refused there, too.
-    (&["build", "submit"], &["virtual_executable"]),
+    // The first is refused there, too.
+    (&["build", "submit"], &["virtual_executable", "out", "err"]),
     (&["sim", "run"], &["allocation", "mail", "mail_type", "job_name", "out", "err"]),
-    (&["test", "run"], &["allocation", "mail", "mail_type", "job_name", "out", "err"]),
+    // Nothing ends a test suite at its walltime but the scheduler.
+    (&["test", "run"], &["allocation", "mail", "mail_type", "job_name", "wall_time", "out", "err"]),
 ];
 
 /// The global options in the help of every command: each one reads knobs.
@@ -135,11 +138,11 @@ const START: &[&str] = &["verbose", "installation", "machine", "hostname", "mdb_
 /// id, beside [`EVERYWHERE`]. Its help shows these; the others are accepted
 /// and do nothing. A command with subcommands shows what any of them shows.
 /// Left out as too rare to show: what only an installation without homes
-/// (`use`), `--input-url` (`sim export`, `sim pack`) or an update before the
+/// (`use`), `--input-url` (`sim export`, `sim pack`), or an update before the
 /// command reads (`--no-validate-certs` holds for every connection), and
 /// `update --mdb-path`, which leaves the machine database alone.
 pub const GLOBALS: &[(&[&str], &[&str])] = &[
-    (&["add"], &["installation", "trace", RISKY, CERTS]),
+    (&["add"], &["installation", RISKY, CERTS]),
     (&["build"], HERE),
     (&["build", "list"], HERE),
     (&["build", "log"], &["installation"]),
@@ -148,8 +151,8 @@ pub const GLOBALS: &[(&[&str], &[&str])] = &[
     (&["build", "show"], HERE),
     (&["build", "stop"], HERE),
     (&["build", "submit"], HERE),
-    (&["bundle", "import"], &["trace", RISKY, CERTS]),
-    (&["bundle", "install"], &["manifest_url", "trace", RISKY, CERTS]),
+    (&["bundle", "import"], &[RISKY, CERTS]),
+    (&["bundle", "install"], &["manifest_url", RISKY, CERTS]),
     (&["cache", "doctor"], HERE),
     (&["cache", "gc"], HOST),
     (&["cache", "inputs"], HOST),
@@ -192,7 +195,7 @@ pub const GLOBALS: &[(&[&str], &[&str])] = &[
     (&["package", "init"], &["installation", CERTS]),
     (&["refresh"], &[CERTS]),
     (&["releases"], &["manifest_url", CERTS]),
-    (&["remove"], &["installation", "trace", RISKY, CERTS]),
+    (&["remove"], &["installation", RISKY, CERTS]),
     (&["show"], &["installation", "machine", "mdb_path", CERTS]),
     (&["sim", "clean"], HERE),
     (&["sim", "create"], START),

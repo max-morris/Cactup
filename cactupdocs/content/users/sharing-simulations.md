@@ -490,9 +490,9 @@ warns that it may fetch and build arbitrary code and asks you to type `yes`.
 prints), and is the only way to take such a tip in a script.
 
 The same flag covers versions that nobody has approved yet. Without it,
-`add`, `remove`, `claims`, `import`, `install`, `inst refetch` and `bundle` ask
+`add`, `remove`, `claims`, `import`, `install`, `inst refetch`, and `bundle` ask
 Cactarium anonymously: no token, and approved versions only. So do `sim create`,
-`sim run` and `sim submit` with a `.sim` that has an input in its own
+`sim run`, and `sim submit` with a `.sim` that has an input in its own
 repository. With it, each request of those commands carries
 `x-cactarium-include-unreviewed: true` and
 your token (`CACTARIUM_TOKEN`, else the one stored by `cactup login`), if

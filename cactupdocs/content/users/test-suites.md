@@ -97,8 +97,9 @@ cactup test run -T 64       # 64 MPI tasks
 cactup test run -t 16       # 16 tasks per node
 cactup test run -c 2        # 2 CPUs per task
 cactup test run --gpu       # Enable GPU
-cactup test run -w 2:00:00  # Walltime limit
 ```
+
+`-w` is for `test submit`: it is the walltime of the job. `test run` has no time limit of its own.
 
 By default, tests run on a single node with 2 MPI tasks (good for quick validation). Ask for more tasks than one node holds and `test submit` asks for as many nodes as they need, as `sim submit` does; `test run` inside a job allocation spreads them over the allocation's nodes the same way.
 

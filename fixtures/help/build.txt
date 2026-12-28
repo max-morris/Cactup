@@ -60,8 +60,6 @@ Job options (queued builds):
                                     else 1)
   -J, --job-name <NAME>             Job name (default: the simulation name)
   -w, --wall-time <(DD-)?HH:MM:SS>  Walltime for the whole simulation
-  -o, --out <FILE>                  stdout filename (default: template default)
-  -e, --err <FILE>                  stderr filename (default: template default)
 
 Global options:
   -v, --verbose               Show more detail
