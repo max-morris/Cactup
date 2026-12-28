@@ -90,6 +90,44 @@ fn deleting_the_installation_in_home_keeps_cactups_home() {
     assert!(cactup_home.join("cacti/other/Cactus").is_dir());
 }
 
+/// Where the state directory is cactup's home too, only the entries listed by
+/// `Installation::state_entries` go: whatever the commands put there must be
+/// in that list.
+#[test]
+fn all_that_the_commands_put_in_the_state_directory_goes() {
+    let home = Home::new();
+    let prefix = home.dir.path().join("private");
+    fs::create_dir(&prefix).unwrap();
+    home.install("et", Some(&prefix));
+    home.run(&["inst", "refetch", home.thornlist().to_str().unwrap(), "--silent"]);
+    // A built config, as far as `sim create` looks.
+    let (tree, state) = (prefix.join("Cactus"), prefix.join(".cactup"));
+    let config = tree.join("configs/sim");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(tree.join("exe")).unwrap();
+    fs::write(tree.join("exe/cactus_sim"), "").unwrap();
+    for file in ["cactup-optionlist.cfg", "cactup-optionlist.toml", "cactup-thornlist.th", "cactup-thornlist.src.th"] {
+        fs::write(config.join(file), "").unwrap();
+    }
+    fs::write(
+        config.join("cactup-config.toml"),
+        "name = \"sim\"\nflavor = \"default\"\nthornlist = \"installation-default.th\"\nmachine = \"generic\"\n\
+         config-id = \"config-sim-1\"\nbuild-id = \"build-sim-1\"\n",
+    )
+    .unwrap();
+    let parfile = home.dir.path().join("bbh.par");
+    fs::write(&parfile, "x\n").unwrap();
+    home.run(&["sim", "create", "bbh", parfile.to_str().unwrap(), "--config", "sim", "--ignore-machine"]);
+    for made in ["installation.toml", "fetch-state.toml", "simulations.toml"] {
+        assert!(state.join(made).is_file(), "{made}");
+    }
+
+    fs::write(state.join("database.json"), "").unwrap();
+    home.run(&["inst", "delete", "et", "--force"]);
+    let left: Vec<_> = fs::read_dir(&state).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["database.json"], "not in Installation::state_entries");
+}
+
 /// A `.sim` is anyone's file, and its name becomes a config's and a
 /// simulation's directory.
 #[test]
