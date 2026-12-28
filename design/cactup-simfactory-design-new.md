@@ -798,12 +798,14 @@ the last of them is deleted. `import` does not record what it writes in
 cactup, or the state directory is a cactup home, `imports/` stays and
 `installation delete` says so.
 
-**Names that become directories.** A config or a new simulation is named by
-one path component (`commands::is_plain_name`): never empty, `.`, `..`, or
+**Names that become directories.** A config, a machine, or a new simulation is
+named by one path component (`commands::is_plain_name`): never empty, `.`, `..`, or
 anything with a `/`. A config's name is checked as an argument, of every
 command that takes one; the names taken from a `.sim` file by `import`, and a
 new simulation's in `sim create`, where they are used. Existing ones are
-looked up whatever they are named.
+looked up whatever they are named. A machine is found by such a name only
+(`Mdb::machine_dir`), so `machine delete` never removes a directory given as a
+path.
 
 **What a new simulation may replace.** `sim create --overwrite` (or `-f`)
 replaces an empty directory or a simulation: a directory with

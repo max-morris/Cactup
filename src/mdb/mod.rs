@@ -175,8 +175,9 @@ impl Mdb {
     /// The winning directory for `name`, if the machine exists in either layer.
     pub fn machine_dir(&self, name: &str) -> Option<(PathBuf, Layer)> {
         // A hidden directory is no machine (see `machines`), so a parked
-        // `.<name>.old` is never loaded, let alone migrated.
-        if name.starts_with('.') {
+        // `.<name>.old` is never loaded, let alone migrated. Nor is a path:
+        // `machine delete` removes what is found here.
+        if name.starts_with('.') || !crate::commands::is_plain_name(name) {
             return None;
         }
         for (root, layer) in [(&self.user_root, Layer::User), (&self.system_root, Layer::System)] {
@@ -1018,6 +1019,10 @@ mod tests {
         assert_eq!(mdb.machines().unwrap().len(), 3);
         assert!(mdb.machine_dir(".box.old").is_none());
         assert!(mdb.load(".box.old").is_err());
+        // Nor is a path to a machine's directory a machine's name.
+        for path in [user.path().join("box").to_str().unwrap(), "box/", "box/../box", "../box", ""] {
+            assert!(mdb.machine_dir(path).is_none(), "{path}");
+        }
         assert_eq!(machines["box"], Layer::User);
         assert_eq!(machines["generic"], Layer::System);
         assert_eq!(machines["solo"], Layer::System);

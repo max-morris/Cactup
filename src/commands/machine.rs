@@ -632,6 +632,9 @@ fn create_machine_of(
     if name.starts_with('.') {
         bail!("A machine name may not start with '.': \"{name}\"");
     }
+    if !super::is_plain_name(&name) {
+        bail!("\"{name}\" cannot name a machine");
+    }
 
     // The base to clone: generic, a named machine, or the detected one (§4.7).
     let base = match &from_existing {
@@ -1171,6 +1174,12 @@ mod tests {
         // Deleting a system machine is refused; a user machine works and
         // clears the cache.
         assert!(delete_machine(&sb.db, &sb.mdb, "mel5").is_err());
+        // Nor is a directory deleted that is given as a path.
+        let mine = sb.mdb.user_root.join("mybox");
+        for path in [mine.to_str().unwrap(), "mybox/", "../machines/mybox"] {
+            assert!(delete_machine(&sb.db, &sb.mdb, path).is_err(), "{path}");
+            assert!(mine.join("meta.toml").is_file(), "{path}");
+        }
         delete_machine(&sb.db, &sb.mdb, "mybox").unwrap();
         assert!(sb.mdb.machine_dir("mybox").is_none());
         assert_eq!(cached(&sb), None);
@@ -1759,5 +1768,9 @@ mod tests {
         let err = create_machine_of(&sb.db, &sb.mdb, Some(".x".into()), None, &kinds, &|_| unreachable!(), true, true, None)
             .unwrap_err();
         assert!(err.to_string().starts_with("A machine name may not start with '.'"), "{err}");
+        for name in ["", "a/b", "a/", "/a"] {
+            let err = create_machine(&sb.db, &sb.mdb, Some(name.into()), None, true, true, Some("h")).unwrap_err();
+            assert!(err.to_string().contains("cannot name a machine"), "{err}");
+        }
     }
 }
