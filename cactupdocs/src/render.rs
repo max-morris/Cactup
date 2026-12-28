@@ -412,8 +412,9 @@ fn push_cli_command_section(html: &mut String, cmd: &CliCommand) {
     if !cmd.globals.is_empty() {
         let globals: Vec<String> =
             cmd.globals.iter().map(|long| format!("<code>--{}</code>", html_escape(long))).collect();
+        // A guide shows single commands, too: name the page with the section.
         html.push_str(&format!(
-            r##"<p class="cli-globals"><a href="#cmd-global-options">Global options</a>: {}</p>"##,
+            r#"<p class="cli-globals"><a href="../reference/cli.html#cmd-global-options">Global options</a>: {}</p>"#,
             globals.join(", ")
         ));
     }
