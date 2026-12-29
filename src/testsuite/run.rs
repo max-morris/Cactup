@@ -230,9 +230,12 @@ fn start_impl(
         Some(cfg) => cfg,
         None => {
             if let Some(phrase) = build_cmd::in_flight_build(&config_dir, &cfg_name, Some(machine)) {
-                bail!("{phrase}; wait for it, or watch it with `cactup build log {cfg_name}`");
+                bail!(
+                    "{phrase}; wait for it, or watch it with `cactup build log {cfg_name}`\n\
+                     To use another config, name it with --config."
+                );
             }
-            bail!("Config \"{cfg_name}\" has never been built (`cactup build {cfg_name}`)");
+            bail!("{}", build_cmd::never_built(&cfg_name));
         }
     };
     // §7.4: a build is not portable across machines.

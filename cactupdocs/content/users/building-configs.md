@@ -514,11 +514,33 @@ View details of a specific config:
 cactup config show myconfig
 ```
 
-Set the active config (the default for `sim` and `test` commands):
+### Switching configs
+
+The active config is the default for `build`, `sim`, and `test` commands. A new
+config becomes the active one when its first build starts or is submitted,
+even if that build then fails: fix the problem, and `cactup build` tries the
+same config again. Rebuilding a config does not switch to it. To switch
+yourself:
 
 ```sh
 cactup config use myconfig
 ```
+
+To stay on a config while you build others, pin it:
+
+```sh
+cactup config use myconfig --pin    # switch to it and pin it
+cactup config use --pin             # pin the active config
+cactup config use                   # unpin it
+```
+
+The next `config use` without `--pin` unpins it too, and so does deleting it. The
+`pin-config` knob holds the pin, for the configs of all your installations:
+`never` (the default), `once` (set by `--pin`), or `always`, which pins with
+every `config use`. It is one pin for all of them, so deleting the active config
+of one installation clears a `once` for the others too. `always` stays.
+
+### Configs and build attempts
 
 `config show`/`config list` describe the **config** — what it's built from,
 its flavor, where its binary may run, its flags, whether it's complete. For the **build attempt**

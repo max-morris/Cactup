@@ -112,6 +112,8 @@ pub const KNOWN_KNOBS: &[KnobSpec] = &[
     KnobSpec::maintenance("build-cache-relocate", crate::objcache::validate_relocate),
     KnobSpec::maintenance("build-cache-preserve-exact-warnings", crate::objcache::validate_exact_warnings),
     KnobSpec::maintenance("build-cache-size", crate::objcache::validate_size),
+    KnobSpec::maintenance(PIN_INST, |v| Pin::validate(PIN_INST, v)),
+    KnobSpec::maintenance(PIN_CONFIG, |v| Pin::validate(PIN_CONFIG, v)),
     // One knob per `[paths]` key (`mdb::meta::path_fields`), over the
     // machine's value (§4.2, §5).
     KnobSpec::maintenance("install-home", |v| crate::mdb::meta::validate_path_knob("install-home", v)),
@@ -121,6 +123,94 @@ pub const KNOWN_KNOBS: &[KnobSpec] = &[
     KnobSpec::maintenance("build-cache-home", |v| crate::mdb::meta::validate_path_knob("build-cache-home", v)),
     KnobSpec::maintenance("inputs-home", |v| crate::mdb::meta::validate_path_knob("inputs-home", v)),
 ];
+
+/// The knob that pins the active installation (§3.4).
+pub const PIN_INST: &str = "pin-inst";
+/// The knob that pins the active config, of every installation (§3.4).
+pub const PIN_CONFIG: &str = "pin-config";
+
+/// The values of [`PIN_INST`] and [`PIN_CONFIG`]: whether a new installation
+/// (config) leaves the active one active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pin {
+    Never,
+    /// Set by `use --pin`, until a `use` without it.
+    Once,
+    /// `use` implies `--pin`, and never changes it.
+    Always,
+}
+
+impl Pin {
+    const ALL: [Self; 3] = [Self::Never, Self::Once, Self::Always];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Once => "once",
+            Self::Always => "always",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|pin| pin.name() == value)
+    }
+
+    /// Knob validator (§5): stores the name form.
+    fn validate(knob: &str, value: &str) -> Res<String> {
+        match Self::parse(value.trim()) {
+            Some(pin) => Ok(pin.name().to_owned()),
+            None => bail!("Invalid {knob} value \"{value}\" (valid: never, once, always)"),
+        }
+    }
+
+    /// Read leniently, as every knob is: what is not one of the values
+    /// (blank, or a newer cactup's) is the default, `never`.
+    fn read(value: Option<&str>) -> Self {
+        value.and_then(Self::parse).unwrap_or(Self::Never)
+    }
+}
+
+/// What a `use` did to its pin ([`Database::repin`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Repinned {
+    Pinned,
+    Unpinned,
+    /// It was not pinned, and is not.
+    NotPinned,
+    /// The stored knob is `always`, which `use` never changes.
+    Always,
+}
+
+/// What became of the active installation (config) when another was made
+/// ([`activate_new`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Activation {
+    Switched,
+    /// `active` is pinned and was left active.
+    KeptPinned { active: String },
+    /// The new one was the active one already.
+    AlreadyActive,
+}
+
+/// Make `new` the active one (§3.4), unless `pin` holds the one that is. One
+/// that no longer `exists` holds nothing: a pin protects a choice, and there
+/// is none.
+pub fn activate_new(
+    active: &mut Option<String>,
+    new: &str,
+    pin: Pin,
+    exists: impl FnOnce(&str) -> bool,
+) -> Activation {
+    match active.as_deref().filter(|active| exists(active)) {
+        Some(active) if active == new => return Activation::AlreadyActive,
+        Some(active) if pin != Pin::Never => {
+            return Activation::KeptPinned { active: active.to_owned() };
+        }
+        _ => {}
+    }
+    *active = Some(new.to_owned());
+    Activation::Switched
+}
 
 /// Standard knobs of earlier releases, with what replaces each (§5). A
 /// stored value stays on disk for an older binary to read, but it is no
@@ -422,12 +512,64 @@ impl Database {
             "build-cache" => Some(crate::objcache::Mode::Serve.name().to_owned()),
             "build-cache-relocate" => Some("yes".to_owned()),
             "build-cache-preserve-exact-warnings" => Some("false".to_owned()),
+            PIN_INST | PIN_CONFIG => Some(Pin::Never.name().to_owned()),
             _ => None,
         }
     }
 
     pub fn set_knob(&mut self, name: &str, value: String) {
         self.knobs.insert(name.to_owned(), value);
+    }
+
+    /// The pin in force for `knob` ([`PIN_INST`] or [`PIN_CONFIG`]): this
+    /// command's `-K`, else the stored one. Asked explicitly, since a
+    /// [`Db::update`] closure sees no overlay.
+    pub fn pin(&self, knob: &str) -> Pin {
+        self.pin_under(knob, knob_overrides())
+    }
+
+    fn pin_under(&self, knob: &str, overlay: &IndexMap<String, String>) -> Pin {
+        Pin::read(overlay.get(knob).map(String::as_str).or(self.knob(knob)))
+    }
+
+    /// What `use` does to pin `knob` (§3.4), inside a [`Db::update`] closure:
+    /// `pin` is its `--pin`, implied where the pin in force is `always`. A
+    /// stored `always` stays; `never` is stored as no value.
+    pub fn repin(&mut self, knob: &str, pin: bool) -> Repinned {
+        self.repin_under(knob, pin, knob_overrides())
+    }
+
+    fn repin_under(&mut self, knob: &str, pin: bool, overlay: &IndexMap<String, String>) -> Repinned {
+        let stored = Pin::read(self.knob(knob));
+        if stored == Pin::Always {
+            return Repinned::Always;
+        }
+        if pin || self.pin_under(knob, overlay) == Pin::Always {
+            self.set_knob(knob, Pin::Once.name().to_owned());
+            return Repinned::Pinned;
+        }
+        self.knobs.shift_remove(knob);
+        if stored == Pin::Once { Repinned::Unpinned } else { Repinned::NotPinned }
+    }
+
+    /// The pinned one is gone: a `once` was for it alone, and must not pin
+    /// what becomes active next (§3.4). Whether there was one to clear. Inside
+    /// a [`Db::update`] closure, like [`Self::repin`].
+    pub fn clear_once(&mut self, knob: &str) -> bool {
+        let once = Pin::read(self.knob(knob)) == Pin::Once;
+        if once {
+            self.knobs.shift_remove(knob);
+        }
+        once
+    }
+
+    /// Register installation `alias` and make it the active one, unless the
+    /// active one is pinned (§3.4). Called inside a [`Db::update`] closure.
+    pub fn insert_new(&mut self, alias: &str, entry: CactusInstallation) -> Activation {
+        let pin = self.pin(PIN_INST);
+        let activation = activate_new(&mut self.active_installation, alias, pin, |a| self.installations.contains_key(a));
+        self.installations.insert(alias.to_owned(), entry);
+        activation
     }
 
     /// The stored custom knobs (§5) — every entry that is not a standard
@@ -1181,6 +1323,108 @@ mod tests {
         for spec in KNOWN_KNOBS {
             validate_knob_name(spec.name).unwrap();
         }
+    }
+
+    /// §3.4's table: what `use` with and without `--pin` does to each stored
+    /// value, alone and under each `-K`.
+    #[test]
+    fn use_moves_the_pin_between_never_and_once_only() {
+        use Repinned::{Always, NotPinned, Pinned, Unpinned};
+        for (stored, overlay, pin, repinned, after) in [
+            (None, None, false, NotPinned, None),
+            (None, None, true, Pinned, Some("once")),
+            (Some("never"), None, false, NotPinned, None),
+            (Some("once"), None, false, Unpinned, None),
+            (Some("once"), None, true, Pinned, Some("once")),
+            (Some("always"), None, false, Always, Some("always")),
+            (Some("always"), None, true, Always, Some("always")),
+            // `-K` is never stored; `always` implies `--pin`.
+            (None, Some("always"), false, Pinned, Some("once")),
+            (Some("once"), Some("always"), false, Pinned, Some("once")),
+            (None, Some("once"), false, NotPinned, None),
+            (Some("once"), Some("never"), false, Unpinned, None),
+            (None, Some("never"), true, Pinned, Some("once")),
+            (Some("always"), Some("never"), false, Always, Some("always")),
+            // What another cactup stored, and a blank: no pin.
+            (Some("until-friday"), None, false, NotPinned, None),
+            (Some(""), None, true, Pinned, Some("once")),
+        ] {
+            let mut db = Database::new();
+            if let Some(stored) = stored {
+                db.set_knob(PIN_INST, stored.to_owned());
+            }
+            let overlay = overlay.map(|value| (PIN_INST.to_owned(), value.to_owned())).into_iter().collect();
+            let case = format!("{stored:?} under -K {overlay:?}, --pin {pin}");
+            assert_eq!(db.repin_under(PIN_INST, pin, &overlay), repinned, "{case}");
+            assert_eq!(db.knob(PIN_INST), after, "{case}");
+            assert_eq!(db.knob(PIN_CONFIG), None, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_new_one_becomes_active_unless_the_active_one_is_pinned() {
+        let there = |active: &str| active == "old";
+        let activate = |active: Option<&str>, pin| {
+            let mut active = active.map(str::to_owned);
+            (activate_new(&mut active, "new", pin, there), active)
+        };
+        let switched = (Activation::Switched, Some("new".to_owned()));
+        assert_eq!(activate(Some("old"), Pin::Never), switched);
+        for pin in [Pin::Once, Pin::Always] {
+            let kept = Activation::KeptPinned { active: "old".to_owned() };
+            assert_eq!(activate(Some("old"), pin), (kept, Some("old".to_owned())));
+            // Nothing is active, or what is no longer exists: nothing to keep.
+            assert_eq!(activate(None, pin), switched);
+            assert_eq!(activate(Some("gone"), pin), switched);
+        }
+        let mut active = Some("new".to_owned());
+        assert_eq!(activate_new(&mut active, "new", Pin::Never, |_| true), Activation::AlreadyActive);
+    }
+
+    #[test]
+    fn pin_knobs() {
+        for knob in [PIN_INST, PIN_CONFIG] {
+            let mut db = Database::new();
+            assert_eq!(db.knob_or_default(knob).as_deref(), Some("never"));
+            for (value, pin) in [("never", Pin::Never), ("once", Pin::Once), (" always ", Pin::Always)] {
+                db.set_knob(knob, knob_stored_form(knob, value).unwrap());
+                assert_eq!(db.pin(knob), pin);
+            }
+            let err = knob_stored_form(knob, "yes").unwrap_err().to_string();
+            assert_eq!(err, format!("Invalid {knob} value \"yes\" (valid: never, once, always)"));
+            assert!(!db.knob_snapshot().contains_key(knob), "no job sees {knob}");
+            // A value of a newer cactup is read as the default, not refused.
+            db.set_knob(knob, "until-friday".to_owned());
+            assert_eq!(db.pin(knob), Pin::Never);
+        }
+    }
+
+    /// Installations registered by several processes at once: each is there,
+    /// and the active one is one of them.
+    #[test]
+    fn installations_registered_at_once_leave_one_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::in_dir(dir.path());
+        let entry = |alias: &str| CactusInstallation {
+            alias: alias.to_owned(),
+            ..exhaustive_sample().installations.shift_remove("et").unwrap()
+        };
+        let aliases = ["a", "b", "c", "d"];
+        std::thread::scope(|scope| {
+            for alias in aliases {
+                let (db, entry) = (&db, &entry);
+                scope.spawn(move || {
+                    // Another one's lock is an error, not a wait.
+                    while let Err(e) = db.update(|d| Ok(d.insert_new(alias, entry(alias)))) {
+                        assert!(format!("{e:#}").contains("locked by"), "{e:#}");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                });
+            }
+        });
+        let db = db.read().unwrap();
+        assert!(aliases.iter().all(|a| db.installations.contains_key(*a)));
+        assert!(aliases.contains(&db.active_installation.as_deref().unwrap()));
     }
 
     #[test]

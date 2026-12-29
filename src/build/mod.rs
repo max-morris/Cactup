@@ -2942,16 +2942,25 @@ pub fn execute(attempt: &mut BuildAttempt, tee: bool, probe: Option<SourceProbe>
     Ok(meta)
 }
 
+/// [`build_staged`] for a test that has nothing to do in between.
+#[cfg(test)]
+pub fn build(installation: &Installation, machine: &Machine, name: &str, opts: &BuildOpts) -> Res<BuildOutcome> {
+    build_staged(installation, machine, name, opts, || Ok(()))
+}
+
 /// Run `config build` for `name` (§7): `prepare` then `execute`, exactly as
 /// before this split — `cactup build` still runs both back to back today;
 /// only a later submit-path chunk lets time pass between them. Returns the
-/// stored metadata. The global DB is never touched by `execute` (§2.3); the
-/// caller updates the active-config pointer afterward.
-pub fn build(
+/// stored metadata. The global DB is never touched by `execute` (§2.3).
+/// `staged` runs in between, once there is something to build (§7.1: the
+/// caller makes a new config the active one there); its error stops the build
+/// and takes the attempt back.
+pub fn build_staged(
     installation: &Installation,
     machine: &Machine,
     name: &str,
     opts: &BuildOpts,
+    staged: impl FnOnce() -> Res<()>,
 ) -> Res<BuildOutcome> {
     match prepare(installation, machine, name, opts, None)? {
         Prepared::UpToDate(meta) => Ok(BuildOutcome { meta, rebuilt: false }),
@@ -2960,10 +2969,25 @@ pub fn build(
             // testsuite/sim foreground paths' `job_id = process::id()`).
             attempt.meta.job_id = std::process::id().to_string();
             attempt.store_meta()?;
+            if let Err(e) = staged() {
+                let _ = fs::remove_dir_all(&attempt.dir);
+                return Err(e);
+            }
+            if gix::interrupt::is_triggered() {
+                bail!("Interrupted before the build started");
+            }
             let meta = execute(&mut attempt, true, Some(probe))?;
             Ok(BuildOutcome { meta, rebuilt: true })
         }
     }
+}
+
+/// Whether config `name` is one that cactup has built or started to build: it
+/// has a record, or a build attempt. The first build of any other makes a
+/// new config (§7.1).
+pub fn is_known(cactus_root: &Path, name: &str) -> Res<bool> {
+    Ok(ConfigMeta::load(cactus_root, name)?.is_some()
+        || BuildAttempt::latest_id(&cactus_root.join("configs").join(name))?.is_some())
 }
 
 /// `config-data/cctk_Config.h` presence ⇒ configured; + executable ⇒ complete

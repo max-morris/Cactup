@@ -791,6 +791,22 @@ impl Installation {
         Ok(LockedInstallation { inst: self, _lock: lock })
     }
 
+    /// [`Self::locked`], waiting up to `timeout` for another cactup to let go
+    /// of the lock, and saying so. An interrupt ends the wait with an error.
+    pub fn locked_within(&self, timeout: std::time::Duration) -> Res<LockedInstallation<'_>> {
+        std::fs::create_dir_all(self.cactup_dir())
+            .with_context(|| format!("Failed to create '{}'", self.cactup_dir().display()))?;
+        let path = self.cactup_dir().join(".cactup-install.lock");
+        let lock = match LinkLock::try_acquire(&path)? {
+            Some(lock) => lock,
+            None => {
+                eprintln!("Waiting for another cactup working on installation {}…", self.alias);
+                LinkLock::acquire_wait(&path, timeout)?
+            }
+        };
+        Ok(LockedInstallation { inst: self, _lock: lock })
+    }
+
     /// First-time setup (install-time, §8.1) and `cactup use` backfill:
     /// resolve sim-home/test-home from the user's knobs of those names, else
     /// the machine's `[paths]` (resolved here at use time — @USER@/@ENV()@,

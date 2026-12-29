@@ -1,9 +1,12 @@
 //! `cactup config` — the config subsystem (spec §7).
 
 use super::build as build_cmd;
+use super::use_cmd::{active_mark, PIN_CLEARED};
 use super::Ctx;
 use crate::args::ConfigCommand;
+use crate::build::attempt::BuildAttempt;
 use crate::build::{self, ConfigMeta, OptionlistSource};
+use crate::database::{Db, PIN_CONFIG};
 use crate::installation::Installation;
 use crate::sim::cache;
 use crate::Res;
@@ -15,20 +18,10 @@ use std::path::Path;
 pub fn dispatch(ctx: &Ctx, cmd: ConfigCommand) -> Res<()> {
     let installation = Installation::resolve(ctx)?;
     match cmd {
-        ConfigCommand::List => list(&installation),
+        ConfigCommand::List => list(ctx, &installation),
         ConfigCommand::Show { name } => show(ctx, &installation, name.as_deref()),
-        ConfigCommand::Use { name } => {
-            if ConfigMeta::load(&installation.cactus_root()?, &name)?.is_none() {
-                bail!("No config named \"{name}\" in this installation (see `cactup config list`)");
-            }
-            let locked = installation.locked()?;
-            let mut meta = locked.meta()?;
-            meta.active_config = Some(name.clone());
-            locked.set_meta(&meta)?;
-            println!("{}", format!("Config {} is now active.", name.bold()).bright_green());
-            Ok(())
-        }
-        ConfigCommand::Delete { name, force } => delete(&installation, &name, force),
+        ConfigCommand::Use { name, pin } => super::use_cmd::config(ctx, &installation, name.as_deref(), pin),
+        ConfigCommand::Delete { name, force } => delete(&ctx.db, &installation, &name, force),
         ConfigCommand::Delta { name } => {
             super::delta::config_delta(&installation, name, ctx.globals.verbose)
         }
@@ -83,7 +76,7 @@ fn list_suffix(cactus_root: &Path, name: &str, meta: Option<&ConfigMeta>) -> Str
 
 /// `cactup config list`: every config in the active installation (port of
 /// list-configurations, §7.1).
-fn list(installation: &Installation) -> Res<()> {
+fn list(ctx: &Ctx, installation: &Installation) -> Res<()> {
     let cactus_root = installation.cactus_root()?;
     let configs = list_configs(&cactus_root)?;
     if configs.is_empty() {
@@ -91,10 +84,11 @@ fn list(installation: &Installation) -> Res<()> {
         return Ok(());
     }
     let active = installation.meta()?.active_config;
+    let mark = active_mark(&ctx.db.read()?, PIN_CONFIG);
     for (name, meta) in configs {
         print!("- {}{}", name.bold(), list_suffix(&cactus_root, &name, meta.as_ref()));
         if active.as_deref() == Some(&name) {
-            print!("{}", " (active)".bold().bright_green());
+            print!("{mark}");
         }
         println!();
     }
@@ -143,18 +137,30 @@ pub(crate) fn show(ctx: &Ctx, installation: &Installation, name: Option<&str>) -
     let cactus_root = installation.cactus_root()?;
 
     // No name → the contextually-relevant config: the active one.
+    let active = installation.meta()?.active_config;
     let name = match name {
         Some(name) => name.to_owned(),
-        None => installation.meta()?.active_config.ok_or_else(|| {
-            anyhow::anyhow!("No active config; see `cactup config list`")
-        })?,
+        None => active.clone().ok_or_else(|| anyhow::anyhow!("No active config; see `cactup config list`"))?,
     };
     let name = name.as_str();
 
-    let Some(meta) = ConfigMeta::load(&cactus_root, name)? else {
-        bail!("No config named \"{name}\" in this installation (see `cactup config list`)");
+    // A config whose first build has not succeeded has no record of its
+    // own yet: what its latest attempt is to record says what it is.
+    let meta = match ConfigMeta::load(&cactus_root, name)? {
+        Some(meta) => meta,
+        None => {
+            let config_dir = cactus_root.join("configs").join(name);
+            let Some(id) = BuildAttempt::latest_id(&config_dir)? else {
+                bail!("No config named \"{name}\" in this installation (see `cactup config list`)");
+            };
+            BuildAttempt::open(&config_dir, id)?.meta.config_meta
+        }
     };
-    println!("{}", meta.name.bold());
+    print!("{}", meta.name.bold());
+    if active.as_deref() == Some(name) {
+        print!("{}", active_mark(&ctx.db.read()?, PIN_CONFIG));
+    }
+    println!();
     // Labeled for what it actually is: "flavor" would misdescribe a config
     // built from a --optionlist file, and — now that the choice is sticky —
     // that path is what the next bare rebuild will use, so it is worth naming.
@@ -220,7 +226,16 @@ pub(crate) fn show(ctx: &Ctx, installation: &Installation, name: Option<&str>) -
     Ok(())
 }
 
-fn delete(installation: &Installation, name: &str, force: bool) -> Res<()> {
+/// [`crate::database::Database::clear_once`] for the config pin; no database
+/// lock is taken when there is nothing to clear.
+fn clear_pin(db: &Db) -> Res<bool> {
+    if db.read()?.knob(PIN_CONFIG).is_none() {
+        return Ok(false);
+    }
+    db.update(|database| Ok(database.clear_once(PIN_CONFIG)))
+}
+
+fn delete(db: &Db, installation: &Installation, name: &str, force: bool) -> Res<()> {
     let cactus_root = installation.cactus_root()?;
     let config_dir = cactus_root.join("configs").join(name);
     if !config_dir.is_dir() {
@@ -294,9 +309,17 @@ fn delete(installation: &Installation, name: &str, force: bool) -> Res<()> {
             .or(remaining.last())
             .map(|(n, _)| n.clone());
         locked.set_meta(&meta)?;
+        // Nobody chose the next one, so a pin set for this one goes (§3.4).
+        // The config is gone already: a failure must not say otherwise.
+        let cleared = clear_pin(db);
         match &meta.active_config {
             Some(next) => println!("Active config switched to {}.", next.bold()),
             None => println!("No configs left."),
+        }
+        match cleared {
+            Ok(true) => println!("{PIN_CLEARED}"),
+            Ok(false) => {}
+            Err(e) => eprintln!("{}", format!("Warning: could not clear the pin: {e:#}").yellow()),
         }
     }
     drop(locked);
@@ -458,7 +481,7 @@ mod tests {
         cache::link_into(&kept, &sim_home.join("sim-frozen-exe")).unwrap();
         fs::remove_file(&old_src).unwrap();
 
-        delete(&inst, "bbh", false).unwrap();
+        delete(&Db::in_dir(&inst.root.join("db")), &inst, "bbh", false).unwrap();
 
         assert!(!root.join("configs/bbh").exists());
         assert!(!exe.exists());
@@ -531,12 +554,12 @@ mod tests {
         fs::create_dir_all(&config_dir).unwrap();
         make_in_flight_attempt(&config_dir, &root, "mp", "JOB-1");
 
-        let err = delete(&inst, "mp", false).unwrap_err();
+        let err = delete(&Db::in_dir(&inst.root.join("db")), &inst, "mp", false).unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("JOB-1"), "{msg}");
         assert!(config_dir.is_dir(), "a refused delete must leave the config directory alone");
 
-        delete(&inst, "mp", true).unwrap();
+        delete(&Db::in_dir(&inst.root.join("db")), &inst, "mp", true).unwrap();
         assert!(!config_dir.is_dir(), "-f proceeds with the delete");
     }
 

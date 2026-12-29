@@ -404,14 +404,14 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         _ => None,
     };
 
-    let became_active = ctx.db.update(|database| {
+    let activation = ctx.db.update(|database| {
         if database.installations.contains_key(&alias) {
             bail!(
                 "Installation {alias} was created meanwhile; '{}' was not registered",
                 install_dir.display()
             );
         }
-        database.installations.insert(alias.clone(), CactusInstallation {
+        Ok(database.insert_new(&alias, CactusInstallation {
             alias: alias.clone(),
             release: release_name.clone(),
             path: install_dir.to_string_lossy().to_string(),
@@ -423,13 +423,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
             current_thornlist: None,
             unfetched_repos: Default::default(),
             copied_from: None,
-        });
-        if database.active_installation.is_none() {
-            database.active_installation = Some(alias.clone());
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+        }))
     })?;
 
     let installed_root = crate::installation::cactus_root_of(&install_dir, &root);
@@ -457,9 +451,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         println!("{}", format!("Created a symlink at '{}/{}'", symlink_prefix, symlink_name).bold().bright_green());
     }
 
-    if !became_active {
-        println!("Switch to it with `{}`.", format!("cactup use {}", alias).bold());
-    }
+    super::use_cmd::print_new_installation(&alias, &activation);
 
     // A stack release is frozen: what its packages claim of each other is
     // checked, and said, but never resolved; last, once the install has

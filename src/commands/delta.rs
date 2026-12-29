@@ -335,7 +335,7 @@ pub fn config_delta(inst: &Installation, name: Option<String>, verbose: bool) ->
         if let Some(phrase) = build_cmd::in_flight_build(&config_dir, &name, None) {
             bail!("{phrase}; wait for it or check `cactup build show {name}`");
         }
-        bail!("Config \"{name}\" has never been built");
+        bail!("Config \"{name}\" has never been built\nBuild it with `cactup build {name}`.");
     };
 
     println!(
