@@ -466,8 +466,7 @@ pub(crate) enum Commands {
     },
     /// Manage installations
     ///
-    /// An installation is one Cactus source tree with its configs and
-    /// simulations. Make one with `cactup install`.
+    /// An installation is a Cactus tree with its configs and simulations. Make one with `cactup install`.
     ///
     /// `cactup installation` is the same command.
     #[clap(subcommand, visible_alias = "installation")]
@@ -531,11 +530,10 @@ pub(crate) enum Commands {
     /// Inspect and clean the build cache
     ///
     /// Knobs:
-    ///   build-cache           serve, off, audit, or record
+    ///   build-cache           serve: reuse compiled objects, off: do not
     ///   build-cache-home      directory of the cache
     ///   build-cache-relocate  yes, or no: share only within a config
     ///   build-cache-size      a build reports a cache larger than this
-    ///   build-cache-preserve-exact-warnings  true or false
     #[clap(verbatim_doc_comment)]
     #[clap(subcommand)]
     Cache(CacheCommand),
@@ -690,9 +688,9 @@ pub(crate) struct InstallArgs {
     pub install_prefix: Option<String>,
     #[clap(long, help = "Do not create a symlink")]
     pub no_symlink: bool,
-    #[clap(long, value_name = "DIR", help = "Directory for the symlink")]
+    #[clap(long, value_name = "DIR", help = "Directory for the symlink (default: your home directory)")]
     pub symlink_prefix: Option<String>,
-    #[clap(long, value_name = "NAME", help = "Name of the symlink")]
+    #[clap(long, value_name = "NAME", help = "Name of the symlink (default: the source tree's, e.g. Cactus)")]
     pub symlink_name: Option<String>,
     /// Set by `import`, which settles the .sim's inputs before installing: the
     /// install then has no inputs left to point out.
@@ -709,7 +707,7 @@ pub(crate) struct InstallArgs {
 #[derive(clap::Args, Debug, Clone, Default)]
 pub(crate) struct UniverseFlags {
     // §4.8
-    /// Run inside this universe
+    /// Run inside this universe (see `cactup machine show`)
     #[clap(long, value_name = "UNIVERSE", conflicts_with = "no_universe")]
     pub universe: Option<String>,
     /// Run outside any universe
@@ -743,7 +741,7 @@ pub(crate) struct TopologyFlags {
     /// Account to charge (default: the allocation knob)
     #[clap(short, long, value_name = "ACCOUNT")]
     pub allocation: Option<String>,
-    /// Queue (default: the queue knob, or build-queue for builds)
+    /// Queue (default: the queue or build-queue knob, else the machine's)
     #[clap(short, long, value_name = "QUEUE")]
     pub queue: Option<String>,
     /// Notification address (default: the mail knob)
@@ -752,7 +750,7 @@ pub(crate) struct TopologyFlags {
     /// Notification type, in the scheduler's words (e.g. END,FAIL)
     #[clap(short = 'M', long, value_name = "TYPE")]
     pub mail_type: Option<String>,
-    /// Nodes (default: as many as the tasks need)
+    /// Nodes (default: as many as the tasks need, else 1)
     #[clap(short, long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub nodes: Option<u32>,
     /// Total tasks (MPI ranks; default: fill the nodes, or 2 for tests)
@@ -764,7 +762,7 @@ pub(crate) struct TopologyFlags {
     /// CPUs (threads) per task (default: the machine's, else 1)
     #[clap(short, long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub cpus: Option<u32>,
-    /// Use GPUs (default: whether the queue has them)
+    /// Use GPUs (default: if the queue has them)
     #[clap(short, long)]
     pub gpu: bool,
     /// GPUs per task (default: the machine's, else 1)
@@ -1140,8 +1138,6 @@ pub(crate) enum CacheCommand {
     /// Read every object in the build cache and remove the damaged ones
     Verify,
     /// List or remove inputs downloaded by `cactup import`
-    ///
-    /// Simulations read these files; they have no copy.
     Inputs {
         /// Remove them all, even those that a simulation still reads
         #[clap(long)]
@@ -1450,7 +1446,7 @@ pub(crate) struct ImportArgs {
     #[clap(flatten, next_help_heading = "Build options")]
     pub build_flags: BuildFlagArgs,
     // `--universe` is the simulation's.
-    /// Build inside this universe
+    /// Build inside this universe (see `cactup machine show`)
     #[clap(long, value_name = "UNIVERSE", conflicts_with = "no_build_universe", help_heading = "Build options")]
     pub build_universe: Option<String>,
     /// Build outside any universe
@@ -1866,10 +1862,10 @@ pub(crate) enum MachineCommand {
         /// Name of the machine (default: this host's short hostname)
         #[clap(value_name = "MACHINE")]
         name: Option<String>,
-        /// Start from this machine, not `generic` (alone: the detected one)
+        /// Start from this machine (without a value: the detected one)
         #[clap(long, value_name = "MACHINE", num_args = 0..=1)]
         from_existing: Option<Option<String>>,
-        /// Kinds: generic or slurm, cpu or cuda (alone: describe them)
+        /// Kinds, e.g. slurm,cuda (without a value: describe them)
         // An empty value is what the bare flag sends: `kind::parse` answers
         // it with the list of kinds.
         #[clap(

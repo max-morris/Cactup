@@ -283,19 +283,23 @@ fn help_is_terse() {
             wrong.push(format!("`{path}` names the Einstein Toolkit"));
         }
         let help = output(&format!("{path} -h"));
-        if !command.get_arguments().any(|a| a.get_id() == NOT_YET) {
-            assert_eq!(help, output(&format!("{path} --help")), "`{path}`");
+        if !command.get_arguments().any(|a| a.get_id() == NOT_YET) && help != output(&format!("{path} --help")) {
+            wrong.push(format!("`{path}`: --help is not the page of -h"));
         }
         let at: Vec<String> = path.split_whitespace().map(str::to_owned).collect();
         let hidden = entry(tables::HIDDEN, &at).unwrap_or_default();
         let own = |a: &&Arg| !hidden.contains(&a.get_id().as_str()) && !["help", "version"].contains(&a.get_id().as_str());
         // The room for the texts beside the widest option of its section, as
-        // clap counts it.
+        // clap counts it, and how many of them are too long for it: one of them
+        // spreads the whole section over two lines each.
+        let width = |arg: &Arg| arg.get_help().map_or(0, |h| h.to_string().chars().count());
         let room = |arg: &Arg| {
-            let section = |a: &&Arg| (a.get_help_heading(), a.is_positional()) == (arg.get_help_heading(), arg.is_positional());
             let shown = command.get_arguments().filter(|a| !a.is_hide_set() && !hidden.contains(&a.get_id().as_str()));
-            let widest = shown.filter(section).map(|a| a.to_string().len() + if a.is_positional() { 0 } else { 4 }).max();
-            100 - widest.unwrap_or_default() - 8
+            let same = |a: &&Arg| (a.get_help_heading(), a.is_positional()) == (arg.get_help_heading(), arg.is_positional());
+            let section: Vec<&Arg> = shown.filter(same).collect();
+            let widest = section.iter().map(|a| a.to_string().len() + if a.is_positional() { 0 } else { 4 }).max();
+            let room = 100 - widest.unwrap_or_default() - 8;
+            (room, section.iter().filter(|a| width(a) > room).count())
         };
         for arg in command.get_arguments().filter(|a| !a.is_hide_set()).filter(own) {
             let mut fault = |what: &str| wrong.push(format!("`{path}`, {arg}: {what}"));
@@ -304,8 +308,10 @@ fn help_is_terse() {
                 continue;
             };
             let id = arg.get_id().as_str();
-            if !help.lines().any(|l| l.contains(&arg.to_string()) && l.ends_with(&format!("  {text}"))) {
-                fault(&format!("not one line of the page ({} columns, {} available): {text}", text.len(), room(arg)));
+            let (room, too_long) = room(arg);
+            let alone = help.lines().any(|l| l.contains(&arg.to_string()) && l.ends_with(&format!("  {text}")));
+            if !alone && (width(arg) > room || too_long == 0) {
+                fault(&format!("not one line of the page ({} columns, {room} available): {text}", width(arg)));
             }
             if id != NOT_YET && (arg.get_long_help().is_some() || text.ends_with('.')) {
                 fault("a second paragraph, or a final period");

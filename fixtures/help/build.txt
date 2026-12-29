@@ -37,21 +37,21 @@ Options:
       --virtual-executable <FILE>  Use this executable instead of building one
       --ignore-machine             Rebuild a config that was built for another machine
       --thornlist <FILE>           Use this thornlist (default: the one of the last build)
-      --universe <UNIVERSE>        Run inside this universe
+      --universe <UNIVERSE>        Run inside this universe (see `cactup machine show`)
       --no-universe                Run outside any universe
       --block                      Wait for the queued build to finish
   -h, --help                       Print help
 
 Job options (queued builds):
   -a, --allocation <ACCOUNT>   Account to charge (default: the allocation knob)
-  -q, --queue <QUEUE>          Queue (default: the queue knob, or build-queue for builds)
+  -q, --queue <QUEUE>          Queue (default: the queue or build-queue knob, else the machine's)
   -m, --mail <ADDRESS>         Notification address (default: the mail knob)
   -M, --mail-type <TYPE>       Notification type, in the scheduler's words (e.g. END,FAIL)
-  -n, --nodes <N>              Nodes (default: as many as the tasks need)
+  -n, --nodes <N>              Nodes (default: as many as the tasks need, else 1)
   -T, --tasks <N>              Total tasks (MPI ranks; default: fill the nodes, or 2 for tests)
   -t, --tpn <N>                Tasks per node (default: fill the node)
   -c, --cpus <N>               CPUs (threads) per task (default: the machine's, else 1)
-  -g, --gpu                    Use GPUs (default: whether the queue has them)
+  -g, --gpu                    Use GPUs (default: if the queue has them)
   -G, --gpus-per-task <N>      GPUs per task (default: the machine's, else 1)
   -J, --job-name <NAME>        Job name (default: named for the simulation, build, or test run)
   -w, --wall-time <[D-]H:M:S>  Total walltime (default: the queue's limit)

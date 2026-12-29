@@ -1,7 +1,6 @@
 Manage installations
 
-An installation is one Cactus source tree with its configs and simulations. Make one with `cactup
-install`.
+An installation is a Cactus tree with its configs and simulations. Make one with `cactup install`.
 
 `cactup installation` is the same command.
 

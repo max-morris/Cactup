@@ -158,7 +158,7 @@ Output structure is similar to simulations:
 test-home/
   mytest/
     results-0000/           # Test results directory
-    results-0001/           # The next run of the same tests
+    results-0001/           # The next run with the same config
 ```
 
 ## Debugging test failures

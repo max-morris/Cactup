@@ -433,9 +433,9 @@ Control where stdout/stderr go:
 cactup sim submit mysim -o sim.out -e sim.err
 ```
 
-The default comes from the job script of the machine: most write
-`<simulation>.out` and `<simulation>.err` in the restart's directory (for a test
-run, `test.out` and `test.err` in its own directory).
+Without them, output goes to `<simulation>.out` and `<simulation>.err` in the
+restart's directory (for a test run, `test.out` and `test.err` in its own
+directory).
 
 ## Universe control
 

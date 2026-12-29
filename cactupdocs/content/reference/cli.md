@@ -20,7 +20,7 @@ The help says in one line what an option does. What follows from it is in the gu
 - `--risky-allow-untrusted-artifacts` builds code that nobody has reviewed, and sends your Cactarium token with the requests: see [Code that nobody has reviewed](../users/sharing-simulations.html#code-that-nobody-has-reviewed).
 - `--no-validate-certs` lets anyone on the network replace the code that you download, and read your passwords: see [When certificates cannot be validated](../users/updating.html#when-certificates-cannot-be-validated).
 
-`cactup releases`, `cactup install`, and `cactup inst refetch` read the releases of the Einstein Toolkit from `https://bitbucket.org/einsteintoolkit/manifest.git`, unless `--manifest-url` names another git repository. The machine is found by the host's name: `--hostname`, else the text in `~/.hostname`, else the name that the system gives (see [Machine Discovery](../authors/machine-discovery.html)), and `--machine` skips the search.
+`cactup releases`, `cactup install`, and `cactup inst refetch` read the releases of the Einstein Toolkit from `https://bitbucket.org/einsteintoolkit/manifest.git`, unless `--manifest-url` names another git repository. The machine is found by the host's name (see [Machine Discovery](../authors/machine-discovery.html)): `--hostname` gives another name, and `--machine` skips the search.
 
 {{cactup:cli}}
 
