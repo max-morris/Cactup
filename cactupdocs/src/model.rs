@@ -33,14 +33,24 @@ pub struct CliCommand {
     pub name: String,
     /// Full path from the root, e.g. `["cactup", "sim", "submit"]`.
     pub path: Vec<String>,
+    /// Other names shown for it, e.g. `installation` for `inst`.
+    pub aliases: Vec<String>,
+    /// Listed under "Common commands" by its parent.
+    pub common: bool,
+    /// The usage lines of a command with subcommands.
+    pub usage: Vec<String>,
+    /// Examples: a command line and what it does.
+    pub examples: Vec<(String, String)>,
     /// First paragraph of the command's doc-comment / `about`.
     pub about: Option<String>,
     /// Remaining paragraphs (clap's long help), if any.
     pub long_about: Option<String>,
     /// Positional + optional arguments declared directly on this command
-    /// (with any `#[clap(flatten)]` structs expanded inline).
+    /// (with any `#[clap(flatten)]` structs expanded inline). Hidden ones
+    /// are left out.
     pub args: Vec<CliArg>,
-    /// Nested subcommands.
+    /// Nested subcommands: the common ones first, alphabetical in each group.
+    /// Hidden ones are left out.
     pub subcommands: Vec<CliCommand>,
 }
 
@@ -52,11 +62,14 @@ pub struct CliArg {
     pub short: Option<char>,
     /// Long flag (kebab-cased), e.g. `make-jobs` for `--make-jobs`, if any.
     pub long: Option<String>,
+    /// The heading that the help lists it under, if not the default one.
+    pub heading: Option<String>,
     /// Explicit `value_name = "..."`, if given.
     pub value_name: Option<String>,
     /// A bare positional argument (no `-`/`--`).
     pub positional: bool,
-    /// Whether the argument must be supplied (non-`Option`, non-bool, no default).
+    /// Whether the argument must be supplied (non-`Option`, non-bool, no
+    /// default; a list only with `required = true`).
     pub required: bool,
     /// Whether it takes a value at all (`false` for boolean flags).
     pub takes_value: bool,
