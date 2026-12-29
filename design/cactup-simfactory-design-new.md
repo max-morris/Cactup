@@ -788,6 +788,28 @@ documentation generator reads the same tables. The layout runs on every start,
 compute nodes included, and does no I/O beyond asking for that width (D11).
 What parses is defined by `src/args.rs` alone.
 
+**Options where they act.** A command shows an option only where its own work
+reads it. `tables::GLOBALS` has a row for every command that does something,
+naming the global options read by it; `-K` is shown everywhere, a command with
+verbs shows what any of its verbs shows, and `cactup --help` shows all. A new
+command without a row shows none of the others, and a test asks for the row. A
+global option is accepted everywhere all the same, without a word where it does
+nothing: an alias may give it with every command (`--no-validate-certs` holds
+for every connection of any command, updates included, shown or not).
+`tables::HIDDEN` names a command's own options that do nothing there, or next to
+nothing: the job options and `--block` of `build run`, `-o` and `-e` of `build`
+and `build submit`, `--virtual-executable` of `build submit`, `-a`, `-m`, `-M`,
+`-J`, `-o`, and `-e` of `sim run` and `test run`, and `-w` of `test run`. They
+still parse. `-J` still sets `@JOB_NAME@` and `-w` `@WALLTIME@` (§8.5), and
+`-a`, `-m`, and `-M` their knobs (§5.1); a job option that a foreground command
+ignores gets one line, `Warning: ignored in the foreground: --queue, --nodes`,
+and `-o` or `-e` of any build `Warning: ignored by builds: --out, --err` (§7.9,
+§8.5); `--block` is refused on `build run`, `--virtual-executable` on `build
+submit` (§7.9). The options that only a job script gives
+(`--config-dir`/`--attempt-id`, `--sim-dir`/`--restart-id` of `sim run`,
+`--test-dir`/`--results-id`) are hidden with `hide = true`, and those runs print
+no warning.
+
 `main` parses through `cli::parse`, never `Args::parse`. The tests of
 `src/cli` hold the tables to the tree, parse every example and every cactup
 line of the job scripts in `mdb/`, and compare six pages with
@@ -4340,9 +4362,23 @@ proc-distribution math. Flags (those passed through to submit scripts marked *):
 | `-g/--gpu` | use GPUs | inferred from the queue's `gpu` flag |
 | `-G/--gpus-per-task` * | GPUs per task (GPU runs only) | machine `default-gpus-per-task`, else 1 |
 | `-J/--job-name` * | job name | `<SimName>` |
-| `-w/--wall-time` * | total walltime, canonical format below | machine/queue default |
-| `-o/--out` * | stdout filename | template default |
-| `-e/--err` * | stderr filename | template default |
+| `-w/--wall-time` * | total walltime, canonical format below. Limits nothing in `test run` | machine/queue default |
+| `-o/--out` * | stdout filename of a simulation's or a test run's job; a build ignores it (its `build.out`, §7.9) | template default |
+| `-e/--err` * | stderr filename, likewise (`build.err`) | template default |
+
+**Without a queue.** A build in the foreground (`build run`, or a bare `build`
+that runs here) reads none of these flags but the knobs' shorthands, and warns
+about the ones given (`TopologyFlags::build_warnings`). `-o` and `-e` name the
+files of a job's output; a build ignores them on the queue too, with a warning
+of its own, since it writes the `build.out` and `build.err` of its attempt
+wherever it runs. A `sim run` or `test run` in the foreground drops them before
+the variables are frozen (`TopologyFlags::run_here`) and says so in one line,
+`Warning: ignored in the foreground: --out, --err`. It keeps `-J`, since a
+parfile or a run script may read `@JOB_NAME@`. Its output goes to the terminal
+and to the default files, the ones that `STDOUT_FILE`/`STDERR_FILE` in the
+record then name, so `sim log` and `test log` find it; for a foreground run
+recorded by an older cactup they read the default files too, whatever the record
+names. The compute-node forms (§8.3.1, §11.6) never get there.
 
 **`-J`, not `-j` (breaking change from earlier drafts of this spec).** This whole
 TOPOLOGY flag set is flattened into `cactup build`/`build submit` unchanged

@@ -190,25 +190,27 @@ fn show_one(inst: &Installation, sched: &Scheduler, name: &str) -> Res<()> {
     Ok(())
 }
 
-/// `test log`: print the tail of the run's stdout/stderr — paths from the
-/// frozen `@STDOUT_FILE@`/`@STDERR_FILE@` vars when present, else
-/// `<run-dir>/test.{out,err}` (§11.5). Per `mode`, keep streaming
+/// Where the run's stdout and stderr are: the paths frozen in its
+/// `@STDOUT_FILE@`/`@STDERR_FILE@` vars when present, else
+/// `<run-dir>/test.{out,err}` (§11.5). A foreground run writes the latter,
+/// whatever an older cactup recorded (§8.4).
+fn log_sources(run: &TestRun) -> [(&'static str, PathBuf); 2] {
+    let submitted = run.meta.timestamps.submitted.is_some();
+    let path = |var: &str, default: &str| match run.meta.vars.get(var).filter(|_| submitted) {
+        Some(toml::Value::String(s)) => PathBuf::from(s),
+        _ => run.dir.join(default),
+    };
+    [("stdout", path("STDOUT_FILE", "test.out")), ("stderr", path("STDERR_FILE", "test.err"))]
+}
+
+/// `test log`: print the tail of the run's stdout/stderr ([`log_sources`]). Per `mode`, keep streaming
 /// newly-appended bytes until Ctrl-C. Mirrors `sim log` (§8), but against the
 /// single per-run output pair — there is no restart chain (§11.6).
 pub fn log_cmd(ctx: &Ctx, name: &str, mode: crate::tail::FollowMode) -> Res<()> {
     let inst = Installation::resolve(ctx)?;
     let run = TestRun::locate(&inst, name)?;
 
-    let mut out = run.dir.join("test.out");
-    let mut err = run.dir.join("test.err");
-    if let Some(toml::Value::String(s)) = run.meta.vars.get("STDOUT_FILE") {
-        out = PathBuf::from(s);
-    }
-    if let Some(toml::Value::String(s)) = run.meta.vars.get("STDERR_FILE") {
-        err = PathBuf::from(s);
-    }
-
-    let sources = [("stdout", out), ("stderr", err)];
+    let sources = log_sources(&run);
     let id = active_results_id(&run.dir)?.or(list_results_ids(&run.dir)?.last().copied());
     let subject = match id {
         Some(id) => format!("{} {}", name.bold(), results_name(id)),
@@ -1010,6 +1012,25 @@ mod tests {
         )
         .unwrap();
         TestRun::open(dir).unwrap()
+    }
+
+    /// A foreground run writes its default files. An older cactup recorded the
+    /// ones named with `--out` and `--err` all the same: `test log` reads the
+    /// default ones, and those of the record for a submitted run.
+    #[test]
+    fn a_foreground_test_run_is_read_from_its_default_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        submitted_run(dir, "7", None, false);
+        let path = TestRun::meta_path(dir);
+        let text = fs::read_to_string(&path).unwrap()
+            + "[vars]\nSTDOUT_FILE = \"/else/my.out\"\nSTDERR_FILE = \"/else/my.err\"\n";
+        fs::write(&path, &text).unwrap();
+        let named = [("stdout", "/else/my.out".into()), ("stderr", "/else/my.err".into())];
+        assert_eq!(log_sources(&TestRun::open(dir).unwrap()), named);
+        fs::write(&path, text.replace("submitted = ", "started = ")).unwrap();
+        let here = [("stdout", dir.join("test.out")), ("stderr", dir.join("test.err"))];
+        assert_eq!(log_sources(&TestRun::open(dir).unwrap()), here);
     }
 
     /// A job a batch scheduler requeued after its run recorded `finished`

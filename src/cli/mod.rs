@@ -6,17 +6,18 @@
 //! instead, with the command list written into it: the common ones first,
 //! alphabetical in each group. The rows come from the clap tree, so a new
 //! command appears without an entry anywhere; [`tables`] only says which ones
-//! lead, and adds usage lines and examples.
+//! lead, and adds usage lines and examples. It also says which options a
+//! command does nothing with: those are hidden there, and still parse.
 //!
 //! This runs on every start, compute nodes included (D11): it reads nothing
 //! but the size of the terminal.
 
-mod tables;
+pub(crate) mod tables;
 
 use crate::args::Args;
 use crate::cli::tables::entry;
 use clap::builder::styling::{Style, Styles};
-use clap::{Command, CommandFactory, FromArgMatches};
+use clap::{Arg, Command, CommandFactory, FromArgMatches};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 
@@ -38,9 +39,44 @@ pub(crate) fn parse(argv: Vec<OsString>) -> Args {
 }
 
 pub(crate) fn try_parse_from(argv: impl IntoIterator<Item = OsString>) -> clap::error::Result<Args> {
-    let mut command = decorated(Args::command(), terminal_width());
+    let mut command = decorated(tree(), terminal_width());
     let matches = command.try_get_matches_from_mut(argv)?;
     Args::from_arg_matches(&matches).map_err(|e| e.format(&mut command))
+}
+
+/// The commands and options of cactup, each option hidden where it does
+/// nothing ([`tables::HIDDEN`], [`tables::GLOBALS`]).
+fn tree() -> Command {
+    without_idle_options(Args::command())
+}
+
+fn without_idle_options(mut root: Command) -> Command {
+    let globals: Vec<Arg> = root.get_arguments().filter(|arg| arg.is_global_set()).cloned().collect();
+    hide_idle_options(&mut root, &mut Vec::new(), &globals);
+    root
+}
+
+/// Hide the idle options of `command` and all below it; the global options
+/// left are returned.
+fn hide_idle_options(command: &mut Command, path: &mut Vec<String>, globals: &[Arg]) -> Vec<&'static str> {
+    let mut shown = [tables::EVERYWHERE, entry(tables::GLOBALS, path).unwrap_or_default()].concat();
+    for sub in command.get_subcommands_mut() {
+        path.push(sub.get_name().to_owned());
+        shown.extend(hide_idle_options(sub, path, globals));
+        path.pop();
+    }
+    // The root's own are the ones that clap hands down.
+    if !path.is_empty() {
+        let hidden = entry(tables::HIDDEN, path).unwrap_or_default();
+        // clap hands a global option down to every command that has none of
+        // that id, so a hidden copy put there first stands in for it. Its
+        // value reaches `GlobalOpts` all the same.
+        let idle = globals.iter().filter(|arg| !shown.contains(&arg.get_id().as_str()));
+        *command = std::mem::take(command)
+            .mut_args(|arg| if hidden.contains(&arg.get_id().as_str()) { arg.hide(true) } else { arg })
+            .args(idle.map(|arg| arg.clone().hide(true)));
+    }
+    shown
 }
 
 /// The columns to lay the help out in. A bare `cactup sim` prints its help on

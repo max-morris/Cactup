@@ -49,6 +49,9 @@ pub struct CliCommand {
     /// (with any `#[clap(flatten)]` structs expanded inline). Hidden ones
     /// are left out.
     pub args: Vec<CliArg>,
+    /// The global options that its help shows, by long flag; the root's own
+    /// are among its `args`.
+    pub globals: Vec<String>,
     /// Nested subcommands: the common ones first, alphabetical in each group.
     /// Hidden ones are left out.
     pub subcommands: Vec<CliCommand>,

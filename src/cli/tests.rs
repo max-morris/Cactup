@@ -5,7 +5,7 @@ use std::path::Path;
 /// The error clap ends `line` with, laid out for `width` columns: help is one.
 fn outcome_at(width: usize, line: &str) -> clap::Error {
     let words = std::iter::once("cactup").chain(line.split_whitespace());
-    decorated(Args::command(), width).try_get_matches_from(words).expect_err(line)
+    decorated(tree(), width).try_get_matches_from(words).expect_err(line)
 }
 
 fn output(line: &str) -> String {
@@ -80,11 +80,20 @@ fn every_command_is_listed_once() {
 fn a_new_command_lists_itself() {
     let new = || Command::new("brand-new").about("Do something new");
     let args = Args::command().subcommand(new()).mut_subcommand("sim", |sim| sim.subcommand(new()));
-    for path in [&["-h"][..], &["sim", "-h"]] {
+    let help = |path: &[&str]| {
         let words = std::iter::once(&"cactup").chain(path);
-        let help = decorated(args.clone(), 100).try_get_matches_from(words).unwrap_err().to_string();
+        let root = decorated(without_idle_options(args.clone()), 100);
+        root.clone().try_get_matches_from(words).unwrap_err().to_string()
+    };
+    for path in [&["-h"][..], &["sim", "-h"]] {
+        let help = help(path);
         assert!(listed(&help, &["Other commands:"]).contains(&"brand-new".to_owned()), "{help}");
         assert!(help.contains("Do something new"), "{help}");
+    }
+    // Nor does it show a global option that it may not read.
+    for path in [&["brand-new", "-h"][..], &["sim", "brand-new", "-h"]] {
+        let help = help(path);
+        assert_eq!(options(&help).1, ["--knob"], "{help}");
     }
 }
 
@@ -202,7 +211,7 @@ fn every_way_to_help_shows_the_page() {
         }
         if !RUNS_BY_ITSELF.contains(&path.as_str()) {
             let words = std::iter::once("cactup").chain(path.split_whitespace());
-            let bare = decorated(Args::command(), 100).try_get_matches_from(words).err();
+            let bare = decorated(tree(), 100).try_get_matches_from(words).err();
             let bare = bare.unwrap_or_else(|| panic!("`cactup {path}` runs by itself; add it to RUNS_BY_ITSELF"));
             assert_eq!(bare.exit_code(), 2, "{path}");
             assert_eq!(bare.to_string(), output(&format!("{path} -h")), "{path}");
@@ -229,14 +238,172 @@ fn usage_errors_name_the_right_usage() {
     assert!(error.contains("Usage: cactup sim submit "), "{error}");
 }
 
-/// Global options stand apart, after a command's own.
+/// The options that `help` lists, by long name: the command's own, and those
+/// under "Global options", which come last.
+fn options(help: &str) -> (Vec<String>, Vec<String>) {
+    let (own, global) = help.split_once("\nGlobal options:\n").unwrap_or_else(|| panic!("{help}"));
+    let longs = |text: &str| -> Vec<String> {
+        let rows = text.lines().filter(|l| l.starts_with("  -") || l.starts_with("      --"));
+        let long = |l: &str| l.split_whitespace().find(|w| w.starts_with("--")).map(str::to_owned);
+        rows.map(|l| long(l).unwrap_or_else(|| panic!("{l}"))).collect()
+    };
+    (longs(own), longs(global))
+}
+
+/// The definition of the command at `path`.
+fn defined(path: &str) -> Command {
+    path.split_whitespace().fold(Args::command(), |c, name| c.find_subcommand(name).unwrap().clone())
+}
+
+/// As the help lists them.
+fn longs<'a>(args: impl Iterator<Item = &'a clap::Arg>) -> Vec<String> {
+    args.filter_map(|a| a.get_long()).map(|long| format!("--{long}")).collect()
+}
+
+/// Whether the command does something by itself, without a verb.
+fn acts(command: &Command) -> bool {
+    !command.has_subcommands() || !command.is_subcommand_required_set()
+}
+
+/// A command shows the global options that its row in the table names, a
+/// command with verbs those of its verbs, and nothing else.
 #[test]
-fn global_options_have_their_own_heading() {
+fn global_options_are_shown_where_the_table_says() {
+    let root = Args::command();
+    let globals: Vec<&clap::Arg> = root.get_arguments().filter(|a| a.is_global_set()).collect();
     for path in commands() {
-        let help = output(&format!("{path} -h"));
-        let (own, global) = help.split_once("\nGlobal options:\n").unwrap_or_else(|| panic!("`{path}`:\n{help}"));
-        assert!(!own.contains("--manifest-url") && global.contains("--manifest-url"), "`{path}`:\n{help}");
-        assert!(own.contains("--help"), "`{path}`:\n{help}");
+        let at: Vec<&str> = path.split_whitespace().collect();
+        let rows = tables::GLOBALS.iter().filter(|(row, _)| row.starts_with(&at));
+        let ids: Vec<&str> = rows.flat_map(|(_, ids)| *ids).chain(tables::EVERYWHERE).copied().collect();
+        let expected = longs(globals.iter().copied().filter(|a| ids.contains(&a.get_id().as_str())));
+        for flag in ["-h", "--help"] {
+            let (own, global) = options(&output(&format!("{path} {flag}")));
+            assert_eq!(global, expected, "`{path} {flag}`");
+            assert!(own.contains(&"--help".to_owned()), "`{path} {flag}`: {own:?}");
+        }
+        if path.is_empty() {
+            assert_eq!(expected.len(), globals.len(), "a global option that no command reads");
+        }
+    }
+}
+
+/// Every command that does something says which global options it reads.
+#[test]
+fn every_command_has_a_row_of_global_options() {
+    assert!(tables::GLOBALS.is_sorted_by(|(a, _), (b, _)| a < b), "sorted, each command once");
+    let rows: Vec<String> = tables::GLOBALS.iter().map(|(path, _)| path.join(" ")).collect();
+    let mut acting: Vec<String> = commands().into_iter().filter(|c| !c.is_empty() && acts(&defined(c))).collect();
+    for command in &acting {
+        assert!(rows.contains(command), "say in tables::GLOBALS which global options `{command}` reads");
+    }
+    acting.sort();
+    let mut sorted = rows;
+    sorted.sort();
+    assert_eq!(sorted, acting, "a row for something that is no command");
+    let root = Args::command();
+    let globals: Vec<&str> = root.get_arguments().filter(|a| a.is_global_set()).map(|a| a.get_id().as_str()).collect();
+    for id in tables::GLOBALS.iter().flat_map(|(_, ids)| *ids).chain(tables::EVERYWHERE) {
+        assert!(globals.contains(id), "{id}");
+    }
+}
+
+/// A command shows its own options, except the ones that the table hides
+/// there and the ones that only a job script gives (§8.3.1).
+#[test]
+fn own_options_are_hidden_only_where_the_table_says() {
+    for (path, ids) in tables::HIDDEN {
+        let command = defined(&path.join(" "));
+        for id in *ids {
+            assert!(command.get_arguments().any(|a| a.get_id() == id), "{path:?} has no `{id}`");
+        }
+    }
+    let mut by_scripts = Vec::new();
+    for path in commands() {
+        let command = defined(&path);
+        let (scripts, own): (Vec<&clap::Arg>, Vec<&clap::Arg>) =
+            command.get_arguments().filter(|a| !a.is_global_set()).partition(|a| a.is_hide_set());
+        by_scripts.extend(longs(scripts.into_iter()).into_iter().map(|long| format!("{path} {long}")));
+        let at: Vec<String> = path.split_whitespace().map(str::to_owned).collect();
+        let hidden = entry(tables::HIDDEN, &at).unwrap_or_default();
+        let mut expected = longs(own.into_iter().filter(|a| !hidden.contains(&a.get_id().as_str())));
+        expected.push("--help".to_owned());
+        if path.is_empty() {
+            expected.push("--version".to_owned());
+        }
+        expected.sort();
+        for flag in ["-h", "--help"] {
+            let (mut shown, _) = options(&output(&format!("{path} {flag}")));
+            shown.sort();
+            assert_eq!(shown, expected, "`{path} {flag}`");
+        }
+    }
+    by_scripts.sort();
+    // An option that does nothing in one command goes into tables::HIDDEN.
+    assert_eq!(
+        by_scripts,
+        [
+            "build --attempt-id",
+            "build --config-dir",
+            "build run --attempt-id",
+            "build run --config-dir",
+            "build submit --attempt-id",
+            "build submit --config-dir",
+            "sim run --restart-id",
+            "sim run --sim-dir",
+            "test run --results-id",
+            "test run --test-dir",
+            "test submit --results-id",
+            "test submit --test-dir",
+            "update --mdb-from",
+        ],
+        "`hide = true` is for what only a job script or the installer gives; tables::HIDDEN hides an option in one command"
+    );
+}
+
+/// A hidden option parses as before, and a global one takes effect before
+/// the command and after it: an alias may give it with every command.
+#[test]
+fn hidden_flags_still_parse() {
+    let all = "--verbose --installation I --machine M --hostname H --mdb-path P --manifest-url U --trace \
+               --risky-allow-untrusted-artifacts --no-validate-certs --knob a=b";
+    for path in commands().iter().filter(|p| !p.is_empty()) {
+        let command = defined(path);
+        // `claims override` prints its help when nothing follows it.
+        if !acts(&command) || command.is_arg_required_else_help_set() {
+            continue;
+        }
+        let needed: Vec<String> = command
+            .get_arguments()
+            .filter(|a| a.is_required_set())
+            .map(|a| a.get_long().map_or("x".to_owned(), |long| format!("--{long} x")))
+            .collect();
+        let needed = needed.join(" ");
+        for line in [format!("{path} {needed} {all}"), format!("{all} {path} {needed}")] {
+            let words = std::iter::once("cactup").chain(line.split_whitespace()).map(OsString::from);
+            let globals = try_parse_from(words).unwrap_or_else(|e| panic!("`{line}`: {e}")).globals;
+            let given = |value: &Option<String>, what: &str| assert_eq!(value.as_deref(), Some(what), "`{line}`");
+            given(&globals.installation, "I");
+            given(&globals.machine, "M");
+            given(&globals.hostname, "H");
+            assert_eq!(globals.mdb_path.as_deref(), Some(Path::new("P")), "`{line}`");
+            assert_eq!(globals.manifest_url, "U", "`{line}`");
+            assert_eq!(globals.knob.len(), 1, "`{line}`");
+            assert!(globals.verbose && globals.trace, "`{line}`");
+            assert!(globals.risky_allow_untrusted_artifacts && globals.no_validate_certs, "`{line}`");
+        }
+    }
+    for (path, ids) in tables::HIDDEN {
+        let command = defined(&path.join(" "));
+        for id in *ids {
+            let arg = command.get_arguments().find(|a| a.get_id() == id).unwrap();
+            let mut words = [&["cactup"], *path].concat();
+            let long = format!("--{}", arg.get_long().unwrap());
+            words.push(&long);
+            if arg.get_action().takes_values() {
+                words.push(if *id == "wall_time" { "1:00:00" } else { "1" });
+            }
+            assert!(try_parse_from(words.iter().map(OsString::from)).is_ok(), "{words:?}");
+        }
     }
 }
 

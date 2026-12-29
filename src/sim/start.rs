@@ -862,7 +862,10 @@ pub fn run(ctx: &Ctx, args: SimRunArgs) -> Res<()> {
 
 /// `sim run` in the foreground once the machine, installation and database
 /// are resolved.
-fn run_obtained(ctx: &Ctx, machine: &Machine, inst: &Installation, db: &Database, args: SimRunArgs) -> Res<()> {
+fn run_obtained(ctx: &Ctx, machine: &Machine, inst: &Installation, db: &Database, mut args: SimRunArgs) -> Res<()> {
+    if let Some(warning) = args.start.topology.run_here() {
+        eprintln!("{}", warning.yellow());
+    }
     let placement = vars::Placement::foreground(machine);
     let precheck = |start: &SimStartArgs, config: &str| precheck_start(inst, machine, db, start, config, placement, false);
     let Obtained { sim, created, args: start } = obtain_sim(ctx, machine, inst, &args.start, &precheck)?;
@@ -2188,8 +2191,23 @@ mod tests {
         assert!(err.contains("Pass --overwrite"), "{err}");
         assert_eq!(restart::list_ids(&sim.dir).unwrap(), vec![0], "nothing replaced");
 
-        run(&other, &|a| (a.overwrite, a.no_sim_check) = (true, true)).unwrap();
+        // Files named for a job's output are not used here: `sim log` reads
+        // the ones named in the restart, and the run writes the default ones.
+        let elsewhere = tmp.path().join("elsewhere").display().to_string();
+        run(&other, &|a| {
+            (a.overwrite, a.no_sim_check) = (true, true);
+            (a.topology.out, a.topology.err) = (Some(elsewhere.clone()), Some(elsewhere.clone()));
+            // A parfile or a run script may read it.
+            a.topology.job_name = Some("mine".to_owned());
+        })
+        .unwrap();
         let r = Restart::load(&sim.dir, 0).unwrap();
+        for (var, file) in [("STDOUT_FILE", "bhns.out"), ("STDERR_FILE", "bhns.err")] {
+            let file = r.dir.join(file);
+            assert_eq!(r.meta.vars[var].as_str(), Some(&*file.display().to_string()));
+            assert!(file.is_file(), "{}", file.display());
+        }
+        assert_eq!(r.meta.vars["JOB_NAME"].as_str(), Some("mine"));
         assert_eq!(fs::read_to_string(r.dir.join("bhns.par")).unwrap(), "y\n", "a new simulation, from restart 0");
         assert!(r.meta.terminated);
 

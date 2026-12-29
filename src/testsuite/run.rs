@@ -215,6 +215,11 @@ fn start_impl(
         );
     }
 
+    let mut topology = args.topology.clone();
+    if !submit && let Some(warning) = topology.run_here() {
+        eprintln!("{}", warning.yellow());
+    }
+
     let inst_meta = inst.meta()?;
     let test_home = inst_meta.test_home()?.to_owned();
     let cactus_root = inst.cactus_root()?;
@@ -259,7 +264,7 @@ fn start_impl(
     // A submit hands the suite to the scheduler; a run is here, inside an
     // allocation or not (§8.5 placement).
     let placement = if submit { Placement::submit(machine) } else { Placement::foreground(machine) };
-    let mut topo = resolve_topology(&args.topology, machine, db, Some(&fit), force_queue, placement)?;
+    let mut topo = resolve_topology(&topology, machine, db, Some(&fit), force_queue, placement)?;
     let select = if args.tests.is_empty() { "all".to_owned() } else { args.tests.join(" ") };
     // Resolved before anything is created or registered: a selection that
     // names nothing fails here, not as a queued job that runs zero tests.
@@ -273,7 +278,7 @@ fn start_impl(
     // script by name. The submit script is only resolved for a submit: a
     // local `test run` never uses one, and must not fail for lack of it.
     let pick = |kind: ScriptKind| {
-        route_test_script(machine.meta.scripts(kind), &topo.queue, cfg_universe, machine, &fit, args.topology.gpu)
+        route_test_script(machine.meta.scripts(kind), &topo.queue, cfg_universe, machine, &fit, topology.gpu)
     };
     let (run_script_name, run_entry) = pick(ScriptKind::Run)?;
     let sub = if submit { Some(pick(ScriptKind::Submit)?) } else { None };
@@ -286,7 +291,7 @@ fn start_impl(
         Some(sub_entry) => sub_entry.tasks.or(run_entry.tasks),
         None => run_entry.tasks,
     };
-    apply_tasks_default(&mut topo, &args.topology, script_tasks, Some(TESTSUITE_DEFAULT_TASKS));
+    apply_tasks_default(&mut topo, &topology, script_tasks, Some(TESTSUITE_DEFAULT_TASKS));
     if let Some(note) = topo.nodes_note() {
         println!("{note}");
     }
@@ -918,9 +923,19 @@ mod tests {
         let mut args = test_args();
         args.overwrite = true;
         args.topology.tasks = Some(4);
+        // Files named for a job's output are not used here: `test log` reads
+        // the ones named in the record, and the run writes the default ones.
+        let elsewhere = tmp.path().join("elsewhere").display().to_string();
+        (args.topology.out, args.topology.err) = (Some(elsewhere.clone()), Some(elsewhere));
         start_impl(&inst, &machine, &db, &args, false, false, Some("testhost")).unwrap();
         assert_eq!(active_results_id(&run_dir).unwrap(), Some(1));
-        assert_eq!(TestRun::open(&run_dir).unwrap().meta.tasks, 4);
+        let run = TestRun::open(&run_dir).unwrap();
+        assert_eq!(run.meta.tasks, 4);
+        for (var, file) in [("STDOUT_FILE", "test.out"), ("STDERR_FILE", "test.err")] {
+            let file = run_dir.join(file);
+            assert_eq!(run.meta.vars[var].as_str(), Some(&*file.display().to_string()));
+            assert!(file.is_file(), "{}", file.display());
+        }
         assert_eq!(list_results_ids(&run_dir).unwrap(), vec![0, 1]);
     }
 

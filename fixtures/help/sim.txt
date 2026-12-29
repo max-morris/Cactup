@@ -39,9 +39,6 @@ Global options:
           Hostname for machine discovery (default: ~/.hostname, else the system FQDN)
       --mdb-path <PATH>
           Override the system MDB location
-      --manifest-url <MANIFEST_URL>
-          Einstein Toolkit manifest repository to read releases from [default:
-          https://bitbucket.org/einsteintoolkit/manifest.git]
       --trace
           Print every shell command that cactup runs to stderr
       --risky-allow-untrusted-artifacts
