@@ -65,9 +65,9 @@ cactup build submit myconfig --follow
 
 It also accepts `--block`, which waits for the queued build to finish
 before returning but — unlike `--follow` — prints no build output along the
-way; just the job id, a line showing the job's state and how long it has
-waited (on a terminal), and the final verdict. On a machine whose
-`blocking-submit` is `sbatch --wait`, the job id may only show once the
+way; just the job id, how many jobs `make` runs, how to see the build's log, a
+line showing the job's state and how long it has waited (on a terminal), and
+the final verdict. On a machine whose `blocking-submit` is `sbatch --wait`, the job id may only show once the
 build is over. Use `--block` in a
 script that must not continue until the build is done, and `--follow` when
 you want to watch it happen. The two are mutually exclusive. Either way,
@@ -97,6 +97,21 @@ you set one (`cactup knob build-queue single`), else to the machine's own
 build queue, else to its default queue. The `queue` knob that you may have set
 for simulations is never used for builds. A `build-queue` naming a queue that
 this machine cannot queue a build on is passed over with a note.
+
+Every build says how many jobs `make` runs, also when you gave no `-j`:
+
+```
+Make jobs: 16
+```
+
+A foreground build prints it before `make` starts. `build submit` prints it
+with the job id, and the build's log has it too. The number is that of the
+machine's make command, so it can differ from your `-j` on a machine whose
+definition fixes the parallelism. Where cactup cannot tell the number from
+that command, the line shows what sets it instead: the command, `MAKEFLAGS`, or
+Cactus's `TJOBS` and `FJOBS`. With `-j max` only the job itself can count its
+CPUs: `build submit` then says `counted when the build starts`, and the log has
+the number.
 
 A queue-submitted build behaves like any other queued job: it can sit
 waiting for resources, and if you close your terminal or lose your

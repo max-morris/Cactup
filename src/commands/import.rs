@@ -719,7 +719,7 @@ pub(crate) fn sim_file_for_config(
 
 /// `word` as it can be pasted into a shell and read back as itself: bare when
 /// it is plain, else single-quoted.
-fn paste_word(word: &str) -> String {
+pub(super) fn paste_word(word: &str) -> String {
     let plain = !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b));
     if plain { word.to_owned() } else { crate::sim::start::shell_quote(word) }
 }
