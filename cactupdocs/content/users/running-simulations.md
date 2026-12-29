@@ -244,11 +244,14 @@ cactup sim submit mysim -w 10:00:00        # 10 hours
 cactup sim submit mysim -w 2-12:00:00      # 2 days, 12 hours
 ```
 
-The walltime format is `(DD-)?HH:MM:SS`. Leading fields may be elided, so `SS`,
-`MM:SS`, and `HH:MM:SS` are all valid (`30:00` = 30 minutes). Fields do **not**
-need zero-padding — `6:00:00` and `06:00:00` are equivalent.
+Without `-w`, the walltime is the limit of the queue. (A queued build first
+looks at `[build].walltime` in the machine definition.)
 
-If the simulation needs more time than a single queue job allows, cactup **chains** jobs: it automatically submits follow-up jobs at configured checkpoints, with restart data from the previous job. You only specify the total walltime; cactup handles the rest.
+The walltime format is `[D-]H:M:S`. Leading fields may be left out, so `S`,
+`M:S`, and `H:M:S` are all valid (`30:00` = 30 minutes). Fields do **not** need
+zero-padding — `6:00:00` and `06:00:00` are equivalent.
+
+If the simulation needs more time than a single queue job allows, cactup **chains** jobs: it automatically submits follow-up jobs at configured checkpoints, with restart data from the previous job. You only specify the total walltime; cactup handles the rest. `sim run` never chains: its walltime is at most the limit of the queue.
 
 ### Checkpoint buffer
 
@@ -430,6 +433,10 @@ Control where stdout/stderr go:
 cactup sim submit mysim -o sim.out -e sim.err
 ```
 
+The default comes from the job script of the machine: most write
+`<simulation>.out` and `<simulation>.err` in the restart's directory (for a test
+run, `test.out` and `test.err` in its own directory).
+
 ## Universe control
 
 Override the build universe for this submission (advanced):
@@ -452,9 +459,13 @@ cactup sim submit mysim --force-queue        # Bypass queue compatibility check
 
 `--force` on `sim submit` and `sim run` stands for `--force-queue`,
 `--ignore-machine`, `--no-sim-check`, and `--overwrite`: with a parfile on the
-command line, **it replaces an existing simulation of that name**. On
-`sim create` it stands for the last three, and also creates the simulation while
-a build of its config is running. Use it only if you know what you're doing.
+command line, **it replaces an existing simulation of that name**. On `sim create`
+it stands for the last three.
+
+All three commands also create the simulation while a build of its config is
+running, which is refused without `--force`: the simulation keeps a copy of the
+executable, and the build may have written only half of it. Use `--force` only
+if you know what you're doing.
 
 ## Stopping and cleaning
 

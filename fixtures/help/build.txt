@@ -44,7 +44,7 @@ Options:
 
 Job options (queued builds):
   -a, --allocation <ACCOUNT>   Account to charge (default: the allocation knob)
-  -q, --queue <QUEUE>          Queue (default: the queue or build-queue knob, else the machine's)
+  -q, --queue <QUEUE>          Queue (default: the queue knob, or build-queue for builds)
   -m, --mail <ADDRESS>         Notification address (default: the mail knob)
   -M, --mail-type <TYPE>       Notification type, in the scheduler's words (e.g. END,FAIL)
   -n, --nodes <N>              Nodes (default: as many as the tasks need)
@@ -54,7 +54,7 @@ Job options (queued builds):
   -g, --gpu                    Use GPUs (default: whether the queue has them)
   -G, --gpus-per-task <N>      GPUs per task (default: the machine's, else 1)
   -J, --job-name <NAME>        Job name (default: named for the simulation, build, or test run)
-  -w, --wall-time <[D-]H:M:S>  Total walltime (a long simulation is split into chained jobs)
+  -w, --wall-time <[D-]H:M:S>  Total walltime (default: the queue's limit)
 
 Global options:
   -v, --verbose              Show more detail

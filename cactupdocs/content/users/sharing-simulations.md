@@ -531,16 +531,17 @@ versions only. Some of them need your token and send it to authenticate:
 `refresh`, and `login`.
 
 With the header, Cactarium serves versions awaiting review as its settings
-allow: to an admin's token always, to anyone only when the site serves
-unreviewed code. An answer that includes one is warned about, and `cactup add`
-lists each such release in red (`et/foo@1.2.0 awaits review`). Ranges prefer
-approved versions: a version awaiting review is taken only when named exactly
-(`@=1.2.0`), or when no approved version fits. An installed package is never
-moved to an older version for being awaiting review; a move to an older version
-is shown as a `downgrade`. A package added from a release awaiting review is
-marked so in `installation.toml`. Without the flag, Cactarium hides that
-release, so later commands can't read the package. They say why, and `cactup
-inst show` lists it as "awaited review when added".
+allow: to an admin's token always, and then also entries that await their first
+review; to anyone only when the site serves unreviewed code. An answer that
+includes one is warned about, and `cactup add` lists each such release in red
+(`et/foo@1.2.0 awaits review`). Ranges prefer approved versions: a version
+awaiting review is taken only when named exactly (`@=1.2.0`), or when no
+approved version fits. An installed package is never moved to an older version
+for being awaiting review; a move to an older version is shown as a
+`downgrade`. A package added from a release awaiting review is marked so in
+`installation.toml`. Without the flag, Cactarium hides that release, so later
+commands can't read the package. They say why, and `cactup inst show` lists it
+as "awaited review when added".
 
 A sim awaiting review downloads to
 `~/.cactup/simfiles/<owner>/<name>/[<sim>/]<version>.unreviewed.sim`

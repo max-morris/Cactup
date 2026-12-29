@@ -87,9 +87,12 @@ cactup test submit -n 1 -w 1:00:00   # 1 node, 1 hour
 
 Pass `--config` and `--universe` like with `test run`.
 
-`--force` on `test run` and `test submit` stands for `--force-queue`,
-`--ignore-machine`, and `--overwrite`: **it replaces an existing test run of that
-name**.
+A test run has the name of its config. Testing the config again adds a set of
+results to it (`results-0000`, `results-0001`, and so on). `--overwrite` writes
+over the newest set instead. `--force` stands for `--force-queue`,
+`--ignore-machine`, and `--overwrite`, and **it stops a job of that test run that
+is still in the queue**. A test run that is running is refused all the same:
+stop it first with `cactup test stop`.
 
 ## Topology and resource control
 
@@ -155,7 +158,7 @@ Output structure is similar to simulations:
 test-home/
   mytest/
     results-0000/           # Test results directory
-    results-0001/           # If the test was restarted
+    results-0001/           # The next run of the same tests
 ```
 
 ## Debugging test failures

@@ -1295,7 +1295,7 @@ TOML port of simfactory's `mdb/machines/<name>.ini` (`simfactory-docs.txt` §8).
   `365-00:00:00` (one year). Both keys share the same kebab name `max-walltime`
   and are disambiguated purely by **table scope** (`[queues.<q>]` vs
   `[scheduler]`), not by spelling. Both use the canonical walltime form defined
-  in §8.5 — `(DD-)?HH:MM:SS` — parsed to an integer number of seconds internally,
+  in §8.5 — `[D-]H:M:S` — parsed to an integer number of seconds internally,
   so comparisons and the chaining division are unit-consistent regardless of how
   the value was written.
 - Hardware/capacity keys **stripped to what submit/run scripts actually
@@ -2905,7 +2905,7 @@ flags exactly** — this is the primary divergence from simfactory's names.
 `QUEUE` (`-q`; the scheduler-facing name — the selected queue's `name` override
 when set, else its `[queues.<q>]` key — §4.2),
 `JOB_NAME` (`-J` — not `-j`; see below),
-`WALLTIME` (`-w`; the scheduler wall for **this job**, `(DD-)?HH:MM:SS`),
+`WALLTIME` (`-w`; the scheduler wall for **this job**, canonical),
 `STDOUT_FILE` (`-o`), `STDERR_FILE` (`-e`).
 
 **Topology products** (generation 7): `CPUS` (`TASKS × CPUS_PER_TASK`),
@@ -2939,7 +2939,7 @@ can wire the *hard scheduler wall* and the *when-to-checkpoint hint* to differen
 Cactus parameters:
 
 - **Hard wall** — the walltime cactup reserves with the scheduler. `WALLTIME`
-  (canonical `(DD-)?HH:MM:SS`), plus the components `WALLTIME_HH`, `WALLTIME_MM`,
+  (canonical, `HH:MM:SS` or `DD-HH:MM:SS`), plus the components `WALLTIME_HH`, `WALLTIME_MM`,
   `WALLTIME_SS`, `WALLTIME_SECONDS`, `WALLTIME_MINUTES`, `WALLTIME_HOURS`.
 - **Checkpoint hint** — the hard wall minus the checkpoint buffer (§8.8), i.e. a
   suggested "it's time to checkpoint and wrap up" deadline. `CHECKPOINT_WALLTIME`
@@ -4404,8 +4404,9 @@ command line a user types.
 
 **Canonical walltime format.** Every walltime cactup accepts or emits —
 `--wall-time`, `[queues.<q>].max-walltime`, machine `max-walltime` — uses the
-single grammar **`(DD-)?HH:MM:SS`**. The `DD-` day prefix is optional and elided
-when zero (`00-1:00:00` ≡ `1:00:00`); when `DD-` is absent, `HH` may exceed 23
+single grammar **`[D-]H:M:S`**, written so in the help, the errors, and the docs;
+what cactup emits is padded (`DD-HH:MM:SS`). The day prefix is optional and elided
+when zero (`00-1:00:00` ≡ `1:00:00`); when it is absent, `H` may exceed 23
 (so `72:00:00` = 72 hours is valid). Each field is parsed to an integer count and
 reduced to a total number of **seconds**, which is cactup's one internal
 representation — all comparisons (queue ceiling checks) and the chaining division

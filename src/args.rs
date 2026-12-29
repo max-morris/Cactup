@@ -392,14 +392,14 @@ pub(crate) enum Commands {
         /// Move installed packages to the versions needed
         #[clap(long)]
         upgrade: bool,
-        /// Move every installed package to its newest fitting version
+        /// Move every package to its newest version
         #[clap(long)]
         upgrade_all: bool,
-        /// Add only the packages named, without their dependencies
+        /// Add only these packages, without dependencies
         #[clap(long)]
         no_deps: bool,
-        /// Ignore a package's claims, or only its :KIND:TARGET (repeatable)
-        #[clap(long, value_name = "OWNER/PKG", action = ArgAction::Append)]
+        /// Ignore claims of a package (repeatable)
+        #[clap(long, value_name = "OWNER/PKG[:KIND:TARGET]", action = ArgAction::Append)]
         ignore_claim: Vec<String>,
         /// Do not ask for confirmation
         #[clap(short, long)]
@@ -533,7 +533,7 @@ pub(crate) enum Commands {
     /// Knobs:
     ///   build-cache           serve, off, audit, or record
     ///   build-cache-home      directory of the cache
-    ///   build-cache-relocate  yes, or no: share only within an installation
+    ///   build-cache-relocate  yes, or no: share only within a config
     ///   build-cache-size      a build reports a cache larger than this
     ///   build-cache-preserve-exact-warnings  true or false
     #[clap(verbatim_doc_comment)]
@@ -743,7 +743,7 @@ pub(crate) struct TopologyFlags {
     /// Account to charge (default: the allocation knob)
     #[clap(short, long, value_name = "ACCOUNT")]
     pub allocation: Option<String>,
-    /// Queue (default: the queue or build-queue knob, else the machine's)
+    /// Queue (default: the queue knob, or build-queue for builds)
     #[clap(short, long, value_name = "QUEUE")]
     pub queue: Option<String>,
     /// Notification address (default: the mail knob)
@@ -777,7 +777,7 @@ pub(crate) struct TopologyFlags {
     #[clap(short = 'J', long, value_name = "NAME")]
     pub job_name: Option<String>,
     // §8.8
-    /// Total walltime (a long simulation is split into chained jobs)
+    /// Total walltime (default: the queue's limit)
     #[clap(short, long, value_name = "[D-]H:M:S", value_parser = parse_walltime)]
     pub wall_time: Option<Walltime>,
     /// File for stdout
@@ -1171,7 +1171,7 @@ pub(crate) enum ConfigCommand {
         /// Config to delete
         #[clap(value_name = "CONFIG")]
         name: String,
-        #[clap(short, long, help = "Delete even if simulations were made from this config")]
+        #[clap(short, long, help = "Delete even if simulations, test runs, or a running build use it")]
         force: bool,
     },
     /// Show source changes since a config was built
@@ -1311,7 +1311,7 @@ pub(crate) enum StackCommand {
         /// Version of the release: X.Y.Z, or track:X.Y.Z
         #[clap(long, value_name = "VERSION")]
         version: String,
-        /// The stack's thornlist, for a stack that extends no other
+        /// The thornlist named in the definition, if it names one
         #[clap(long, value_name = "FILE")]
         thornlist: Option<PathBuf>,
     },
@@ -1646,7 +1646,7 @@ pub(crate) enum SimCommand {
         long: bool,
         #[clap(long, help = "Print only the active (or Nth) restart's output directory")]
         output_dir: bool,
-        #[clap(long, value_name = "N", requires = "output_dir", help = "With --output-dir, select the Nth restart instead of the active one")]
+        #[clap(long, value_name = "N", requires = "output_dir", help = "Restart for --output-dir, counted from 0 (default: the active one)")]
         restart_id: Option<u32>,
     },
     /// Print a simulation's output
@@ -1812,10 +1812,10 @@ pub(crate) struct TestStartArgs {
     /// Config to test (default: the active config)
     #[clap(long, value_name = "CONFIG")]
     pub config: Option<String>,
-    /// Skip all checks, and replace an existing test run
+    /// Skip all checks, stop a queued run, and write over the newest results
     #[clap(short, long)]
     pub force: bool,
-    /// Replace an existing test run
+    /// Write over the newest results instead of adding new ones
     #[clap(long)]
     pub overwrite: bool,
     // §4.4
@@ -1884,7 +1884,7 @@ pub(crate) enum MachineCommand {
         /// Take defaults instead of prompting.
         #[clap(long)]
         silent: bool,
-        /// Do not match this machine to hosts
+        /// Never detect this machine (select it with --machine)
         #[clap(long)]
         no_discover: bool,
     },

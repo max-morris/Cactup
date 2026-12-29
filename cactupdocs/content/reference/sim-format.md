@@ -182,7 +182,7 @@ settings (nodes, queue) follow from the machine that it runs on instead.
 | `tasks` | MPI tasks. |
 | `cpus-per-task` | CPUs per task. |
 | `gpus-per-task` | GPUs per task. |
-| `walltime` | Total wall time wanted, `HH:MM:SS`; cactup chains restarts against the queue's limit. |
+| `walltime` | Total wall time wanted, `[D-]H:M:S`; cactup chains restarts against the queue's limit. |
 
 ## `[provenance]`
 
