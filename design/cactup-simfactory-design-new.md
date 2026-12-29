@@ -3350,6 +3350,9 @@ templates it).
 `cactus_<config>` into place, skip configure/make) — it is cheap and used for
 benchmarking. Flag if you'd rather drop it.
 
+The copy is made beside `exe/cactus_<config>` and renamed over it, never
+written into it: simulations hold hard links to that file (§8.1).
+
 ### 7.8 Optionlist TOML format & render step (D9)
 
 simfactory optionlists are native Cactus `NAME = value` files (`#`-comments,
