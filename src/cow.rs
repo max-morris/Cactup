@@ -63,9 +63,9 @@ impl Cow {
         Cow { linked_to }
     }
 
-    /// The view of the installation at `home`, from its record.
-    pub fn at(home: &Path) -> Res<Cow> {
-        Ok(Cow { linked_to: Installation::new("", home).meta()?.linked_to })
+    /// The view of the installation `inst`, from its record.
+    pub fn at(inst: &Installation) -> Res<Cow> {
+        Ok(Cow { linked_to: inst.meta()?.linked_to })
     }
 
     /// The installation home this one's copy links point into.

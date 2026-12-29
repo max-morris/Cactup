@@ -4,6 +4,7 @@ use super::{machine, p2s, prompt_with_default, Ctx};
 use crate::args::InstallArgs;
 use crate::bundle::Bundle;
 use crate::database::CactusInstallation;
+use crate::installation::{live_thornlist_in, Installation, SOURCE_THORNLIST};
 use crate::installation::validate_root_dir;
 use crate::{manifest, shell, Res};
 use anyhow::{anyhow, bail, Context};
@@ -272,10 +273,14 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     let install_dir = fs::canonicalize(install_dir)
        .with_context(|| format!("Failed to resolve installation directory '{}'", install_dir.display()))?;
 
+    let inst = Installation::new(&alias, &install_dir);
+    let site = inst.site_for(&root);
+    let cactus_root = site.root();
+
     // The pristine as-fetched copy (§3.2): the baseline `installation
     // refetch`'s hand-edit guard compares against.
-    fs::write(install_dir.join(crate::installation::SOURCE_THORNLIST), &thorn_list).with_context(|| {
-        format!("Failed to write {} to '{}'", crate::installation::SOURCE_THORNLIST, install_dir.display())
+    fs::write(inst.source_thornlist(), &thorn_list).with_context(|| {
+        format!("Failed to write {} to '{}'", SOURCE_THORNLIST, install_dir.display())
     })?;
 
     // --- Native component fetch (§3.2; GetComponents is gone) ---
@@ -285,7 +290,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     // the renderer draws on stderr and must not fight it.
     let (progress, renderer) = manifest::setup_prodash();
     let mut classify = progress.add_child("classify repos");
-    let plan = crate::fetch::plan(&list, &install_dir, &mut classify)?;
+    let plan = crate::fetch::plan(&list, &site, &mut classify)?;
     drop(classify);
     renderer.shutdown_and_wait();
 
@@ -294,7 +299,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     // out, would be left as it is and the tree registered anyway, missing
     // files and all. Refuse instead, naming them.
     if !plan.skipped.is_empty() {
-        let repos_dir = crate::installation::cactus_root_of(&install_dir, &root).join("repos");
+        let repos_dir = site.repos(&root);
         let mut message = format!(
             "{} repo(s) in '{}' have local changes or an incomplete checkout:",
             plan.skipped.len(),
@@ -317,7 +322,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
             install_dir.display()
         )
     };
-    let report = match crate::fetch::execute_from(&plan, &install_dir, bundle.as_deref()) {
+    let report = match crate::fetch::execute_from(&plan, &site, bundle.as_deref()) {
         Ok(report) => report,
         // Its per-component failures are all just "interrupted".
         Err(e) if crate::fetch::Interrupted::report_of(&e).is_some() => return Err(interrupted()),
@@ -332,23 +337,21 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         }
         return Err(anyhow!("Component fetch failed for {} item(s)", report.failures.len()));
     }
-    crate::fetch::FetchState::record(&install_dir, &report.records())?;
+    crate::fetch::FetchState::record(&site, &report.records())?;
 
     // The live, editable copy, where GetComponents' COMPONENTLIST_TARGET used
     // to land it (under its own name — the directory is inherited, the filename
     // is ours); build.rs::resolve_thornlist depends on it being here.
-    let live_dir = crate::installation::cactus_root_of(&install_dir, &root).join("thornlists");
-    fs::create_dir_all(&live_dir)
+    let live = live_thornlist_in(cactus_root);
+    let live_dir = live.parent().expect("it is in the tree");
+    fs::create_dir_all(live_dir)
         .with_context(|| format!("Failed to create '{}'", live_dir.display()))?;
-    fs::write(live_dir.join(crate::installation::LIVE_THORNLIST), &thorn_list).with_context(|| {
-        format!("Failed to write '{}'", live_dir.join(crate::installation::LIVE_THORNLIST).display())
-    })?;
+    fs::write(&live, &thorn_list).with_context(|| format!("Failed to write '{}'", live.display()))?;
 
     if do_symlink {
         fs::create_dir_all(Path::new(&symlink_prefix))
            .with_context(|| format!("Failed to create symlink prefix '{}'", symlink_prefix))?;
         let link_path = Path::new(&symlink_prefix).join(&symlink_name);
-        let target = crate::installation::cactus_root_of(&install_dir, &root);
 
         // Replace a stale symlink from a previous run, but refuse to clobber a real file/dir.
         match fs::symlink_metadata(&link_path) {
@@ -370,11 +373,11 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         }
 
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, &link_path)
-                          .with_context(|| format!("Failed to symlink '{}' -> '{}'", link_path.display(), target.display()))?;
+        std::os::unix::fs::symlink(cactus_root, &link_path)
+                          .with_context(|| format!("Failed to symlink '{}' -> '{}'", link_path.display(), cactus_root.display()))?;
         #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(&target, &link_path)
-                             .with_context(|| format!("Failed to symlink '{}' -> '{}'", link_path.display(), target.display()))?;
+        std::os::windows::fs::symlink_dir(cactus_root, &link_path)
+                             .with_context(|| format!("Failed to symlink '{}' -> '{}'", link_path.display(), cactus_root.display()))?;
     }
 
     // Fix sim-home/test-home into installation.toml now, from the machine's
@@ -383,7 +386,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     if gix::interrupt::is_triggered() {
         return Err(interrupted());
     }
-    crate::installation::Installation::new(&alias, &install_dir).ensure_meta(&machine, &database, Some(&root))?;
+    inst.ensure_meta(&machine, &database, Some(&root))?;
 
     let release_name = match &source {
         InstallSource::Release { name, .. } => Some(name.clone()),
@@ -432,19 +435,18 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         }
     })?;
 
-    let installed_root = crate::installation::cactus_root_of(&install_dir, &root);
     match &source {
         InstallSource::Release { shown, .. } => {
-            println!("{}", format!("Success! Installed release {shown} into '{}'", installed_root.display()).bold().bright_green());
+            println!("{}", format!("Success! Installed release {shown} into '{}'", cactus_root.display()).bold().bright_green());
         }
         InstallSource::Custom { path, .. } => {
-            println!("{}", format!("Success! Installed custom thornlist '{}' into '{}'", path.display(), installed_root.display()).bold().bright_green());
+            println!("{}", format!("Success! Installed custom thornlist '{}' into '{}'", path.display(), cactus_root.display()).bold().bright_green());
         }
         InstallSource::Stack { slug, .. } => {
-            println!("{}", format!("Success! Installed stack {slug} into '{}'", installed_root.display()).bold().bright_green());
+            println!("{}", format!("Success! Installed stack {slug} into '{}'", cactus_root.display()).bold().bright_green());
         }
         InstallSource::SimFile { path, sim, .. } => {
-            println!("{}", format!("Success! Installed the sources of '{}' into '{}'", path.display(), installed_root.display()).bold().bright_green());
+            println!("{}", format!("Success! Installed the sources of '{}' into '{}'", path.display(), cactus_root.display()).bold().bright_green());
             if !inputs_settled {
                 for input in &sim.inputs {
                     let what = input.description.as_deref().map(|d| format!(": {d}")).unwrap_or_default();
@@ -465,7 +467,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     // checked, and said, but never resolved; last, once the install has
     // said everything of its own. Plan §4.3.
     if matches!(source, InstallSource::Stack { .. }) {
-        super::claims::warn_problems(ctx, &crate::installation::Installation::new(&alias, &install_dir));
+        super::claims::warn_problems(ctx, &inst);
     }
 
     Ok(())
@@ -763,8 +765,8 @@ mod tests {
         assert_eq!(list.components()[0].commit.as_deref(), Some(pinned.to_string().as_str()));
         let root = tmp.path().join("install");
         let mut progress = prodash::tree::Root::new().add_child("test plan");
-        let plan = crate::fetch::plan(&list, &root, &mut progress).unwrap();
-        let report = crate::fetch::execute(&plan, &root).unwrap();
+        let plan = crate::fetch::plan(&list, &crate::fetch::Site::of_home(&root), &mut progress).unwrap();
+        let report = crate::fetch::execute(&plan, &crate::fetch::Site::of_home(&root)).unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         let repo = root.join("Cactus/repos/carpetx");
         assert_eq!(crate::fetch::git::head_of(&repo).unwrap().1, pinned);

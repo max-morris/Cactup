@@ -37,12 +37,13 @@ pub fn dispatch(ctx: &Ctx, command: CacheCommand) -> Res<()> {
                 true => {
                     let other_installation = match against_installation {
                         Some(alias) => named_installation(ctx, &alias)?,
-                        None => Installation::new(installation.alias.clone(), installation.root.clone()),
+                        None => installation.clone(),
                     };
                     let other_name = against.unwrap_or_else(|| name.clone());
                     // Compared with itself, a build serves everything: the
                     // build to compare with is another one.
-                    let same_config = other_installation.root == installation.root && other_name == name;
+                    let same_config =
+                        other_installation.cactus_root()? == installation.cactus_root()? && other_name == name;
                     if same_config && against_attempt == Some(build.attempt) {
                         bail!(
                             "Build attempt {:04} of config \"{name}\" cannot be compared with itself; \
@@ -577,7 +578,7 @@ fn kept_out_hint(why: &str) -> Option<&'static str> {
 fn named_installation(ctx: &Ctx, alias: &str) -> Res<Installation> {
     let db = ctx.db.read()?;
     let entry = db.installations.get(alias).ok_or_else(|| anyhow!("No installation named \"{alias}\" (see `cactup list`)"))?;
-    Ok(Installation::new(alias, &entry.path))
+    Ok(Installation::of(entry))
 }
 
 /// One build attempt's recorded compiles.

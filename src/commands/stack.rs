@@ -64,7 +64,7 @@ pub fn init(ctx: &Ctx, args: &StackInitArgs) -> Res<()> {
     let repos_dir = cactus.join("repos");
     let states = export::installed_states(&repos_dir, &live)?;
     let pins = export::repo_pins(&live, |repo| states.get(repo).cloned(), |_| None);
-    let fetched = crate::fetch::FetchState::read(&inst.root)?;
+    let fetched = inst.fetch_state()?;
     let published = export::check_repos(&repos_dir, &pins, fetched.as_ref())?;
     let fixes = export::Fixes {
         when: "in the installation",
@@ -90,7 +90,7 @@ pub fn init(ctx: &Ctx, args: &StackInitArgs) -> Res<()> {
         let (o, n) = (on.owner.to_string(), on.name.to_string());
         let version = on.at.clone().unwrap_or_default();
         let release = reg.one(&label, "reading the release", move |c| c.stack_release(&o, &n, &version))?;
-        let set = resolution::present(&mut reg, &inst.root, &base, &meta.added, None, &PresentOptions::default())?;
+        let set = resolution::present(&mut reg, &inst.site()?, &base, &meta.added, None, &PresentOptions::default())?;
         Ok((release.stack, set))
     })();
     reg.finish();

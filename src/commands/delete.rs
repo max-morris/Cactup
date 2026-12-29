@@ -20,15 +20,15 @@ pub fn dispatch(ctx: &Ctx, alias: String, force: bool) -> Res<()> {
     let Some(entry) = db.installations.get(&alias) else {
         bail!("No installation named \"{alias}\" (see `cactup list`)");
     };
-    let inst = Installation::new(&alias, &entry.path);
+    let inst = Installation::of(entry);
     // Not even with -f: their files are links into this tree.
-    let dependents = super::copy::dependents(&db, &inst.root);
+    let dependents = super::copy::dependents(&db, &inst);
     drop(db);
     if !dependents.is_empty() {
         bail!("{alias} has symbolic copies: {}; reify or delete them first", dependents.join(", "));
     }
 
-    let home_exists = inst.root.is_dir();
+    let home_exists = inst.home().is_dir();
     // Read before anything is deleted: the recorded root-dir is in
     // `.cactup/installation.toml`.
     let cactus_root = match home_exists {
@@ -62,7 +62,7 @@ pub fn dispatch(ctx: &Ctx, alias: String, force: bool) -> Res<()> {
                 "Really delete installation {} and its source tree in '{}'?\n{kept}\n\
                  Type \"yes\" to confirm",
                 alias.bold(),
-                inst.root.display()
+                inst.shown_path().display()
             ),
             "no",
         )?;
@@ -76,13 +76,13 @@ pub fn dispatch(ctx: &Ctx, alias: String, force: bool) -> Res<()> {
     let mut removed_link = None;
     if let Some(cactus_root) = &cactus_root {
         delete_with_progress(&inst, &alias)?;
-        kept_home = !remove_home_if_empty(&inst.root)?;
+        kept_home = !remove_home_if_empty(inst.home())?;
         removed_link = remove_default_symlink(cactus_root)?;
     } else {
         println!(
             "{} '{}' no longer exists; removing the registration only",
             "note:".yellow(),
-            inst.root.display()
+            inst.shown_path().display()
         );
     }
 
@@ -105,7 +105,7 @@ pub fn dispatch(ctx: &Ctx, alias: String, force: bool) -> Res<()> {
     if kept_home {
         println!(
             "Kept '{}': it holds files not put there by cactup.",
-            inst.root.display()
+            inst.home().display()
         );
     }
     if was_active {
@@ -137,7 +137,7 @@ fn builds_in_flight(cactus_root: &Path) -> Vec<String> {
 fn targets(inst: &Installation) -> Res<Vec<PathBuf>> {
     let candidates = [
         inst.cactus_root()?,
-        inst.root.join("imports"),
+        inst.imports_dir(),
         inst.source_thornlist(),
         inst.legacy_source_thornlist(),
         inst.cactup_dir(),

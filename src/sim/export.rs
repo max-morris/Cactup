@@ -60,7 +60,7 @@ pub fn export_from(ctx: &Ctx, inst: &Installation, args: SimExportArgs) -> Res<(
     crate::closure::refuse_unmet(&list, &sim.meta.sourcedir, &format!("Not exporting \"{}\"", sim.name))?;
 
     // The pins, and the checks that decide whether anyone else could fetch them.
-    let fetched = FetchState::read(&inst.root)?;
+    let fetched = inst.fetch_state()?;
     // The download hashes the build froze: what it compiled from. A download
     // whose hash the build did not freeze (built before cactup recorded
     // download hashes) stays unpinned: hashing it now could pin a file the
@@ -648,11 +648,11 @@ pub fn pack(ctx: &Ctx, args: SimPackArgs) -> Res<()> {
         crate::closure::refuse_unmet(&list, &inst.cactus_root()?, &format!("Not packing '{}'", file.display()))?;
         let repos_dir = inst.cactus_root()?.join("repos");
         let states = installed_states(&repos_dir, &list)?;
-        let hashes = installed_download_hashes(&inst.root, &list)?;
+        let hashes = installed_download_hashes(&inst.site()?, &list)?;
         let pins_of = |list: &thornlist::Thornlist| {
             repo_pins(list, |repo| states.get(repo).cloned(), |repo| hashes.get(repo).cloned())
         };
-        let fetched = FetchState::read(&inst.root)?;
+        let fetched = inst.fetch_state()?;
         let published = |repos: &[RepoPin]| check_repos(&repos_dir, repos, fetched.as_ref());
         // A repo the installation's own list lacks: a plain refetch would
         // not fetch it, a refetch from the list being packed does.
@@ -903,15 +903,15 @@ pub(crate) fn repo_pins(
     pins
 }
 
-/// Each single download's hash as the installation at `install_root` has
+/// Each single download's hash as the installation of `site` has
 /// it: the fetch record's, else (fetched before cactup recorded hashes) the
 /// file's own, hashed now with a line of progress each — `pack -I` pins the
 /// installation as it is now.
 fn installed_download_hashes(
-    install_root: &Path,
+    site: &fetch::Site,
     list: &thornlist::Thornlist,
 ) -> Res<std::collections::BTreeMap<String, String>> {
-    let mut hashes = fetch::download_hashes(install_root, list)?;
+    let mut hashes = fetch::download_hashes(site, list)?;
     let missing: Vec<&thornlist::Component> = list
         .components()
         .iter()
@@ -924,7 +924,7 @@ fn installed_download_hashes(
     let layout = crate::progress::Layout::for_names(missing.iter().map(|c| c.checkout.as_str()));
     let result = (|| -> Res<()> {
         for c in missing {
-            let path = install_root.join(&c.target).join(fetch::download::derive_filename(c.name.as_deref(), &c.checkout));
+            let path = site.target(&c.target).join(fetch::download::derive_filename(c.name.as_deref(), &c.checkout));
             if !path.is_file() {
                 continue;
             }
@@ -1199,8 +1199,8 @@ mod tests {
             repos: Vec::new(),
             downloads: vec![("Cactus/dl/zlib.tar.gz".into(), fetched.clone()), ("Cactus/dl/a.tgz".into(), "a".repeat(64))],
         };
-        fetch::FetchState::record(tmp.path(), &records).unwrap();
-        let hashes = fetch::download_hashes(tmp.path(), &list).unwrap();
+        fetch::FetchState::record(&fetch::Site::of_home(tmp.path()), &records).unwrap();
+        let hashes = fetch::download_hashes(&fetch::Site::of_home(tmp.path()), &list).unwrap();
         let pins = repo_pins(&list, |_| None, |repo| hashes.get(repo).cloned());
         let sha = |repo: &str| pins.iter().find(|p| p.name == repo).unwrap().sha256.clone();
         assert_eq!(sha("zlib"), Some(fetched));
