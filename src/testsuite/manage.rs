@@ -7,7 +7,7 @@ use crate::scheduler::{AfterEnd, EndedStop, JobRef, JobStatus, Scheduler, Shared
 use crate::sim::cache;
 use crate::testsuite::{active_results_id, list_results_ids, results_name, TestRun};
 use crate::Res;
-use anyhow::{bail, Context};
+use anyhow::{anyhow, bail, Context};
 use colored::Colorize;
 use std::fs;
 use std::path::PathBuf;
@@ -192,9 +192,9 @@ fn show_one(inst: &Installation, sched: &Scheduler, name: &str) -> Res<()> {
 
 /// `test log`: print the tail of the run's stdout/stderr — paths from the
 /// frozen `@STDOUT_FILE@`/`@STDERR_FILE@` vars when present, else
-/// `<run-dir>/test.{out,err}` (§11.5). Per `mode`, keep streaming
-/// newly-appended bytes until Ctrl-C. Mirrors `sim log` (§8), but against the
-/// single per-run output pair — there is no restart chain (§11.6).
+/// `<run-dir>/test.{out,err}` (§11.5) — or, per `mode`, follow it. Mirrors
+/// `sim log` (§8), but against the single per-run output pair — there is no
+/// restart chain (§11.6).
 pub fn log_cmd(ctx: &Ctx, name: &str, mode: crate::tail::FollowMode) -> Res<()> {
     let inst = Installation::resolve(ctx)?;
     let run = TestRun::locate(&inst, name)?;
@@ -214,7 +214,29 @@ pub fn log_cmd(ctx: &Ctx, name: &str, mode: crate::tail::FollowMode) -> Res<()> 
         Some(id) => format!("{} {}", name.bold(), results_name(id)),
         None => name.bold().to_string(),
     };
-    crate::tail::tail_log(&sources, mode, &subject)
+    let machine = crate::commands::machine::LogMachine::new(ctx);
+    crate::tail::tail_log(&sources, mode, &subject, || {
+        let run = TestRun::open(&run.dir).map_err(|_| anyhow!("its record cannot be read"))?;
+        run_record(&run).look(|| machine.scheduler())
+    })
+}
+
+/// What tells whether `run` is over (`test log`). An interactive one has no
+/// job, its job id being a pid ([`TestRun::pending_job`]). The heartbeat file
+/// outlives a run in the same directory, so what says that this one started
+/// is the status it records then.
+fn run_record(run: &TestRun) -> crate::tail::RunRecord<'_> {
+    let meta = &run.meta;
+    crate::tail::RunRecord {
+        started: meta.status.is_some(),
+        recorded_end: meta.timestamps.finished.is_some(),
+        job: (meta.timestamps.submitted.is_some() && meta.job_id != crate::sim::restart::NO_JOB_ID)
+            .then(|| meta.job()),
+        machine: &meta.machine,
+        requeue_end: crate::scheduler::end_to_ask(meta.timestamps.finished, meta.timestamps.job_stopped),
+        running_lock: run.running_lock_path(),
+        heartbeat: run.heartbeat_path(),
+    }
 }
 
 /// Whether the run executes now with no job the scheduler can stop: its

@@ -49,12 +49,12 @@ pub fn dispatch(ctx: &Ctx, cmd: SimCommand) -> Res<()> {
         }
         SimCommand::Delete { sim, force } => sim::manage::delete(ctx, &sim, force),
         SimCommand::List { long, all } => sim::manage::list(ctx, long, all),
-        SimCommand::Show { sim, long, output_dir, restart_id } => {
-            sim::manage::show(ctx, &sim, long, output_dir, restart_id)
+        SimCommand::Show { sim, long, output_dir, restart } => {
+            sim::manage::show(ctx, &sim, long, output_dir, restart)
         }
-        SimCommand::Log { sim, follow, follow_out, follow_err } => {
+        SimCommand::Log { sim, restart, follow, follow_out, follow_err } => {
             let mode = crate::tail::FollowMode::from_flags(follow, follow_out, follow_err);
-            sim::manage::log_cmd(ctx, &sim, mode)
+            sim::manage::log_cmd(ctx, &sim, restart, mode)
         }
     }
 }

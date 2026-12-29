@@ -95,6 +95,18 @@ pub fn confirm(question: &str) -> Res<bool> {
     Ok(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes"))
 }
 
+/// Ascending `numbers` with runs of neighbors folded, as an error lists the
+/// attempts or restarts there are: `0-3, 5`.
+pub(crate) fn number_ranges(numbers: &[u32]) -> String {
+    let runs = numbers.chunk_by(|a, b| a.checked_add(1) == Some(*b));
+    let text = |run: &[u32]| match run {
+        [only] => only.to_string(),
+        [first, .., last] => format!("{first}-{last}"),
+        [] => String::new(),
+    };
+    runs.map(text).collect::<Vec<_>>().join(", ")
+}
+
 /// Convert a `PathBuf` to an owned `String`, erroring on non-UTF-8 paths.
 pub fn p2s(pb: PathBuf) -> Res<String> {
     pb.to_str()
@@ -127,4 +139,23 @@ pub(crate) fn remove_tree_until(
     fs::remove_dir(path).with_context(|| format!("Failed to remove '{}'", path.display()))?;
     removed();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::number_ranges;
+
+    #[test]
+    fn number_ranges_fold_neighbors() {
+        for (numbers, text) in [
+            (&[][..], ""),
+            (&[0], "0"),
+            (&[0, 1], "0-1"),
+            (&[0, 2], "0, 2"),
+            (&[0, 1, 2, 5], "0-2, 5"),
+            (&[3, 7, 8, 12, u32::MAX], "3, 7-8, 12, 4294967295"),
+        ] {
+            assert_eq!(number_ranges(numbers), text);
+        }
+    }
 }

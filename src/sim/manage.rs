@@ -936,15 +936,30 @@ fn state_str(state: DisplayState) -> colored::ColoredString {
     }
 }
 
-/// `sim show` (§8.6): one simulation in detail.
-pub fn show(ctx: &Ctx, name: &str, long: bool, output_dir: bool, restart_id: Option<u32>) -> Res<()> {
+/// `sim show` (§8.6): one simulation in detail; with `--restart N`, that
+/// restart of it instead of a line for each.
+pub fn show(ctx: &Ctx, name: &str, long: bool, output_dir: bool, restart: Option<u32>) -> Res<()> {
     let inst = Installation::resolve(ctx)?;
     if output_dir {
-        return print_output_dir(&inst, name, restart_id);
+        return print_output_dir(&inst, name, restart);
     }
     let machine = crate::commands::machine::resolve(ctx)?;
     let sched = Scheduler::for_machine(&machine);
-    show_one(&inst, &sched, name, long)
+    show_one(&inst, &sched, name, restart, long)
+}
+
+/// The restart that `--restart N` (`wanted`) selects among those of `scan`:
+/// N, or without the flag the active one, else the latest.
+fn chosen_restart(sim: &Simulation, scan: &restart::Scan, wanted: Option<u32>) -> Res<u32> {
+    let name = &sim.name;
+    let Some(latest) = scan.latest() else { bail!("Simulation \"{name}\" has no restarts yet") };
+    match wanted {
+        Some(n) if !scan.ids.contains(&n) => {
+            bail!("Simulation \"{name}\" has no restart {n}\nRestarts: {}", crate::commands::number_ranges(&scan.ids))
+        }
+        Some(n) => Ok(n),
+        None => Ok(scan.active_id(&sim.dir)?.unwrap_or(latest)),
+    }
 }
 
 /// How wide the row-gathering pool runs. Each row is a handful of stats and
@@ -1093,9 +1108,13 @@ pub fn list(ctx: &Ctx, long: bool, all: bool) -> Res<()> {
     Ok(())
 }
 
-fn show_one(inst: &Installation, sched: &Scheduler, name: &str, long: bool) -> Res<()> {
+fn show_one(inst: &Installation, sched: &Scheduler, name: &str, wanted: Option<u32>, long: bool) -> Res<()> {
     let sim = Simulation::locate(inst, name)?;
     let scan = restart::scan(&sim.dir)?;
+    // One restart asked for must exist and have a readable record.
+    if wanted.is_some() {
+        Restart::load(&sim.dir, chosen_restart(&sim, &scan, wanted)?)?;
+    }
     let active = scan.active_id(&sim.dir)?;
     // Load the whole chain first, so every restart's live status comes out of
     // one batched query instead of a scheduler round-trip each (§10), and the
@@ -1154,46 +1173,43 @@ fn show_one(inst: &Installation, sched: &Scheduler, name: &str, long: bool) -> R
         println!("  restarts:      none");
         return Ok(());
     }
-    println!("  restarts:");
+    if wanted.is_none() {
+        println!("  restarts:");
+    }
 
     for (&id, loaded) in scan.ids.iter().zip(&loaded) {
+        if wanted.is_some_and(|wanted| wanted != id) {
+            continue;
+        }
         let marker = if active == Some(id) { " (active)" } else { "" };
         match loaded {
             Ok(r) => {
                 let query = asked(r).then(|| statuses.get(r.meta.job()).copied());
                 let status = query.flatten();
                 let state = shown(active == Some(id), r.meta.chained_job_id.is_some(), r.meta.terminated, query);
+                // What the scheduler's answer said (a state its running
+                // pattern reads; its own word for it is not kept), and
+                // what it may mean.
+                let listed = match state {
+                    DisplayState::StillListed => ", listed as running after the restart ended",
+                    _ => "",
+                };
+                let details = if long { long_details(r, status, sched) } else { Vec::new() };
+                if wanted.is_some() {
+                    println!("  restart {id:04}{marker}:");
+                    print_restart(&sim, r, &format!("{}{listed}", state_str(state)), &details);
+                    continue;
+                }
                 let mut line = format!(
-                    "    {}{marker}: {}, job {}, queue {}, wall {}",
+                    "    {}{marker}: {}, job {}, queue {}, wall {}{listed}",
                     restart::dir_name(id),
                     state_str(state),
                     r.meta.job_id,
                     r.meta.queue,
                     r.meta.walltime.canonical(),
                 );
-                if state == DisplayState::StillListed {
-                    // What the scheduler's answer said (a state its running
-                    // pattern reads; its own word for it is not kept), and
-                    // what it may mean.
-                    line.push_str(", listed as running after the restart ended");
-                }
-                if long {
-                    if let Some(chained) = &r.meta.chained_job_id {
-                        line.push_str(&format!(", after job {chained}"));
-                    }
-                    if let Some(u) = &r.meta.universe {
-                        line.push_str(&format!(", universe {}", u.name));
-                    }
-                    if let Some(s) = status {
-                        // The raw simfactory-letter scheduler status (§10),
-                        // alongside the derived display state.
-                        line.push_str(&format!(", sched {}", s.letter()));
-                        if s == JobStatus::Running
-                            && let Ok(Some(host)) = sched.exec_host(&r.meta.job_id)
-                        {
-                            line.push_str(&format!(", host {host}"));
-                        }
-                    }
+                for (label, value) in &details {
+                    line.push_str(&format!(", {label} {value}"));
                 }
                 println!("{line}");
             }
@@ -1203,19 +1219,53 @@ fn show_one(inst: &Installation, sched: &Scheduler, name: &str, long: bool) -> R
     Ok(())
 }
 
+/// What `sim show --long` adds for restart `r`, whose job's status is
+/// `status` (`None`: not asked about, or the query failed).
+fn long_details(r: &Restart, status: Option<JobStatus>, sched: &Scheduler) -> Vec<(&'static str, String)> {
+    let mut details = Vec::new();
+    if let Some(chained) = &r.meta.chained_job_id {
+        details.push(("after job", chained.clone()));
+    }
+    if let Some(u) = &r.meta.universe {
+        details.push(("universe", u.name.clone()));
+    }
+    if let Some(s) = status {
+        // The raw simfactory-letter scheduler status (§10), alongside the
+        // derived display state.
+        details.push(("sched", s.letter().to_string()));
+        if s == JobStatus::Running
+            && let Ok(Some(host)) = sched.exec_host(&r.meta.job_id)
+        {
+            details.push(("host", host));
+        }
+    }
+    details
+}
+
+/// `sim show --restart N`: restart `r` in detail, in state `state`, with its
+/// [`long_details`].
+fn print_restart(sim: &Simulation, r: &Restart, state: &str, details: &[(&str, String)]) {
+    let line = |label: &str, value: &dyn std::fmt::Display| println!("    {:<12} {value}", format!("{label}:"));
+    let m = &r.meta;
+    line("state", &state);
+    line("directory", &r.dir.display());
+    line("job-id", &format!("{}  queue: {}  walltime: {}", m.job_id, m.queue, m.walltime.canonical()));
+    let gpus = if m.gpus_per_task > 0 { format!(", {} gpu(s)/task", m.gpus_per_task) } else { String::new() };
+    line("layout", &format!("{} node(s), {} task(s), {} cpu(s)/task{gpus}", m.nodes, m.tasks, m.cpus));
+    for (label, path) in log_sources(sim, r.id, Some(r)) {
+        line(label, &path.display());
+    }
+    for (label, value) in details {
+        line(label, value);
+    }
+}
+
 /// `sim show --output-dir`: print the active (or Nth) restart's directory.
-fn print_output_dir(inst: &Installation, name: &str, restart_id: Option<u32>) -> Res<()> {
+fn print_output_dir(inst: &Installation, name: &str, restart: Option<u32>) -> Res<()> {
     let sim = Simulation::locate(inst, name)?;
-    let id = match restart_id {
-        Some(id) => id,
-        None => match restart::active_id(&sim.dir)? {
-            Some(id) => id,
-            None => *restart::list_ids(&sim.dir)?
-                .last()
-                .ok_or_else(|| anyhow::anyhow!("Simulation \"{name}\" has no restarts yet"))?,
-        },
-    };
+    let id = chosen_restart(&sim, &restart::scan(&sim.dir)?, restart)?;
     let dir = restart::restart_dir(&sim.dir, id);
+    // An active marker can outlive its directory.
     if !dir.is_dir() {
         bail!("Restart {} does not exist", restart::dir_name(id));
     }
@@ -1223,35 +1273,52 @@ fn print_output_dir(inst: &Installation, name: &str, restart_id: Option<u32>) ->
     Ok(())
 }
 
-/// `sim log`: print the tail of the active/latest restart's stdout/stderr
-/// (paths from the frozen `@STDOUT_FILE@`/`@STDERR_FILE@` vars when present).
-/// Per `mode`, keep streaming newly-appended bytes until Ctrl-C.
-pub fn log_cmd(ctx: &Ctx, name: &str, mode: crate::tail::FollowMode) -> Res<()> {
+/// Where restart `id`'s stdout and stderr are: the paths frozen in its
+/// `@STDOUT_FILE@`/`@STDERR_FILE@` vars when it has a record (`r`) with
+/// them, else `<sim>.{out,err}` in its directory.
+fn log_sources(sim: &Simulation, id: u32, r: Option<&Restart>) -> [(&'static str, PathBuf); 2] {
+    let path = |var: &str, ext: &str| match r.and_then(|r| r.meta.vars.get(var)) {
+        Some(toml::Value::String(s)) => PathBuf::from(s),
+        _ => restart::restart_dir(&sim.dir, id).join(format!("{}.{ext}", sim.name)),
+    };
+    [("stdout", path("STDOUT_FILE", "out")), ("stderr", path("STDERR_FILE", "err"))]
+}
+
+/// What tells whether restart `r` of `sim` is over (`sim log`). A foreground
+/// run has no job: its `running.lock` alone says whether it runs. After its
+/// end only the newest ended restart's job is asked about ([`asks_after_end`]).
+fn run_record<'a>(sim: &'a Simulation, r: &'a Restart) -> Res<crate::tail::RunRecord<'a>> {
+    let newest = r.meta.terminated && newest_ended(sim, &restart::list_ids(&sim.dir)?) == Some(r.id);
+    Ok(crate::tail::RunRecord {
+        started: r.meta.started.is_some(),
+        recorded_end: r.meta.terminated,
+        job: (!r.meta.foreground && r.meta.job_id != NO_JOB_ID).then(|| r.meta.job()),
+        machine: &sim.meta.machine,
+        requeue_end: r.meta.requeue_end().filter(|_| newest),
+        running_lock: r.running_lock_path(),
+        heartbeat: r.heartbeat_path(),
+    })
+}
+
+/// `sim log`: print the tail of a restart's stdout/stderr ([`log_sources`]),
+/// by default the active one's, else the latest's; per `mode`, follow it.
+/// One whose record cannot be read is still that restart: its output is
+/// looked for where it is by default, never in an older one.
+pub fn log_cmd(ctx: &Ctx, name: &str, restart: Option<u32>, mode: crate::tail::FollowMode) -> Res<()> {
     let inst = Installation::resolve(ctx)?;
     let sim = Simulation::locate(&inst, name)?;
-    let id = restart::active_id(&sim.dir)?
-        .or(restart::list_ids(&sim.dir)?.last().copied());
-    let Some(id) = id else {
-        bail!("Simulation \"{name}\" has no restarts yet");
-    };
-    let rdir = restart::restart_dir(&sim.dir, id);
-
-    let (mut out, mut err) = (
-        rdir.join(format!("{name}.out")),
-        rdir.join(format!("{name}.err")),
-    );
-    if let Ok(r) = Restart::load(&sim.dir, id) {
-        if let Some(toml::Value::String(s)) = r.meta.vars.get("STDOUT_FILE") {
-            out = PathBuf::from(s);
-        }
-        if let Some(toml::Value::String(s)) = r.meta.vars.get("STDERR_FILE") {
-            err = PathBuf::from(s);
-        }
-    }
-
-    let sources = [("stdout", out), ("stderr", err)];
+    let id = chosen_restart(&sim, &restart::scan(&sim.dir)?, restart)?;
     let subject = format!("{} {}", name.bold(), restart::dir_name(id));
-    crate::tail::tail_log(&sources, mode, &subject)
+    let r = Restart::load(&sim.dir, id);
+    let sources = log_sources(&sim, id, r.as_ref().ok());
+    if let Err(e) = &r {
+        crate::tail::note_unreadable_record(&subject, e, &sources);
+    }
+    let machine = crate::commands::machine::LogMachine::new(ctx);
+    crate::tail::tail_log(&sources, mode, &subject, || {
+        let r = Restart::load(&sim.dir, id).map_err(|_| anyhow::anyhow!("its record cannot be read"))?;
+        run_record(&sim, &r)?.look(|| machine.scheduler())
+    })
 }
 
 #[cfg(test)]

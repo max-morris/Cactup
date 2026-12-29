@@ -124,8 +124,9 @@ There's no separate build log file to go hunting for — `build.out`/
 `build.err` are always at a predictable path, and `cactup build log`
 (covered in [Monitoring & Logs](monitoring.html)) reads them for you without
 you needing to know the attempt number. The highest-numbered attempt is
-always the one that matters: the in-progress one if a build is currently
-running or queued, the most recent result otherwise.
+the one shown by default: the in-progress one if a build is currently
+running or queued, the most recent result otherwise. `--attempt N` picks an
+earlier one.
 
 The build attempt's own record — not the scheduler's job exit status — is
 what determines success or failure. A batch job can "succeed" (exit 0)

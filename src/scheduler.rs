@@ -689,6 +689,12 @@ impl<'m> Scheduler<'m> {
         self.job_ids() == JobIds::Scheduler
     }
 
+    /// Whether a job of a record made for machine `record_machine` is one of
+    /// this scheduler's, not another cluster's that shares the home.
+    pub fn serves(&self, record_machine: &str) -> bool {
+        self.machine.is_none_or(|machine| machine == record_machine)
+    }
+
     /// Whether a job of a record made for machine `record_machine`, whose
     /// record ended at `ended_at`, is still asked about: where a batch
     /// scheduler may requeue it ([`Self::may_requeue`]), only for a record of
@@ -699,7 +705,7 @@ impl<'m> Scheduler<'m> {
     /// and a record with no end time is taken as ended too.
     pub fn asks_after_end(&self, record_machine: &str, ended_at: Option<DateTime<Utc>>) -> bool {
         self.may_requeue()
-            && self.machine.is_none_or(|machine| machine == record_machine)
+            && self.serves(record_machine)
             && ended_at.is_some_and(|ended| Utc::now() - ended < REQUEUE_WINDOW)
     }
 
