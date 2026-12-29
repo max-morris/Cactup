@@ -10,6 +10,8 @@ description = "How cactup decides which machine it is on, and how to make your m
 - `hostname.regexp` — a single regular expression, matched against the hostname. Fast (evaluated inside cactup, no Python), and enough for almost every cluster.
 - `discover.py` — a Python 3 script with an `is_machine(hostname)` function, for the rare site where the hostname alone cannot tell.
 
+The hostname is the one given with `--hostname`, else the text in `~/.hostname`, else the name that the system gives the host.
+
 If both exist, the regexp is tried first and `discover.py` runs only when the regexp does not match. A machine with neither file is never auto-detected; select it with `--machine`.
 
 ## Discovery process

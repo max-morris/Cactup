@@ -1,5 +1,5 @@
 site_title = "cactup"
-tagline = "Install & manage the Einstein Toolkit"
+tagline = "Install & manage Cactus"
 repo_url = "https://github.com/max-morris/Cactup"
 
 [[sections]]

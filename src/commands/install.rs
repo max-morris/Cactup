@@ -1,4 +1,4 @@
-//! `cactup install` — install an Einstein Toolkit release.
+//! `cactup install` — install a Cactus release, stack, or thornlist.
 
 use super::{machine, p2s, prompt_with_default, Ctx};
 use crate::args::InstallArgs;

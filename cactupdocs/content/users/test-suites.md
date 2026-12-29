@@ -1,11 +1,11 @@
 +++
 title = "Test Suites"
-description = "Run the Einstein Toolkit thorn test suites to validate your builds"
+description = "Run the test suites of the thorns to validate your builds"
 +++
 
 # Test Suites
 
-The Einstein Toolkit includes comprehensive test suites for each thorn (module). Use cactup to run these tests to validate your config builds before production simulations.
+Many Cactus thorns (modules) come with a test suite; those of the Einstein Toolkit are comprehensive. Use cactup to run these tests to validate your config builds before production simulations.
 
 ## Running tests interactively
 
@@ -22,11 +22,11 @@ This executes interactively in the foreground.
 Run only specific tests:
 
 ```sh
-cactup test run TestArrangement   # All tests in an arrangement
-cactup test run McLachlan/ML_BSSN # All tests in a thorn
-cactup test run ML_BSSN           # The same thorn, without its arrangement
-cactup test run some-test-name    # A specific test
-cactup test run ML_BSSN/some-test # A specific test of one thorn
+cactup test run TestArrangement        # All tests in an arrangement
+cactup test run McLachlan/ML_BSSN_Test # All tests in a thorn
+cactup test run ML_BSSN_Test           # The same thorn, without its arrangement
+cactup test run some-test-name         # A specific test
+cactup test run ML_BSSN_Test/some-test # A specific test of one thorn
 ```
 
 Where a name is both an arrangement and a thorn (CarpetX, for one), the bare
@@ -35,7 +35,7 @@ name selects the whole arrangement; write `CarpetX/CarpetX` for just the thorn.
 Combine multiple selections:
 
 ```sh
-cactup test run McLachlan/ML_BSSN TestArrangement another-test
+cactup test run McLachlan/ML_BSSN_Test TestArrangement another-test
 ```
 
 If no tests are specified, all tests in the suite run.
@@ -86,6 +86,13 @@ cactup test submit -n 1 -w 1:00:00   # 1 node, 1 hour
 ```
 
 Pass `--config` and `--universe` like with `test run`.
+
+A test run has the name of its config. Testing the config again adds a set of
+results to it (`results-0000`, `results-0001`, and so on). `--overwrite` writes
+over the newest set instead. `--force` stands for `--force-queue`,
+`--ignore-machine`, and `--overwrite`, and **it stops a job of that test run that
+is still in the queue**. A test run that is running is refused all the same:
+stop it first with `cactup test stop`.
 
 ## Topology and resource control
 
@@ -151,7 +158,7 @@ Output structure is similar to simulations:
 test-home/
   mytest/
     results-0000/           # Test results directory
-    results-0001/           # If the test was restarted
+    results-0001/           # The next run with the same config
 ```
 
 ## Debugging test failures
@@ -266,7 +273,7 @@ cactup test delete mytest --purge
 
 ## Cleaning in-tree test output
 
-The Einstein Toolkit's test harness may leave output in the Cactus source tree (`TEST/` and `configs/<cfg>/TEST`). cactup redirects test output to `test-home`, but to clean up any old in-tree files:
+Cactus's test harness may leave output in the Cactus source tree (`TEST/` and `configs/<cfg>/TEST`). cactup redirects test output to `test-home`, but to clean up any old in-tree files:
 
 ```sh
 cactup test clean
@@ -313,7 +320,7 @@ cactup test run --config optimized
 ### Test a specific thorn
 
 ```sh
-cactup test run McLachlan/ML_BSSN
+cactup test run McLachlan/ML_BSSN_Test
 ```
 
 ### Test on multiple nodes with GPU (submit to queue)

@@ -39,7 +39,7 @@ All are `serde::Serialize`.
 
 ```toml
 site_title = "cactup"
-tagline    = "Install & manage the Einstein Toolkit"
+tagline    = "Install & manage Cactus"
 repo_url   = "https://github.com/..."   # optional; shown in header/footer
 
 [[sections]]

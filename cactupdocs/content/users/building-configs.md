@@ -16,7 +16,7 @@ cactup build myconfig
 ```
 
 This creates a config named `myconfig` using:
-- The active Einstein Toolkit installation
+- The active installation
 - The machine's default flavor
 - Default compiler flags: **optimized** (optimization is the one build flag that is on by default), no debugging, no profiling
 
@@ -812,12 +812,15 @@ makes going back to an older version of a thorn cheap. Three commands look
 after it:
 
 ```sh
-cactup cache stats                                  # what it holds, and how recently it was used
+cactup cache stats                                  # what it holds, how recently it was used, leftovers of interrupted builds
 cactup cache gc --unused-for 60d                    # remove what no build has used in 60 days
 cactup cache gc --unused-for 30d --to-size 200G     # ... then the least recently used, down to 200 GB
 cactup cache gc --unused-for 30d --dry-run          # say what would go, remove nothing
 cactup cache verify                                 # read every object, remove damaged ones
 ```
+
+An age is a number and `h` (hours), `d` (days), `w` (weeks), `m` (months of 30
+days), or `y` (years). `--unused-for` and `--to-size` each work alone, too.
 
 Each build that is served from the cache notes which objects it used, so
 `cactup cache gc` removes what is really unused. To be told when the cache

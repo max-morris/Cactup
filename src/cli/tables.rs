@@ -23,20 +23,20 @@ pub const COMMON: &[(&[&str], &[&str])] = &[
 ];
 
 /// The usage lines of a command with subcommands. Without an entry:
-/// `cactup … <verb> [arguments] [options]`. A command that also works without
+/// `cactup … <VERB> [ARGUMENTS] [OPTIONS]`. A command that also works without
 /// a verb needs one.
 pub const USAGE: &[(&[&str], &[&str])] = &[
-    (&[], &["cactup <subject> <verb> [name] [options]", "cactup <command> [arguments] [options]"]),
-    (&["build"], &["cactup build [config] [options]", "cactup build <verb> [config] [options]"]),
+    (&[], &["cactup <SUBJECT> <VERB> [NAME] [OPTIONS]", "cactup <COMMAND> [ARGUMENTS] [OPTIONS]"]),
+    (&["build"], &["cactup build [CONFIG] [OPTIONS]", "cactup build <VERB> [CONFIG] [OPTIONS]"]),
     (
         &["claims", "override"],
-        &["cactup claims override <verb> [arguments] [options]", "cactup claims override --remove <key>"],
+        &["cactup claims override <VERB> [ARGUMENTS] [OPTIONS]", "cactup claims override --remove <KEY>"],
     ),
-    (&["config"], &["cactup config <verb> [config] [options]"]),
-    (&["inst"], &["cactup inst <verb> [name] [options]"]),
-    (&["knob"], &["cactup knob [name] [value] [options]", "cactup knob <verb> <name>"]),
-    (&["machine"], &["cactup machine <verb> [machine] [options]"]),
-    (&["sim"], &["cactup sim <verb> [simulation] [options]"]),
+    (&["config"], &["cactup config <VERB> [CONFIG] [OPTIONS]"]),
+    (&["inst"], &["cactup inst <VERB> [NAME] [OPTIONS]"]),
+    (&["knob"], &["cactup knob [NAME] [VALUE] [OPTIONS]", "cactup knob <VERB> <NAME>"]),
+    (&["machine"], &["cactup machine <VERB> [MACHINE] [OPTIONS]"]),
+    (&["sim"], &["cactup sim <VERB> [SIM] [OPTIONS]"]),
 ];
 
 /// Examples as (command line, what it does).
@@ -120,6 +120,8 @@ pub const HIDDEN: &[(&[&str], &[&str])] = &[
     (&["sim", "run"], &["allocation", "mail", "mail_type", "job_name", "out", "err"]),
     // Nothing ends a test suite at its walltime but the scheduler.
     (&["test", "run"], &["allocation", "mail", "mail_type", "job_name", "wall_time", "out", "err"]),
+    // It cancels the job either way.
+    (&["test", "stop"], &["force"]),
 ];
 
 /// The global options in the help of every command: each one reads knobs.
@@ -237,6 +239,6 @@ pub fn entry<T: ?Sized>(
 pub fn usage(path: &[String]) -> Vec<String> {
     match entry(USAGE, path) {
         Some(lines) => lines.iter().map(|line| (*line).to_owned()).collect(),
-        None => vec![format!("cactup {} <verb> [arguments] [options]", path.join(" "))],
+        None => vec![format!("cactup {} <VERB> [ARGUMENTS] [OPTIONS]", path.join(" "))],
     }
 }

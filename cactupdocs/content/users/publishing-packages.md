@@ -189,3 +189,15 @@ cactup stack init --publish --version 1.0.0
 which writes nothing and uploads the `cactarium-stack.toml` found there
 (and its thornlist) as `owner/name@1.0.0`, the owner being the first in its
 `owners` unless `--owner` names another.
+
+A definition written by hand can be published from anywhere:
+
+```sh
+cactup stack publish mine/cactarium-stack.toml owner/name --version 1.0.0 \
+    --thornlist mine/mine.th
+```
+
+Give `--thornlist` when the definition names one (`thornlist = "mine.th"`):
+the whole list of a stack that extends no other, or the sections added to
+the stacks that it extends. `stack init --publish` finds that file by
+itself.

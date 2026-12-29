@@ -1,4 +1,4 @@
-//! Canonical walltime handling (spec §8.5): grammar `(DD-)?HH:MM:SS`, stored
+//! Canonical walltime handling (spec §8.5): grammar `[D-]H:M:S`, stored
 //! internally as a total number of seconds. All comparisons (queue ceilings)
 //! and the chaining division operate on this seconds value.
 
@@ -37,23 +37,23 @@ impl serde::Serialize for Walltime {
 
 fn parse_field(s: &str, what: &str, original: &str) -> Res<u64> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-        bail!("Invalid walltime '{original}': {what} is not a number (expected (DD-)?HH:MM:SS)");
+        bail!("Invalid walltime '{original}': {what} is not a number (expected [D-]H:M:S)");
     }
     Ok(s.parse::<u64>()?)
 }
 
 impl Walltime {
-    /// Parse the grammar `(DD-)?HH:MM:SS`, allowing leading (more-significant)
-    /// fields to be elided when they would be zero: `SS`, `MM:SS`, and
-    /// `HH:MM:SS` are all accepted, so `10:00` is 10 minutes and `90` is 90
-    /// seconds. A `DD-` day prefix still requires the full `HH:MM:SS`. The
+    /// Parse the grammar `[D-]H:M:S`, allowing leading (more-significant)
+    /// fields to be elided when they would be zero: `S`, `M:S`, and `H:M:S`
+    /// are all accepted, so `10:00` is 10 minutes and `90` is 90 seconds. A
+    /// `D-` day prefix still requires the full `H:M:S`. The
     /// most-significant present field may overflow its usual bound (`72:00:00`
     /// is 72 hours, `90:00` is 90 minutes); trailing fields are always `< 60`,
-    /// and `HH` must be `< 24` when a `DD-` prefix is present.
+    /// and `H` must be `< 24` when a `D-` prefix is present.
     pub fn parse(s: &str) -> Res<Walltime> {
         let trimmed = s.trim();
         let (days, rest, has_day_prefix) = match trimmed.split_once('-') {
-            Some((d, rest)) => (parse_field(d, "the DD day prefix", s)?, rest, true),
+            Some((d, rest)) => (parse_field(d, "D", s)?, rest, true),
             None => (0, trimmed, false),
         };
 
@@ -61,26 +61,26 @@ impl Walltime {
         // Elided leading fields default to zero; the trailing field is always SS.
         let (hh, mm, ss) = match fields.as_slice() {
             [hh, mm, ss] => (
-                parse_field(hh, "the HH field", s)?,
-                parse_field(mm, "the MM field", s)?,
-                parse_field(ss, "the SS field", s)?,
+                parse_field(hh, "H", s)?,
+                parse_field(mm, "M", s)?,
+                parse_field(ss, "S", s)?,
             ),
             [mm, ss] if !has_day_prefix => {
-                (0, parse_field(mm, "the MM field", s)?, parse_field(ss, "the SS field", s)?)
+                (0, parse_field(mm, "M", s)?, parse_field(ss, "S", s)?)
             }
-            [ss] if !has_day_prefix => (0, 0, parse_field(ss, "the SS field", s)?),
-            _ => bail!("Invalid walltime '{s}': expected (DD-)?HH:MM:SS"),
+            [ss] if !has_day_prefix => (0, 0, parse_field(ss, "S", s)?),
+            _ => bail!("Invalid walltime '{s}': expected [D-]H:M:S"),
         };
 
         if has_day_prefix && hh > 23 {
-            bail!("Invalid walltime '{s}': HH must be < 24 when a DD- day prefix is present");
+            bail!("Invalid walltime '{s}': H must be < 24 after a day prefix");
         }
         // Trailing fields are bounded; the most-significant present field may
         // overflow (it absorbs the elided components' magnitude).
         let ss_bounded = fields.len() >= 2;
         let mm_bounded = fields.len() >= 3;
         if (mm_bounded && mm > 59) || (ss_bounded && ss > 59) {
-            bail!("Invalid walltime '{s}': trailing MM/SS fields must be < 60");
+            bail!("Invalid walltime '{s}': only the first field may exceed 59");
         }
 
         Ok(Walltime(days * 86400 + hh * 3600 + mm * 60 + ss))
@@ -165,6 +165,16 @@ mod tests {
         for bad in ["", ":00", "1:2:3:4", "aa:00:00", "1:60:00", "1:00:60", "10:60", "1-25:00:00", "-1:00:00", "1-", "3-30:00", "3-90"] {
             assert!(Walltime::parse(bad).is_err(), "should reject {bad:?}");
         }
+    }
+
+    /// The errors and the help write the format alike.
+    #[test]
+    fn errors_name_the_format_of_the_help() {
+        let error = |s: &str| Walltime::parse(s).unwrap_err().to_string();
+        assert_eq!(error("aa:00:00"), "Invalid walltime 'aa:00:00': H is not a number (expected [D-]H:M:S)");
+        assert_eq!(error("3-90"), "Invalid walltime '3-90': expected [D-]H:M:S");
+        assert_eq!(error("1-25:00:00"), "Invalid walltime '1-25:00:00': H must be < 24 after a day prefix");
+        assert_eq!(error("10:60"), "Invalid walltime '10:60': only the first field may exceed 59");
     }
 
     #[test]

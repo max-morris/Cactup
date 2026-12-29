@@ -1,4 +1,4 @@
-//! `cactup list` — list Einstein Toolkit installations on this machine.
+//! `cactup list` — list the Cactus installations on this machine.
 
 use super::Ctx;
 use crate::Res;

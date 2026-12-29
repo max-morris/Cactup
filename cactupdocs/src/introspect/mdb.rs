@@ -471,7 +471,7 @@ fn describe_type(ty: &Type) -> String {
                 Some("String") => "string".to_string(),
                 Some("bool") => "boolean".to_string(),
                 Some("u32") | Some("u64") | Some("i32") | Some("i64") => "integer".to_string(),
-                Some("Walltime") => "walltime (DD-HH:MM:SS)".to_string(),
+                Some("Walltime") => "walltime ([D-]H:M:S)".to_string(),
                 Some("PathBuf") => "path".to_string(),
                 Some(name) => format!("table ({})", name),
                 None => "unknown".to_string(),

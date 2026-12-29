@@ -170,15 +170,14 @@ fn help_fits_the_terminal() {
         for flag in ["-h", "--help"] {
             for width in [100, 80] {
                 let help = outcome_at(width, &format!("{path} {flag}")).to_string();
-                // clap does not break the usage lines that it writes.
-                for line in help.lines().filter(|l| width == 100 || !l.starts_with("Usage: ")) {
+                for line in help.lines() {
                     assert!(line.chars().count() <= width, "`{path} {flag}` at {width}: {line}");
                 }
             }
         }
     }
     let help = outcome_at(40, "-h").to_string();
-    let line = help.lines().position(|l| l == "  inst <verb>").unwrap_or_else(|| panic!("{help}"));
+    let line = help.lines().position(|l| l == "  inst <VERB>").unwrap_or_else(|| panic!("{help}"));
     assert_eq!(help.lines().nth(line + 1), Some("          Manage installations"), "{help}");
     let line = help.lines().position(|l| l == "  -v, --verbose").unwrap_or_else(|| panic!("{help}"));
     assert_eq!(help.lines().nth(line + 1), Some("          Show more detail"), "{help}");
@@ -227,15 +226,128 @@ fn every_way_to_help_shows_the_page() {
 fn usage_errors_name_the_right_usage() {
     let error = output("sim submti");
     assert!(error.contains("'submit'"), "{error}");
-    assert!(error.contains("Usage: cactup sim <verb> [simulation] [options]\n"), "{error}");
+    assert!(error.contains("Usage: cactup sim <VERB> [SIM] [OPTIONS]\n"), "{error}");
     let error = output("instal");
     assert!(error.contains("'install'"), "{error}");
-    let usage = "Usage: cactup <subject> <verb> [name] [options]\n       cactup <command> [arguments] [options]\n";
+    let usage = "Usage: cactup <SUBJECT> <VERB> [NAME] [OPTIONS]\n       cactup <COMMAND> [ARGUMENTS] [OPTIONS]\n";
     assert!(error.contains(usage), "{error}");
     let error = output("cache --bogus");
-    assert!(error.contains("Usage: cactup cache <verb> [arguments] [options]\n"), "{error}");
+    assert!(error.contains("Usage: cactup cache <VERB> [ARGUMENTS] [OPTIONS]\n"), "{error}");
     let error = output("sim submit --bogus");
-    assert!(error.contains("Usage: cactup sim submit "), "{error}");
+    assert!(error.contains("Usage: cactup sim submit [SIM] [PARFILE] [OPTIONS]\n"), "{error}");
+}
+
+/// The page of a verb puts its names before the options, as the page above
+/// it does, and what it requires beside them.
+#[test]
+fn verb_usage_puts_names_first() {
+    let usage = |line: &str| {
+        let help = output(line);
+        // A long one goes on below, up to the empty line.
+        let usage = help.lines().skip_while(|l| !l.starts_with("Usage: ")).take_while(|l| !l.is_empty());
+        usage.map(|l| l.trim_start_matches("Usage: ").trim()).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(usage("sim create -h"), "cactup sim create <SIM> <PARFILE> [OPTIONS]");
+    assert_eq!(usage("add -h"), "cactup add <PACKAGE>... [OPTIONS]");
+    assert_eq!(usage("sim list -h"), "cactup sim list [OPTIONS]");
+    assert_eq!(usage("stack publish -h"), "cactup stack publish <FILE> <OWNER/NAME> --version <VERSION> [OPTIONS]");
+    for path in commands().iter().filter(|p| !defined(p).has_subcommands()) {
+        let usage = usage(&format!("{path} -h"));
+        assert!(usage.starts_with(&format!("cactup {path} ")), "{usage}");
+        assert_eq!(usage.matches("[OPTIONS]").count(), 1, "{usage}");
+        assert!(usage.ends_with(" [OPTIONS]"), "{usage}");
+    }
+    let narrow = outcome_at(50, "stack publish -h").to_string();
+    assert!(narrow.contains("Usage: cactup stack publish <FILE> <OWNER/NAME>\n       --version <VERSION> [OPTIONS]\n"), "{narrow}");
+}
+
+/// `--silent` is not yet written by these rules.
+const NOT_YET: &str = "silent";
+
+/// The rules for help texts (spec §3, "Help"): an option says what it does in
+/// one line of a page 100 columns wide, and what follows from it is in the
+/// documentation. So `--help` has nothing to add to `-h`.
+#[test]
+fn help_is_terse() {
+    let mut wrong = Vec::new();
+    for path in commands() {
+        let mut command = defined(&path);
+        command.build();
+        if let Some(about) = command.get_long_about().map(ToString::to_string) {
+            let lines = about.lines().skip(2).count();
+            if lines > 8 || about.contains(['{', '}', '§']) {
+                wrong.push(format!("`{path}`: {lines} lines: {about}"));
+            }
+        }
+        if command.get_about().is_some_and(|a| a.to_string().contains("Einstein Toolkit")) && path != "releases" {
+            wrong.push(format!("`{path}` names the Einstein Toolkit"));
+        }
+        let help = output(&format!("{path} -h"));
+        if !command.get_arguments().any(|a| a.get_id() == NOT_YET) && help != output(&format!("{path} --help")) {
+            wrong.push(format!("`{path}`: --help is not the page of -h"));
+        }
+        let at: Vec<String> = path.split_whitespace().map(str::to_owned).collect();
+        let hidden = entry(tables::HIDDEN, &at).unwrap_or_default();
+        let own = |a: &&Arg| !hidden.contains(&a.get_id().as_str()) && !["help", "version"].contains(&a.get_id().as_str());
+        // The room for the texts beside the widest option of its section, as
+        // clap counts it, and how many of them are too long for it: one of them
+        // spreads the whole section over two lines each.
+        let width = |arg: &Arg| arg.get_help().map_or(0, |h| h.to_string().chars().count());
+        let room = |arg: &Arg| {
+            let shown = command.get_arguments().filter(|a| !a.is_hide_set() && !hidden.contains(&a.get_id().as_str()));
+            let same = |a: &&Arg| (a.get_help_heading(), a.is_positional()) == (arg.get_help_heading(), arg.is_positional());
+            let section: Vec<&Arg> = shown.filter(same).collect();
+            let widest = section.iter().map(|a| a.to_string().len() + if a.is_positional() { 0 } else { 4 }).max();
+            let room = 100 - widest.unwrap_or_default() - 8;
+            (room, section.iter().filter(|a| width(a) > room).count())
+        };
+        for arg in command.get_arguments().filter(|a| !a.is_hide_set()).filter(own) {
+            let mut fault = |what: &str| wrong.push(format!("`{path}`, {arg}: {what}"));
+            let Some(text) = arg.get_help().map(ToString::to_string) else {
+                fault("no help");
+                continue;
+            };
+            let id = arg.get_id().as_str();
+            let (room, too_long) = room(arg);
+            let alone = help.lines().any(|l| l.contains(&arg.to_string()) && l.ends_with(&format!("  {text}")));
+            if !alone && (width(arg) > room || too_long == 0) {
+                fault(&format!("not one line of the page ({} columns, {room} available): {text}", width(arg)));
+            }
+            if id != NOT_YET && (arg.get_long_help().is_some() || text.ends_with('.')) {
+                fault("a second paragraph, or a final period");
+            }
+            if text.contains(['{', '}', '§']) || (text.contains("Einstein Toolkit") && id != "manifest_url") {
+                fault(&text);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What stands for a value is in capitals on every page, never a field's name.
+#[test]
+fn placeholders_are_in_capitals() {
+    for path in commands() {
+        let mut command = defined(&path);
+        command.build();
+        for arg in command.get_arguments().filter(|a| !a.is_hide_set() && a.get_action().takes_values()) {
+            for name in arg.get_value_names().unwrap_or_default() {
+                let first = name.trim_start_matches('[').chars().next();
+                assert!(first.is_some_and(char::is_uppercase) && !name.contains('_'), "`{path}`: {arg}");
+            }
+            // The usage lines spell an argument as clap does.
+            if arg.is_positional() {
+                assert_eq!(in_usage(arg), arg.to_string(), "`{path}`");
+            }
+        }
+    }
+    for (path, _) in parents() {
+        for line in tables::usage(&path) {
+            for word in line.split(' ').filter(|w| w.starts_with(['<', '['])) {
+                assert_eq!(word, word.to_uppercase(), "{line}");
+            }
+        }
+    }
 }
 
 /// The options that `help` lists, by long name: the command's own, and those
@@ -366,18 +478,17 @@ fn own_options_are_hidden_only_where_the_table_says() {
 fn hidden_flags_still_parse() {
     let all = "--verbose --installation I --machine M --hostname H --mdb-path P --manifest-url U --trace \
                --risky-allow-untrusted-artifacts --no-validate-certs --knob a=b";
+    let needed = |command: &Command| {
+        let needed = command.get_arguments().filter(|a| a.is_required_set());
+        needed.map(|a| a.get_long().map_or("x".to_owned(), |long| format!("--{long} x"))).collect::<Vec<_>>().join(" ")
+    };
     for path in commands().iter().filter(|p| !p.is_empty()) {
         let command = defined(path);
         // `claims override` prints its help when nothing follows it.
         if !acts(&command) || command.is_arg_required_else_help_set() {
             continue;
         }
-        let needed: Vec<String> = command
-            .get_arguments()
-            .filter(|a| a.is_required_set())
-            .map(|a| a.get_long().map_or("x".to_owned(), |long| format!("--{long} x")))
-            .collect();
-        let needed = needed.join(" ");
+        let needed = needed(&command);
         for line in [format!("{path} {needed} {all}"), format!("{all} {path} {needed}")] {
             let words = std::iter::once("cactup").chain(line.split_whitespace()).map(OsString::from);
             let globals = try_parse_from(words).unwrap_or_else(|e| panic!("`{line}`: {e}")).globals;
@@ -396,8 +507,10 @@ fn hidden_flags_still_parse() {
         let command = defined(&path.join(" "));
         for id in *ids {
             let arg = command.get_arguments().find(|a| a.get_id() == id).unwrap();
-            let mut words = [&["cactup"], *path].concat();
             let long = format!("--{}", arg.get_long().unwrap());
+            let needed = needed(&command);
+            let mut words = [&["cactup"], *path].concat();
+            words.extend(needed.split_whitespace());
             words.push(&long);
             if arg.get_action().takes_values() {
                 words.push(if *id == "wall_time" { "1:00:00" } else { "1" });

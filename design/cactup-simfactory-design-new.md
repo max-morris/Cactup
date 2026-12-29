@@ -770,23 +770,36 @@ Most simulation/config commands operate on the **active installation** and its
 **active config** unless overridden. `config`/`sim` commands fail fast if no
 installation is active.
 
-**Help.** The grammar is `cactup <subject> <verb> [name] [options]`, beside
+**Help.** The grammar is `cactup <SUBJECT> <VERB> [NAME] [OPTIONS]`, beside
 plain commands (`install`, `import`, `show`, …). Every command with subcommands
 gets a help page of cactup's own, written by `src/cli/mod.rs` over the clap
 tree: usage lines, examples, "Common commands", and "Other commands"
 (alphabetical in each), arguments, options, and the global options under a
-heading of their own. A row says `<verb>` after a command that needs one and
-`[verb]` after one that also works alone (`build`, `knob`). Which commands are
+heading of their own. A row says `<VERB>` after a command that needs one and
+`[VERB]` after one that also works alone (`build`, `knob`). Which commands are
 common, the usage lines, and the examples are the tables of `src/cli/tables.rs`;
 everything else comes from the clap definitions, so a new command appears under
 "Other commands" with no entry anywhere. A command without an entry in the
 common table has one list, "Commands". `-h`, `--help`, `cactup help X`, and a bare
-command that needs a verb show the same page (`--help` with the long texts of
-the clap definitions). It is laid out for the width of
+command that needs a verb show the same page. The usage line of every other
+command is made there too, from its arguments: names first, then required
+options, then `[OPTIONS]` (clap has the options first). Placeholders are in
+capitals on every page. A page is laid out for the width of
 the terminal, at most 100 columns, and 100 when there is none. The
 documentation generator reads the same tables. The layout runs on every start,
 compute nodes included, and does no I/O beyond asking for that width (D11).
 What parses is defined by `src/args.rs` alone.
+
+**What the help says.** The help of an option is one line of a page 100 columns
+wide, without a final period, and there is no second paragraph. It says what the
+option does, and names a real danger (`--no-validate-certs`: insecure;
+`--in-place`: replaces the thornlist; `-f` of a start: replaces the simulation).
+Defaults that take a formula, reasons, what an option implies, and what a server
+does are in the user docs, never only in the help. A command may add up to eight
+lines to its first one, for what a reader needs before typing it. "Cactus" is
+what cactup installs; "Einstein Toolkit" is that one distribution, named for its
+releases (`releases`, `--manifest-url`). A test (`help_is_terse`) holds all help
+to this. Not yet: the texts of `--silent`.
 
 **Options where they act.** A command shows an option only where its own work
 reads it. `tables::GLOBALS` has a row for every command that does something,
@@ -798,17 +811,17 @@ nothing: an alias may give it with every command (`--no-validate-certs` holds
 for every connection of any command, updates included, shown or not).
 `tables::HIDDEN` names a command's own options that do nothing there, or next to
 nothing: the job options and `--block` of `build run`, `-o` and `-e` of `build`
-and `build submit`, `--virtual-executable` of `build submit`, `-a`, `-m`, `-M`,
-`-J`, `-o`, and `-e` of `sim run` and `test run`, and `-w` of `test run`. They
-still parse. `-J` still sets `@JOB_NAME@` and `-w` `@WALLTIME@` (§8.5), and
-`-a`, `-m`, and `-M` their knobs (§5.1); a job option that a foreground command
-ignores gets one line, `Warning: ignored in the foreground: --queue, --nodes`,
-and `-o` or `-e` of any build `Warning: ignored by builds: --out, --err` (§7.9,
-§8.5); `--block` is refused on `build run`, `--virtual-executable` on `build
-submit` (§7.9). The options that only a job script gives
-(`--config-dir`/`--attempt-id`, `--sim-dir`/`--restart-id` of `sim run`,
-`--test-dir`/`--results-id`) are hidden with `hide = true`, and those runs print
-no warning.
+and `build submit`, `--virtual-executable` of `build submit`, `-f` of `test
+stop`, `-a`, `-m`, `-M`, `-J`, `-o`, and `-e` of `sim run` and `test run`, and
+`-w` of `test run`. They still parse. `-J` still sets `@JOB_NAME@` and `-w`
+`@WALLTIME@` (§8.5), and `-a`, `-m`, and `-M` their knobs (§5.1); a job option
+that a foreground command ignores gets one line, `Warning: ignored in the
+foreground: --queue, --nodes`, and `-o` or `-e` of any build `Warning: ignored
+by builds: --out, --err` (§7.9, §8.5); `--block` is refused on `build run`,
+`--virtual-executable` on `build submit` (§7.9). The options that only a job
+script gives (`--config-dir`/`--attempt-id`, `--sim-dir`/`--restart-id` of `sim
+run`, `--test-dir`/`--results-id`) are hidden with `hide = true`, and those runs
+print no warning.
 
 `main` parses through `cli::parse`, never `Args::parse`. The tests of
 `src/cli` hold the tables to the tree, parse every example and every cactup
@@ -1282,7 +1295,7 @@ TOML port of simfactory's `mdb/machines/<name>.ini` (`simfactory-docs.txt` §8).
   `365-00:00:00` (one year). Both keys share the same kebab name `max-walltime`
   and are disambiguated purely by **table scope** (`[queues.<q>]` vs
   `[scheduler]`), not by spelling. Both use the canonical walltime form defined
-  in §8.5 — `(DD-)?HH:MM:SS` — parsed to an integer number of seconds internally,
+  in §8.5 — `[D-]H:M:S` — parsed to an integer number of seconds internally,
   so comparisons and the chaining division are unit-consistent regardless of how
   the value was written.
 - Hardware/capacity keys **stripped to what submit/run scripts actually
@@ -2892,7 +2905,7 @@ flags exactly** — this is the primary divergence from simfactory's names.
 `QUEUE` (`-q`; the scheduler-facing name — the selected queue's `name` override
 when set, else its `[queues.<q>]` key — §4.2),
 `JOB_NAME` (`-J` — not `-j`; see below),
-`WALLTIME` (`-w`; the scheduler wall for **this job**, `(DD-)?HH:MM:SS`),
+`WALLTIME` (`-w`; the scheduler wall for **this job**, canonical),
 `STDOUT_FILE` (`-o`), `STDERR_FILE` (`-e`).
 
 **Topology products** (generation 7): `CPUS` (`TASKS × CPUS_PER_TASK`),
@@ -2926,7 +2939,7 @@ can wire the *hard scheduler wall* and the *when-to-checkpoint hint* to differen
 Cactus parameters:
 
 - **Hard wall** — the walltime cactup reserves with the scheduler. `WALLTIME`
-  (canonical `(DD-)?HH:MM:SS`), plus the components `WALLTIME_HH`, `WALLTIME_MM`,
+  (canonical, `HH:MM:SS` or `DD-HH:MM:SS`), plus the components `WALLTIME_HH`, `WALLTIME_MM`,
   `WALLTIME_SS`, `WALLTIME_SECONDS`, `WALLTIME_MINUTES`, `WALLTIME_HOURS`.
 - **Checkpoint hint** — the hard wall minus the checkpoint buffer (§8.8), i.e. a
   suggested "it's time to checkpoint and wrap up" deadline. `CHECKPOINT_WALLTIME`
@@ -4391,8 +4404,9 @@ command line a user types.
 
 **Canonical walltime format.** Every walltime cactup accepts or emits —
 `--wall-time`, `[queues.<q>].max-walltime`, machine `max-walltime` — uses the
-single grammar **`(DD-)?HH:MM:SS`**. The `DD-` day prefix is optional and elided
-when zero (`00-1:00:00` ≡ `1:00:00`); when `DD-` is absent, `HH` may exceed 23
+single grammar **`[D-]H:M:S`**, written so in the help, the errors, and the docs;
+what cactup emits is padded (`DD-HH:MM:SS`). The day prefix is optional and elided
+when zero (`00-1:00:00` ≡ `1:00:00`); when it is absent, `H` may exceed 23
 (so `72:00:00` = 72 hours is valid). Each field is parsed to an integer count and
 reduced to a total number of **seconds**, which is cactup's one internal
 representation — all comparisons (queue ceiling checks) and the chaining division

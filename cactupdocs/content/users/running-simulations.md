@@ -5,7 +5,7 @@ description = "Create, submit, and run Cactus simulations with flexible topology
 
 # Running Simulations
 
-This guide covers everything that you need to know about creating, submitting, and running Einstein Toolkit simulations with cactup.
+This guide covers everything that you need to know about creating, submitting, and running Cactus simulations with cactup.
 
 ## Creating a simulation
 
@@ -181,7 +181,8 @@ Control thread count per MPI rank:
 cactup sim submit mysim -c 2        # 2 CPUs (threads) per task
 ```
 
-This is useful for hybrid MPI+OpenMP runs. Default is 1 CPU per task.
+This is useful for hybrid MPI+OpenMP runs. The default is the machine's
+`default-cpus-per-task`, or 1 where it declares none.
 
 cactup doesn't stop you from asking a node for more CPUs than it has: threads
 can share a core. It warns you, though, and says what fits:
@@ -243,11 +244,14 @@ cactup sim submit mysim -w 10:00:00        # 10 hours
 cactup sim submit mysim -w 2-12:00:00      # 2 days, 12 hours
 ```
 
-The walltime format is `(DD-)?HH:MM:SS`. Leading fields may be elided, so `SS`,
-`MM:SS`, and `HH:MM:SS` are all valid (`30:00` = 30 minutes). Fields do **not**
-need zero-padding — `6:00:00` and `06:00:00` are equivalent.
+Without `-w`, the walltime is the limit of the queue. (A queued build first
+looks at `[build].walltime` in the machine definition.)
 
-If the simulation needs more time than a single queue job allows, cactup **chains** jobs: it automatically submits follow-up jobs at configured checkpoints, with restart data from the previous job. You only specify the total walltime; cactup handles the rest.
+The walltime format is `[D-]H:M:S`. Leading fields may be left out, so `S`,
+`M:S`, and `H:M:S` are all valid (`30:00` = 30 minutes). Fields do **not** need
+zero-padding — `6:00:00` and `06:00:00` are equivalent.
+
+If the simulation needs more time than a single queue job allows, cactup **chains** jobs: it automatically submits follow-up jobs at configured checkpoints, with restart data from the previous job. You only specify the total walltime; cactup handles the rest. `sim run` never chains: its walltime is at most the limit of the queue.
 
 ### Checkpoint buffer
 
@@ -301,7 +305,8 @@ leaves the account out of the job script.
 
 ### Job name
 
-By default, the job name is the simulation name. Override it:
+By default, the job name is the simulation's name (for a queued build,
+`build-` and the config's name; for tests, the test run's name). Override it:
 
 ```sh
 cactup sim submit mysim --job-name my-run-123
@@ -315,6 +320,11 @@ A **knob** is a value that cactup remembers for you on this machine. The
 flags above: `-a` beats the `allocation` knob, which beats the machine's
 default. `-a`, `--mail` and `--mail-type` are shorthand for `-K allocation=`,
 `-K mail=` and `-K mail-type=`.
+
+`wisdom-frequency` says how often a command ends with a piece of cactup
+wisdom: `off`, `rare` (1 command in 15), `normal` (1 in 8, the default),
+`chatty` (1 in 4), or `always`. `wisdom-kind` is `all` (the default) or
+`relevant`, for cactup tips only.
 
 Releases before December 2026 also had `user` and `email` knobs. Both are
 retired: cactup takes the user from whoever runs it, and `mail` is now the one
@@ -423,6 +433,10 @@ Control where stdout/stderr go:
 cactup sim submit mysim -o sim.out -e sim.err
 ```
 
+Without them, output goes to `<simulation>.out` and `<simulation>.err` in the
+restart's directory (for a test run, `test.out` and `test.err` in its own
+directory).
+
 ## Universe control
 
 Override the build universe for this submission (advanced):
@@ -443,7 +457,15 @@ cactup sim submit mysim --force              # Bypass all checks
 cactup sim submit mysim --force-queue        # Bypass queue compatibility check
 ```
 
-Use `--force` only if you know what you're doing — it skips warnings about incompatible queues and unresolved parfiles.
+`--force` on `sim submit` and `sim run` stands for `--force-queue`,
+`--ignore-machine`, `--no-sim-check`, and `--overwrite`: with a parfile on the
+command line, **it replaces an existing simulation of that name**. On `sim create`
+it stands for the last three.
+
+All three commands also create the simulation while a build of its config is
+running, which is refused without `--force`: the simulation keeps a copy of the
+executable, and the build may have written only half of it. Use `--force` only
+if you know what you're doing.
 
 ## Stopping and cleaning
 

@@ -1,5 +1,5 @@
 //! `cactup installation` — the installation subsystem (spec §3): list, show,
-//! use, and refetch Einstein Toolkit installations. `cactup list`/`show`/`use`
+//! use, and refetch installations. `cactup list`/`show`/`use`
 //! at the top level are shorthand for `list`/`show`/`use` here.
 
 use super::Ctx;

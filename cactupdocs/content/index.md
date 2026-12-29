@@ -1,11 +1,11 @@
 +++
 title = "cactup"
-description = "Install and manage Einstein Toolkit releases on HPC clusters and workstations"
+description = "Install and manage Cactus on HPC clusters and workstations"
 +++
 
 # Welcome to cactup
 
-**cactup** is the easiest way to install and manage [Einstein Toolkit](http://einsteintoolkit.org/) (Cactus) releases on HPC clusters and workstations. It replaces the older simfactory system with a modern, user-friendly CLI.
+**cactup** is the easiest way to install and manage [Cactus](http://cactuscode.org/) on HPC clusters and workstations: a release of the [Einstein Toolkit](http://einsteintoolkit.org/), a stack from Cactarium, or your own thornlist. It replaces the older simfactory system with a modern, user-friendly CLI.
 
 ## Quick start
 
@@ -56,8 +56,8 @@ for `cactup inst refetch`.
 
 cactup handles:
 
-- **Installing releases** — download and install Einstein Toolkit versions with a single command
-- **Managing multiple installations** — keep several Einstein Toolkit releases installed side by side, each with its own configs and simulations; `cactup list` shows them, and `cactup use` picks the active one
+- **Installing releases** — download and install a version of Cactus with a single command
+- **Managing multiple installations** — keep several versions installed side by side, each with its own configs and simulations; `cactup list` shows them, and `cactup use` picks the active one
 - **Refreshing installations** — refetch an existing installation to pick up thornlist edits or move to a new release
 - **Managing configurations** — build Cactus configs with custom thornlists and compiler options
 - **Running simulations** — create, submit, and monitor simulations on batch systems or interactively
