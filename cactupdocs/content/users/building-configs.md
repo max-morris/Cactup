@@ -538,7 +538,7 @@ The next `config use` without `--pin` unpins it too, and so does deleting it. Th
 `pin-config` knob holds the pin, for the configs of all your installations:
 `never` (the default), `once` (set by `--pin`), or `always`, which pins with
 every `config use`. It is one pin for all of them, so deleting the active config
-of one installation also clears it for the others.
+of one installation clears a `once` for the others too. `always` stays.
 
 ### Configs and build attempts
 

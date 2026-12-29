@@ -784,7 +784,8 @@ fn submit_staged(
             discard_unsubmitted(&attempt);
             return Err(e);
         }
-        // The attempt stays: it is what makes the active config exist.
+        // The attempt stays: the active config may be a new one, which has
+        // nothing else to show that it exists.
         if gix::interrupt::is_triggered() {
             bail!("Interrupted before the build was submitted");
         }
