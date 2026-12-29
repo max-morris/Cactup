@@ -792,11 +792,18 @@ impl Installation {
     }
 
     /// [`Self::locked`], waiting up to `timeout` for another cactup to let go
-    /// of the lock.
+    /// of the lock, and saying so. An interrupt ends the wait with an error.
     pub fn locked_within(&self, timeout: std::time::Duration) -> Res<LockedInstallation<'_>> {
         std::fs::create_dir_all(self.cactup_dir())
             .with_context(|| format!("Failed to create '{}'", self.cactup_dir().display()))?;
-        let lock = LinkLock::acquire_wait(&self.cactup_dir().join(".cactup-install.lock"), timeout)?;
+        let path = self.cactup_dir().join(".cactup-install.lock");
+        let lock = match LinkLock::try_acquire(&path)? {
+            Some(lock) => lock,
+            None => {
+                eprintln!("Waiting for another cactup working on installation {}…", self.alias);
+                LinkLock::acquire_wait(&path, timeout)?
+            }
+        };
         Ok(LockedInstallation { inst: self, _lock: lock })
     }
 

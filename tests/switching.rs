@@ -9,7 +9,7 @@ struct Home {
     dir: tempfile::TempDir,
 }
 
-/// Exit status, stdout and stderr of one command.
+/// Exit status, stdout, and stderr of one command.
 type Said = (Option<i32>, String, String);
 
 impl Home {
@@ -81,7 +81,7 @@ impl Home {
         std::fs::write(configured.join("cctk_Config.h"), "").unwrap();
         let out = self.ok(&format!("{args} {name} --virtual-executable /bin/true"));
         assert!(out.contains("Built config"), "{out}");
-        let about = |l: &&str| l.starts_with("Switch") || l.contains("pinned");
+        let about = |l: &&str| l.starts_with("Switch") || l.contains("pinned") || l.contains("is active");
         out.lines().filter(about).map(|l| format!("{l}\n")).collect()
     }
 
@@ -112,7 +112,7 @@ fn use_switches_and_pins() {
         assert_eq!(say("b --pin"), "Switched to installation b.\nPinned installation b.\n", "{verb}");
         assert_eq!(home.state(), ("b".to_owned(), pin("once"), None));
         assert_eq!(home.ok("list"), "- a (custom)\n- b (custom) (active, pinned)\n");
-        assert_eq!(say("a"), "Switched to installation a.\n");
+        assert_eq!(say("a"), "Switched to installation a.\nThe pin is cleared.\n");
         assert_eq!(home.state(), ("a".to_owned(), None, None), "a `use` without --pin clears it");
         assert_eq!(say(""), "Installation a is active.\n");
         assert_eq!(say("--pin"), "Pinned installation a.\n");
@@ -183,8 +183,8 @@ fn a_new_installation_becomes_active_unless_pinned() {
 fn a_new_config_becomes_active_unless_pinned() {
     let home = Home::new();
     let active = |alias: &str| active_config(&home.path(alias)).unwrap_or_default();
-    assert_eq!(home.build("a", "build", "one"), "Switched to config one.\n");
-    assert_eq!(home.build("a", "build run", "two"), "Switched to config two.\n");
+    assert_eq!(home.build("a", "build", "one"), "Switched to config one.\nConfig one is active.\n");
+    assert_eq!(home.build("a", "build run", "two"), "Switched to config two.\nConfig two is active.\n");
     assert_eq!(home.build("a", "build -f", "one"), "", "a rebuild switches nothing");
     assert_eq!(active("a"), "two");
 
@@ -192,15 +192,16 @@ fn a_new_config_becomes_active_unless_pinned() {
     let list = home.ok("config list");
     assert!(list.lines().any(|l| l.starts_with("- one [") && l.ends_with("] (active, pinned)")), "{list}");
     let kept = "Config one is pinned and stays active.\nSwitch with `cactup config use three`.\n";
-    assert_eq!(home.build("a", "build", "three"), kept);
+    assert_eq!(home.build("a", "build", "three"), kept.repeat(2), "at the start and at the end");
     assert_eq!(active("a"), "one");
 
     // The knob is one for all installations. In one with no config there is
     // nothing to keep. The active installation is never changed by it.
-    assert_eq!(home.build("b", "-I b build", "four"), "Switched installation b to config four.\n");
+    let switched = "Switched installation b to config four.\nConfig four is active in installation b.\n";
+    assert_eq!(home.build("b", "-I b build", "four"), switched);
     let kept = "Config four is pinned and stays active.\nSwitch with `cactup -I b config use five`.\n";
-    assert_eq!(home.build("b", "-I b build", "five"), kept);
-    assert_eq!(home.ok("-I b config use five"), "Switched installation b to config five.\n");
+    assert_eq!(home.build("b", "-I b build", "five"), kept.repeat(2));
+    assert_eq!(home.ok("-I b config use five"), "Switched installation b to config five.\nThe pin is cleared.\n");
     assert_eq!((active("a").as_str(), active("b").as_str()), ("one", "five"));
     assert_eq!(home.state(), ("a".to_owned(), None, None));
 
@@ -225,7 +226,9 @@ fn an_unbuilt_active_config_says_what_to_do() {
     // It has no config-data, which a prebuilt executable needs.
     let (status, out, _) = home.run("build two --virtual-executable /bin/true");
     assert_eq!(status, Some(1));
-    assert!(out.contains("Switched to config two.\n"), "{out}");
+    assert!(out.contains("Switched to config two.\n") && out.ends_with("Config two is active.\n"), "{out}");
+    let (_, out, _) = home.run("build two --virtual-executable /bin/true");
+    assert!(!out.contains("two."), "it was active before: {out}");
     std::fs::write(home.path("p.par"), "ActiveThorns = \"\"\n").unwrap();
     let never = "Error: Config \"two\" has never been built\nBuild it with `cactup build two`.\n\
                  To use another config, name it with --config (see `cactup config list`).\n";
@@ -237,6 +240,145 @@ fn an_unbuilt_active_config_says_what_to_do() {
     assert!(shown.starts_with("two (active)\n") && shown.contains("status: incomplete"), "{shown}");
     home.ok("config use one");
     assert_eq!(home.ok("config use two"), "Switched to config two.\n");
+}
+
+/// `-I` names what `use` acts on.
+#[test]
+fn use_takes_the_installation_from_the_global_option() {
+    let home = Home::new();
+    assert_eq!(home.ok("-I b use --pin"), "Switched to installation b.\nPinned installation b.\n");
+    assert_eq!(home.ok("-I a inst use a"), "Switched to installation a.\nThe pin is cleared.\n");
+    let (status, out, err) = home.run("-I b use a");
+    assert_eq!((status, out.as_str()), (Some(1), ""));
+    assert_eq!(err, "Error: Two installations named: b with -I, and a\nName one.\n");
+    assert_eq!(home.state(), ("a".to_owned(), None, None));
+
+    home.build("b", "-I b build", "one");
+    assert_eq!(home.ok("-I b config use"), "Config one is active in installation b.\n");
+    assert_eq!(home.ok("-I b config use --pin"), "Pinned config one of installation b.\n");
+    assert_eq!(home.ok("-I b config use"), "Unpinned config one of installation b.\n");
+    home.ok("knob pin-config always");
+    let always = "Config one of installation b stays pinned.\nThe knob pin-config is set to always.\n";
+    assert_eq!(home.ok("-I b config use"), always);
+}
+
+/// Nobody chose what follows a pinned one: `once` goes with it.
+#[test]
+fn a_pin_goes_with_what_it_pinned() {
+    let home = Home::new();
+    for name in ["one", "two", "three"] {
+        home.build("a", "build", name);
+    }
+    home.ok("config use one --pin");
+    assert!(!home.ok("config delete three").contains("pin"), "three was not the pinned one");
+    assert_eq!(home.state().2.as_deref(), Some("once"));
+    let out = home.ok("config delete one");
+    assert!(out.starts_with("Active config switched to two; the pin is cleared.\n"), "{out}");
+    assert_eq!(home.state().2, None);
+    home.ok("knob pin-config always");
+    assert!(home.ok("config delete two").starts_with("No configs left.\n"));
+    assert_eq!(home.state().2.as_deref(), Some("always"));
+
+    // Gone without cactup: there is nothing to pin.
+    home.ok("knob delete pin-config");
+    home.build("a", "build", "four");
+    std::fs::remove_dir_all(home.path("a/Cactus/configs/four")).unwrap();
+    let gone = "Error: No config named \"four\" in this installation (see `cactup config list`)\n";
+    for args in ["config use --pin", "config use"] {
+        assert_eq!(home.run(args), (Some(1), String::new(), gone.to_owned()));
+    }
+    assert_eq!(home.state().2, None);
+
+    home.ok("use a --pin");
+    assert!(!home.ok("inst delete b -f").contains("pin"));
+    let out = home.ok("inst delete a -f");
+    assert!(out.contains("It was the active installation; the pin is cleared.\n"), "{out}");
+    assert_eq!(home.state(), ("-".to_owned(), None, None));
+}
+
+/// `install` and `import`, from a thornlist without repos: no network, and
+/// no build can succeed in what they install, which has no Makefile.
+#[test]
+fn install_and_import_switch_unless_pinned() {
+    let home = Home::new();
+    let file = |name: &str| home.path(name).display().to_string();
+    let to = |name: &str| format!("--install-prefix {} --no-symlink", file(name));
+    std::fs::write(home.path("list.th"), "!CRL_VERSION = 1.0\n!DEFINE ROOT = Cactus\n").unwrap();
+    std::fs::write(home.path("p.par"), "ActiveThorns = \"\"\n").unwrap();
+    let install = |name: &str| home.ok(&format!("install --thornlist {} -a {name} {} -s", file("list.th"), to(name)));
+    assert!(install("c").ends_with("Switched to installation c.\n"));
+    home.ok("use a --pin");
+    let kept = "Installation a is pinned and stays active.\nSwitch with `cactup use d`.\n";
+    let out = install("d");
+    assert!(out.ends_with(kept), "{out}");
+
+    // An import that installs, and stops in the build: the summary says what
+    // is active, the installation and the config.
+    home.ok(&format!("sim pack {} {} {}", file("list.th"), file("p.par"), file("p.sim")));
+    let (status, out, err) = home.run(&format!("import {} -y --new-installation -a e {}", file("p.sim"), to("e")));
+    assert_eq!(status, Some(1), "{out}{err}");
+    let kept = "Installation a is pinned and stays active.\nSwitch with `cactup use e`.\n\
+                Config p is active in installation e.\n";
+    assert!(out.ends_with(kept), "{out}");
+    home.ok("use");
+    let (status, out, _) = home.run(&format!("import {} -y --new-installation -a f {}", file("p.sim"), to("f")));
+    assert_eq!(status, Some(1));
+    assert!(out.ends_with("Installation f is active.\nConfig p is active.\n"), "{out}");
+
+    // Into an existing installation: only its config is new.
+    let import = |config: &str| {
+        let dir = home.path("b/Cactus/configs").join(config).join("config-data");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cctk_Config.h"), "").unwrap();
+        let args = format!("--config {config} --sim {config} --virtual-executable /bin/true");
+        let out = home.ok(&format!("-I b import {} -y --in-place {args}", file("p.sim")));
+        out[out.find("Imported:").unwrap()..].to_owned()
+    };
+    let out = import("one");
+    assert!(out.contains("Config one is active in installation b.\n") && !out.contains("Installation"), "{out}");
+    home.ok("-I b config use --pin");
+    let out = import("two");
+    let kept = "Config one is pinned and stays active.\nSwitch with `cactup -I b config use two`.\n";
+    assert!(out.contains(kept), "{out}");
+    assert_eq!(home.state().0, "f");
+}
+
+/// Ctrl-C while a build waits for the installation's lock: it stops there,
+/// and leaves nothing that would keep the config from being a new one.
+#[test]
+fn an_interrupt_ends_the_wait_for_the_lock() {
+    use std::io::{BufRead, BufReader, Read};
+    let home = Home::new();
+    home.build("a", "build", "one");
+    let lock = home.path("a/.cactup/.cactup-install.lock");
+    std::fs::write(&lock, "another-host.example\n1\n").unwrap();
+    let started = std::time::Instant::now();
+    let mut child = home
+        .command("build two --virtual-executable /bin/true")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut err = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    while !line.starts_with("Waiting") {
+        line.clear();
+        assert_ne!(err.read_line(&mut line).unwrap(), 0, "it never waited");
+    }
+    assert_eq!(line, "Waiting for another cactup working on installation a…\n");
+    let pid = rustix::process::Pid::from_child(&child);
+    rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+    let mut rest = String::new();
+    err.read_to_string(&mut rest).unwrap();
+    let mut out = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(1), "{out}{rest}");
+    assert!(started.elapsed().as_secs() < 8, "it did not wait to the end");
+    assert!(rest.contains("Interrupted") && !rest.contains("Warning"), "{rest}");
+    assert!(!out.contains("two."), "{out}");
+    assert_eq!(active_config(&home.path("a")).as_deref(), Some("one"));
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(home.build("a", "build", "two"), "Switched to config two.\nConfig two is active.\n");
 }
 
 /// A switch is bright green, a pin that held is yellow; only where stdout

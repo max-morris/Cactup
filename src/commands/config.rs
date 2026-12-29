@@ -6,7 +6,7 @@ use super::Ctx;
 use crate::args::ConfigCommand;
 use crate::build::attempt::BuildAttempt;
 use crate::build::{self, ConfigMeta, OptionlistSource};
-use crate::database::PIN_CONFIG;
+use crate::database::{Db, PIN_CONFIG};
 use crate::installation::Installation;
 use crate::sim::cache;
 use crate::Res;
@@ -21,7 +21,7 @@ pub fn dispatch(ctx: &Ctx, cmd: ConfigCommand) -> Res<()> {
         ConfigCommand::List => list(ctx, &installation),
         ConfigCommand::Show { name } => show(ctx, &installation, name.as_deref()),
         ConfigCommand::Use { name, pin } => super::use_cmd::config(ctx, &installation, name.as_deref(), pin),
-        ConfigCommand::Delete { name, force } => delete(&installation, &name, force),
+        ConfigCommand::Delete { name, force } => delete(&ctx.db, &installation, &name, force),
         ConfigCommand::Delta { name } => {
             super::delta::config_delta(&installation, name, ctx.globals.verbose)
         }
@@ -226,7 +226,16 @@ pub(crate) fn show(ctx: &Ctx, installation: &Installation, name: Option<&str>) -
     Ok(())
 }
 
-fn delete(installation: &Installation, name: &str, force: bool) -> Res<()> {
+/// [`crate::database::Database::clear_once`] for the config pin; no database
+/// lock is taken when there is nothing to clear.
+fn clear_pin(db: &Db) -> Res<bool> {
+    if db.read()?.knob(PIN_CONFIG).is_none() {
+        return Ok(false);
+    }
+    db.update(|database| Ok(database.clear_once(PIN_CONFIG)))
+}
+
+fn delete(db: &Db, installation: &Installation, name: &str, force: bool) -> Res<()> {
     let cactus_root = installation.cactus_root()?;
     let config_dir = cactus_root.join("configs").join(name);
     if !config_dir.is_dir() {
@@ -300,9 +309,19 @@ fn delete(installation: &Installation, name: &str, force: bool) -> Res<()> {
             .or(remaining.last())
             .map(|(n, _)| n.clone());
         locked.set_meta(&meta)?;
+        // Nobody chose the next one, so a pin set for this one goes (§3.4).
+        // The config is gone already: a failure must not say otherwise.
+        let cleared = match clear_pin(db) {
+            Ok(true) => "; the pin is cleared",
+            Ok(false) => "",
+            Err(e) => {
+                eprintln!("{}", format!("Warning: could not clear the pin: {e:#}").yellow());
+                ""
+            }
+        };
         match &meta.active_config {
-            Some(next) => println!("Active config switched to {}.", next.bold()),
-            None => println!("No configs left."),
+            Some(next) => println!("Active config switched to {}{cleared}.", next.bold()),
+            None => println!("No configs left{cleared}."),
         }
     }
     drop(locked);
@@ -464,7 +483,7 @@ mod tests {
         cache::link_into(&kept, &sim_home.join("sim-frozen-exe")).unwrap();
         fs::remove_file(&old_src).unwrap();
 
-        delete(&inst, "bbh", false).unwrap();
+        delete(&Db::in_dir(&inst.root.join("db")), &inst, "bbh", false).unwrap();
 
         assert!(!root.join("configs/bbh").exists());
         assert!(!exe.exists());
@@ -537,12 +556,12 @@ mod tests {
         fs::create_dir_all(&config_dir).unwrap();
         make_in_flight_attempt(&config_dir, &root, "mp", "JOB-1");
 
-        let err = delete(&inst, "mp", false).unwrap_err();
+        let err = delete(&Db::in_dir(&inst.root.join("db")), &inst, "mp", false).unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("JOB-1"), "{msg}");
         assert!(config_dir.is_dir(), "a refused delete must leave the config directory alone");
 
-        delete(&inst, "mp", true).unwrap();
+        delete(&Db::in_dir(&inst.root.join("db")), &inst, "mp", true).unwrap();
         assert!(!config_dir.is_dir(), "-f proceeds with the delete");
     }
 

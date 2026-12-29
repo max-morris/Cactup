@@ -187,9 +187,9 @@ cactup use --pin              # pin the active installation
 cactup use                    # unpin it
 ```
 
-The next `use` without `--pin` unpins it too. The `pin-inst` knob holds the pin:
-`never` (the default), `once` (set by `--pin`), or `always`, which pins with
-every `use`:
+The next `use` without `--pin` unpins it too, and so does deleting it. The
+`pin-inst` knob holds the pin: `never` (the default), `once` (set by `--pin`),
+or `always`, which pins with every `use`:
 
 ```sh
 cactup knob pin-inst always

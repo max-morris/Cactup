@@ -8,7 +8,7 @@
 //! here, on the login node (D11); the simulation's restarts then read only
 //! what was frozen.
 
-use super::Ctx;
+use super::{use_cmd, Ctx};
 use crate::args::{Args, BuildStartArgs, Commands, ImportArgs, InstallArgs, SimCommand, UniverseFlags};
 use crate::bundle::Bundle;
 #[cfg(test)]
@@ -37,6 +37,7 @@ pub fn dispatch(ctx: &Ctx, args: ImportArgs) -> Res<()> {
             summary.did("knobs", format!("set {}", set.join(", ")));
         }
     }
+    summary.say_active(ctx);
     summary.print(result.is_ok());
     // The way on ends the error, below the scheduler's or the build's words.
     result.map_err(|e| match summary.next_after_failure() {
@@ -59,6 +60,13 @@ struct Summary {
     /// stopped, when the same command would not find the installation that
     /// it made.
     rerun: Option<String>,
+    /// The installation that it made.
+    new_installation: Option<String>,
+    /// The config that its build made the active one, or found another one
+    /// pinned for, and the installation.
+    new_config: Option<(Installation, String)>,
+    /// What is active now (§3.4), where one of these says something of it.
+    active: Vec<String>,
 }
 
 /// The steps after which the import, run again, goes on from where it
@@ -72,6 +80,17 @@ impl Summary {
 
     fn did(&mut self, what: &'static str, how: String) {
         self.done.push((what, how));
+    }
+
+    /// Fill in `active`. Best-effort.
+    fn say_active(&mut self, ctx: &Ctx) {
+        let Ok(db) = ctx.db.read() else { return };
+        if let Some(alias) = &self.new_installation {
+            self.active.extend(use_cmd::active_installation_lines(&db, alias));
+        }
+        if let Some((inst, config)) = &self.new_config {
+            self.active.extend(use_cmd::active_config_lines(&db, inst, config));
+        }
     }
 
     /// What a failed import says to do next: the start again when the
@@ -101,6 +120,9 @@ impl Summary {
         let width = self.done.iter().map(|(what, _)| what.len()).max().unwrap_or(0);
         for (what, how) in &self.done {
             out.push_str(&format!("  {what:<width$}  {how}\n"));
+        }
+        for line in &self.active {
+            out.push_str(&format!("{line}\n"));
         }
         // A failed import ends its error with it instead.
         if let Some(next) = self.next.as_ref().filter(|_| finished) {
@@ -228,6 +250,7 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
                 bail!("The installation was not created");
             };
             summary.did("installation", format!("{} installed at '{}'", alias.bold(), entry.path));
+            summary.new_installation = Some(alias.clone());
             // The same import again would not find it: it installs anew with
             // --new-installation, and finds no installation for a file
             // without commit pins.
@@ -245,12 +268,16 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
 
     // 3. The build: in the foreground, or queued and waited for.
     summary.at("building");
-    let cactus_root = Installation::resolve(&ctx)?.cactus_root()?;
+    let inst = Installation::resolve(&ctx)?;
+    let cactus_root = inst.cactus_root()?;
     let build_id = || -> Res<Option<String>> {
         Ok(crate::build::ConfigMeta::load(&cactus_root, &config)?.map(|c| c.build_id))
     };
     let before = build_id()?;
-    super::build::build_to_completion(&ctx, build_command(args, &config)?)?;
+    let mut told = None;
+    let built = super::build::build_to_completion(&ctx, build_command(args, &config)?, &mut told);
+    summary.new_config = told.map(|config| (inst, config));
+    built?;
     match build_id()? {
         Some(after) if before.as_deref() == Some(after.as_str()) => {
             summary.did("config", format!("{} already built", config.bold()))

@@ -4,13 +4,20 @@
 //! it pinned.
 
 use super::{machine, Ctx};
-use crate::database::{Activation, Repinned, PIN_CONFIG, PIN_INST};
+use crate::database::{Activation, Database, Pin, Repinned, PIN_CONFIG, PIN_INST};
 use crate::installation::Installation;
 use crate::Res;
 use anyhow::{anyhow, bail};
 use colored::Colorize;
 
 pub fn dispatch(ctx: &Ctx, alias: Option<String>, pin: bool) -> Res<()> {
+    // `-I` names it as well as the argument does.
+    let alias = match (alias, ctx.globals.installation.clone()) {
+        (Some(alias), Some(other)) if alias != other => {
+            bail!("Two installations named: {other} with -I, and {alias}\nName one.")
+        }
+        (alias, other) => alias.or(other),
+    };
     let named = alias.is_some();
     // One update: the active installation and its pin change together.
     let (alias, path, repinned) = ctx.db.update(|database| {
@@ -27,7 +34,7 @@ pub fn dispatch(ctx: &Ctx, alias: Option<String>, pin: bool) -> Res<()> {
     if named {
         println!("{}", format!("Switched to installation {}.", alias.bold()).bright_green());
     }
-    print_repinned("installation", &alias, PIN_INST, repinned, named);
+    print_repinned("installation", &alias, None, PIN_INST, repinned, named);
     if !named {
         return Ok(());
     }
@@ -51,11 +58,6 @@ pub fn dispatch(ctx: &Ctx, alias: Option<String>, pin: bool) -> Res<()> {
 
 /// `config use [<name>] [--pin]`: the same for the active config of `inst`.
 pub(super) fn config(ctx: &Ctx, inst: &Installation, name: Option<&str>, pin: bool) -> Res<()> {
-    if let Some(name) = name
-        && !crate::build::is_known(&inst.cactus_root()?, name)?
-    {
-        bail!("No config named \"{name}\" in this installation (see `cactup config list`)");
-    }
     // The active config and the pin are in two files. A new config reads
     // the pin under the installation's lock (`build::switch_to_new_config`),
     // so holding it over both writes makes them one change to it; both
@@ -69,42 +71,54 @@ pub(super) fn config(ctx: &Ctx, inst: &Installation, name: Option<&str>, pin: bo
         .active_config
         .clone()
         .ok_or_else(|| anyhow!("No active config\nName one: `cactup config use NAME`."))?;
-    let (repinned, other) = ctx.db.update(|database| {
+    if !crate::build::is_known(&inst.cactus_root()?, &active)? {
+        bail!("No config named \"{active}\" in this installation (see `cactup config list`)");
+    }
+    let repinned = ctx.db.update(|database| {
         if name.is_some() {
             locked.set_meta(&meta)?;
         }
-        Ok((database.repin(PIN_CONFIG, pin), not_active(database, inst)))
+        Ok(database.repin(PIN_CONFIG, pin))
     })?;
     drop(locked);
+    let other = ctx.globals.installation.as_deref();
     if name.is_some() {
-        print_switched_config(&active, other.as_deref());
+        print_switched_config(&active, other);
     }
-    print_repinned("config", &active, PIN_CONFIG, repinned, name.is_some());
+    print_repinned("config", &active, other, PIN_CONFIG, repinned, name.is_some());
     Ok(())
 }
 
 /// The alias of `inst` where a message must name it: it is not the active
 /// installation (`-I`).
-pub(super) fn not_active(database: &crate::database::Database, inst: &Installation) -> Option<String> {
+pub(super) fn not_active(database: &Database, inst: &Installation) -> Option<String> {
     (database.active_installation.as_deref() != Some(&inst.alias)).then(|| inst.alias.clone())
 }
 
 /// What a `use` says of the pin; `named` when it switched too, which it has
-/// said already.
-fn print_repinned(what: &str, active: &str, knob: &str, repinned: Repinned, named: bool) {
+/// said already. `other` is the installation of a config, given with `-I`.
+fn print_repinned(what: &str, active: &str, other: Option<&str>, knob: &str, repinned: Repinned, named: bool) {
     let active = active.bold();
+    let of = other.map(|alias| format!(" of installation {}", alias.bold())).unwrap_or_default();
     match repinned {
-        Repinned::Pinned => println!("{}", format!("Pinned {what} {active}.").bright_green()),
-        Repinned::Unpinned if !named => println!("{}", format!("Unpinned {what} {active}.").bright_green()),
-        Repinned::NotPinned if !named => println!("{} {active} is active.", capitalized(what)),
-        Repinned::Unpinned | Repinned::NotPinned => {}
+        Repinned::Pinned => println!("{}", format!("Pinned {what} {active}{of}.").bright_green()),
+        Repinned::Unpinned if !named => println!("{}", format!("Unpinned {what} {active}{of}.").bright_green()),
+        Repinned::Unpinned => println!("The pin is cleared."),
+        Repinned::NotPinned if !named => println!("{}", is_active(what, &active, other)),
+        Repinned::NotPinned => {}
         Repinned::Always => {
             if !named {
-                println!("{} {active} stays pinned.", capitalized(what));
+                println!("{} {active}{of} stays pinned.", capitalized(what));
             }
             println!("{}", format!("The knob {knob} is set to always.").yellow());
         }
     }
+}
+
+/// `active` is already bold.
+fn is_active(what: &str, active: &str, other: Option<&str>) -> String {
+    let place = other.map(|alias| format!(" in installation {}", alias.bold())).unwrap_or_default();
+    format!("{} {active} is active{place}.", capitalized(what))
 }
 
 /// What a command that made installation `alias` says of the active one.
@@ -114,8 +128,7 @@ pub(super) fn print_new_installation(alias: &str, activation: &Activation) {
             println!("{}", format!("Switched to installation {}.", alias.bold()).bright_green());
         }
         Activation::KeptPinned { active } => {
-            println!("{}", format!("Installation {} is pinned and stays active.", active.bold()).yellow());
-            println!("Switch with `{}`.", format!("cactup use {alias}").bold());
+            println!("{}\n{}", stays_active("installation", active), switch_to_installation(alias));
         }
         Activation::AlreadyActive => {}
     }
@@ -127,11 +140,53 @@ pub(super) fn print_new_config(name: &str, other: Option<&str>, activation: &Act
     match activation {
         Activation::Switched => print_switched_config(name, other),
         Activation::KeptPinned { active } => {
-            println!("{}", format!("Config {} is pinned and stays active.", active.bold()).yellow());
-            let target = other.map(|alias| format!("-I {alias} ")).unwrap_or_default();
-            println!("Switch with `{}`.", format!("cactup {target}config use {name}").bold());
+            println!("{}\n{}", stays_active("config", active), switch_to_config(name, other));
         }
         Activation::AlreadyActive => {}
+    }
+}
+
+fn stays_active(what: &str, active: &str) -> String {
+    format!("{} {} is pinned and stays active.", capitalized(what), active.bold()).yellow().to_string()
+}
+
+fn switch_to_installation(alias: &str) -> String {
+    format!("Switch with `{}`.", format!("cactup use {alias}").bold())
+}
+
+fn switch_to_config(name: &str, other: Option<&str>) -> String {
+    let target = other.map(|alias| format!("-I {alias} ")).unwrap_or_default();
+    format!("Switch with `{}`.", format!("cactup {target}config use {name}").bold())
+}
+
+/// What is active at the end of a command that made installation `new`, read
+/// afresh: another command may have changed it meanwhile.
+pub(super) fn active_installation_lines(database: &Database, new: &str) -> Vec<String> {
+    let active = database.active_installation.as_deref();
+    active_lines("installation", new, active, None, database.pin(PIN_INST), switch_to_installation(new))
+}
+
+/// The same for a build of config `new` in `inst`.
+pub(super) fn active_config_lines(database: &Database, inst: &Installation, new: &str) -> Vec<String> {
+    let Ok(meta) = inst.meta() else { return Vec::new() };
+    let other = not_active(database, inst);
+    let switch = switch_to_config(new, other.as_deref());
+    active_lines("config", new, meta.active_config.as_deref(), other.as_deref(), database.pin(PIN_CONFIG), switch)
+}
+
+fn active_lines(
+    what: &str,
+    new: &str,
+    active: Option<&str>,
+    other: Option<&str>,
+    pin: Pin,
+    switch: String,
+) -> Vec<String> {
+    match active {
+        Some(active) if active == new => vec![is_active(what, &active.bold().to_string(), other).bright_green().to_string()],
+        Some(active) if pin != Pin::Never => vec![stays_active(what, active), switch],
+        Some(active) => vec![is_active(what, &active.bold().to_string(), other), switch],
+        None => vec![switch],
     }
 }
 
@@ -145,9 +200,9 @@ fn print_switched_config(name: &str, other: Option<&str>) {
 
 /// The mark of the active installation (config) in the lists, `knob` being
 /// its pin.
-pub(super) fn active_mark(database: &crate::database::Database, knob: &str) -> colored::ColoredString {
+pub(super) fn active_mark(database: &Database, knob: &str) -> colored::ColoredString {
     let mark = match database.pin(knob) {
-        crate::database::Pin::Never => " (active)",
+        Pin::Never => " (active)",
         _ => " (active, pinned)",
     };
     mark.bold().bright_green()

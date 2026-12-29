@@ -2945,7 +2945,7 @@ pub fn execute(attempt: &mut BuildAttempt, tee: bool, probe: Option<SourceProbe>
 /// [`build_staged`] for a test that has nothing to do in between.
 #[cfg(test)]
 pub fn build(installation: &Installation, machine: &Machine, name: &str, opts: &BuildOpts) -> Res<BuildOutcome> {
-    build_staged(installation, machine, name, opts, || ())
+    build_staged(installation, machine, name, opts, || Ok(()))
 }
 
 /// Run `config build` for `name` (§7): `prepare` then `execute`, exactly as
@@ -2953,13 +2953,14 @@ pub fn build(installation: &Installation, machine: &Machine, name: &str, opts: &
 /// only a later submit-path chunk lets time pass between them. Returns the
 /// stored metadata. The global DB is never touched by `execute` (§2.3).
 /// `staged` runs in between, once there is something to build (§7.1: the
-/// caller makes a new config the active one there).
+/// caller makes a new config the active one there); its error stops the build
+/// and takes the attempt back.
 pub fn build_staged(
     installation: &Installation,
     machine: &Machine,
     name: &str,
     opts: &BuildOpts,
-    staged: impl FnOnce(),
+    staged: impl FnOnce() -> Res<()>,
 ) -> Res<BuildOutcome> {
     match prepare(installation, machine, name, opts, None)? {
         Prepared::UpToDate(meta) => Ok(BuildOutcome { meta, rebuilt: false }),
@@ -2968,7 +2969,13 @@ pub fn build_staged(
             // testsuite/sim foreground paths' `job_id = process::id()`).
             attempt.meta.job_id = std::process::id().to_string();
             attempt.store_meta()?;
-            staged();
+            if let Err(e) = staged() {
+                let _ = fs::remove_dir_all(&attempt.dir);
+                return Err(e);
+            }
+            if gix::interrupt::is_triggered() {
+                bail!("Interrupted before the build started");
+            }
             let meta = execute(&mut attempt, true, Some(probe))?;
             Ok(BuildOutcome { meta, rebuilt: true })
         }

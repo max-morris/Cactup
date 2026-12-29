@@ -1112,9 +1112,21 @@ installations and one for the configs of all installations:
 `pin-config`. `never` is stored as no value. `always` implies `--pin`, for one
 command with `-K` too, whose effect (`once`) is then stored while the value of
 `-K` is not. A `-K` on a command that makes something decides for that
-command. Only `use` (and `cactup knob`) changes a pin: deleting the active one
-does not. A pin protects a choice, so it keeps nothing where nothing is
-active, or where the active one no longer exists.
+command. `cactup use` takes `-I` as its name, and refuses a different one
+beside it; `config use` names the installation given with `-I`. A `use X` that
+clears a pin says so.
+
+A pin protects a choice, so it keeps nothing where nothing is active, or where
+the active one no longer exists, and `config use` without a name refuses that
+one. Deleting the active installation or config clears a `once`
+(`Database::clear_once`), which would pin a replacement that nobody chose;
+`always` stays. `pin-config` being one knob, deleting the active config of any
+installation clears it for all of them.
+
+What a command says of the switch comes before the output of `make`, and is
+repeated after it: a foreground build, `build submit --follow`, and the summary
+of `import` end with the active config (and installation) as it is by then. A
+build that switched nothing and found no pin says nothing.
 
 The active installation and its pin change in one `Db::update`, as does the
 registration of an installation with the switch to it. The active config is
@@ -3083,7 +3095,11 @@ submitted one when the scheduler has taken the job, or may have (a refused
 submit removes its attempt, so nothing was made and nothing switches); a
 blocking submit, which never removes its attempt, before it is sent, since it
 returns only when the build is over. Any build does it while no config is
-active. A failure to switch is a warning, never the build's. So the active
+active. A failure to switch is a warning, never the build's. A foreground build
+waits up to 10 s for the installation's lock, and says so; Ctrl-C stops it
+there, and takes the attempt back. A build killed between staging its attempt
+and switching leaves a config that is not new and not active: `config use`
+selects it. So the active
 config may have no finished build: `config show` then shows what its latest
 attempt is to record, and the commands that need its binary say to build it or
 to name another with `--config`.

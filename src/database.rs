@@ -552,6 +552,17 @@ impl Database {
         if stored == Pin::Once { Repinned::Unpinned } else { Repinned::NotPinned }
     }
 
+    /// The pinned one is gone: a `once` was for it alone, and must not pin
+    /// what becomes active next (§3.4). Whether there was one to clear. Inside
+    /// a [`Db::update`] closure, like [`Self::repin`].
+    pub fn clear_once(&mut self, knob: &str) -> bool {
+        let once = Pin::read(self.knob(knob)) == Pin::Once;
+        if once {
+            self.knobs.shift_remove(knob);
+        }
+        once
+    }
+
     /// Register installation `alias` and make it the active one, unless the
     /// active one is pinned (§3.4). Called inside a [`Db::update`] closure.
     pub fn insert_new(&mut self, alias: &str, entry: CactusInstallation) -> Activation {

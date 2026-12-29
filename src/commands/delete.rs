@@ -7,6 +7,7 @@
 //! (`~/src`), or the install-home that holds the shared build cache.
 
 use super::{prompt_with_default, remove_tree_until, Ctx};
+use crate::database::PIN_INST;
 use crate::installation::Installation;
 use crate::Res;
 use anyhow::{anyhow, bail};
@@ -92,9 +93,10 @@ pub fn dispatch(ctx: &Ctx, alias: String, force: bool) -> Res<()> {
         database.installations.shift_remove(&alias);
         Ok(if database.active_installation.as_deref() == Some(&alias) {
             database.active_installation = None;
-            true
+            // A pin set for this one is not one for the next (§3.4).
+            Some(database.clear_once(PIN_INST))
         } else {
-            false
+            None
         })
     })?;
 
@@ -108,8 +110,9 @@ pub fn dispatch(ctx: &Ctx, alias: String, force: bool) -> Res<()> {
             inst.root.display()
         );
     }
-    if was_active {
-        println!("It was the active installation.");
+    if let Some(unpinned) = was_active {
+        let cleared = if unpinned { "; the pin is cleared" } else { "" };
+        println!("It was the active installation{cleared}.");
         println!("Pick a new one with `{}`.", "cactup use <alias>".bold());
     }
     Ok(())
