@@ -463,7 +463,7 @@ const SWITCH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// when there was something to say of it, for [`say_active_config`].
 ///
 /// A failure is a warning: it must not cost the build. The one error is an
-/// interrupt while waiting for the lock.
+/// interrupt before anything is written.
 fn switch_to_new_config(db: &Db, inst: &Installation, name: &str, new: bool, told: &mut Option<String>) -> Res<()> {
     let switch = || -> Res<_> {
         if !new && inst.meta()?.active_config.is_some() {
@@ -471,6 +471,10 @@ fn switch_to_new_config(db: &Db, inst: &Installation, name: &str, new: bool, tol
         }
         let configs = inst.cactus_root()?.join("configs");
         let locked = inst.locked_within(SWITCH_WAIT)?;
+        // The lock may have come free after the interrupt.
+        if gix::interrupt::is_triggered() {
+            bail!("Interrupted before switching to config {name}");
+        }
         let database = db.read()?;
         let mut meta = locked.meta()?;
         if !new && meta.active_config.is_some() {
@@ -776,13 +780,13 @@ fn submit_staged(
     // what is on disk now, not into our copy, and never drops an outcome the
     // compute node has already written.
     if args.block && machine.meta.scheduler.blocking_submit.is_some() {
-        let mut switched = switch_to_new_config(global, inst, &name, new, told);
-        if switched.is_ok() && gix::interrupt::is_triggered() {
-            switched = Err(anyhow::anyhow!("Interrupted before the build was submitted"));
-        }
-        if let Err(e) = switched {
+        if let Err(e) = switch_to_new_config(global, inst, &name, new, told) {
             discard_unsubmitted(&attempt);
             return Err(e);
+        }
+        // The attempt stays: it is what makes the active config exist.
+        if gix::interrupt::is_triggered() {
+            bail!("Interrupted before the build was submitted");
         }
         // The submit holds the terminal for the whole build, and may hold
         // back the job id until the end too: said up front, and a line shows

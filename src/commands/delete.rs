@@ -111,8 +111,10 @@ pub fn dispatch(ctx: &Ctx, alias: String, force: bool) -> Res<()> {
         );
     }
     if let Some(unpinned) = was_active {
-        let cleared = if unpinned { "; the pin is cleared" } else { "" };
-        println!("It was the active installation{cleared}.");
+        println!("It was the active installation.");
+        if unpinned {
+            println!("{}", super::use_cmd::PIN_CLEARED);
+        }
         println!("Pick a new one with `{}`.", "cactup use <alias>".bold());
     }
     Ok(())

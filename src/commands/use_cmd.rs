@@ -10,11 +10,14 @@ use crate::Res;
 use anyhow::{anyhow, bail};
 use colored::Colorize;
 
+/// Said wherever a pin goes without having been asked about.
+pub(super) const PIN_CLEARED: &str = "The pin is cleared.";
+
 pub fn dispatch(ctx: &Ctx, alias: Option<String>, pin: bool) -> Res<()> {
     // `-I` names it as well as the argument does.
     let alias = match (alias, ctx.globals.installation.clone()) {
         (Some(alias), Some(other)) if alias != other => {
-            bail!("Two installations named: {other} with -I, and {alias}\nName one.")
+            bail!("-I {other} and {alias} name different installations\nGive only one.")
         }
         (alias, other) => alias.or(other),
     };
@@ -103,7 +106,7 @@ fn print_repinned(what: &str, active: &str, other: Option<&str>, knob: &str, rep
     match repinned {
         Repinned::Pinned => println!("{}", format!("Pinned {what} {active}{of}.").bright_green()),
         Repinned::Unpinned if !named => println!("{}", format!("Unpinned {what} {active}{of}.").bright_green()),
-        Repinned::Unpinned => println!("The pin is cleared."),
+        Repinned::Unpinned => println!("{PIN_CLEARED}"),
         Repinned::NotPinned if !named => println!("{}", is_active(what, &active, other)),
         Repinned::NotPinned => {}
         Repinned::Always => {

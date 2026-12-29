@@ -537,7 +537,8 @@ cactup config use                   # unpin it
 The next `config use` without `--pin` unpins it too, and so does deleting it. The
 `pin-config` knob holds the pin, for the configs of all your installations:
 `never` (the default), `once` (set by `--pin`), or `always`, which pins with
-every `config use`.
+every `config use`. It is one pin for all of them, so deleting the active config
+of one installation also clears it for the others.
 
 ### Configs and build attempts
 

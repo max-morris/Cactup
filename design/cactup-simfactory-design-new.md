@@ -3093,11 +3093,13 @@ means no `cactup-config.toml` and no attempt in `.cactup-builds/`
 (`build::is_known`). A foreground build switches before `make` starts; a
 submitted one when the scheduler has taken the job, or may have (a refused
 submit removes its attempt, so nothing was made and nothing switches); a
-blocking submit, which never removes its attempt, before it is sent, since it
+blocking submit, whose attempt then stays, before it is sent, since it
 returns only when the build is over. Any build does it while no config is
-active. A failure to switch is a warning, never the build's. A foreground build
-waits up to 10 s for the installation's lock, and says so; Ctrl-C stops it
-there, and takes the attempt back. A build killed between staging its attempt
+active. A failure to switch is a warning, never the build's. The build waits up
+to 10 s for the installation's lock, and says so. Ctrl-C before the switch is
+written stops a foreground build or a blocking submit there, and takes the
+attempt back; after that the attempt stays, so that an active config never
+lacks one. A build killed between staging its attempt
 and switching leaves a config that is not new and not active: `config use`
 selects it. So the active
 config may have no finished build: `config show` then shows what its latest

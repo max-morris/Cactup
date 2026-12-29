@@ -48,9 +48,13 @@ impl Home {
     }
 
     fn command(&self, args: &str) -> Command {
+        self.command_on("generic", args)
+    }
+
+    fn command_on(&self, machine: &str, args: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_cactup"));
         command
-            .args(["--mdb-path", concat!(env!("CARGO_MANIFEST_DIR"), "/mdb"), "--machine", "generic"])
+            .args(["--mdb-path", concat!(env!("CARGO_MANIFEST_DIR"), "/mdb"), "--machine", machine])
             .args(args.split_whitespace())
             .env("CACTUP_HOME", self.dir.path())
             .env("HOME", self.dir.path())
@@ -250,7 +254,7 @@ fn use_takes_the_installation_from_the_global_option() {
     assert_eq!(home.ok("-I a inst use a"), "Switched to installation a.\nThe pin is cleared.\n");
     let (status, out, err) = home.run("-I b use a");
     assert_eq!((status, out.as_str()), (Some(1), ""));
-    assert_eq!(err, "Error: Two installations named: b with -I, and a\nName one.\n");
+    assert_eq!(err, "Error: -I b and a name different installations\nGive only one.\n");
     assert_eq!(home.state(), ("a".to_owned(), None, None));
 
     home.build("b", "-I b build", "one");
@@ -273,10 +277,10 @@ fn a_pin_goes_with_what_it_pinned() {
     assert!(!home.ok("config delete three").contains("pin"), "three was not the pinned one");
     assert_eq!(home.state().2.as_deref(), Some("once"));
     let out = home.ok("config delete one");
-    assert!(out.starts_with("Active config switched to two; the pin is cleared.\n"), "{out}");
+    assert!(out.starts_with("Active config switched to two.\nThe pin is cleared.\n"), "{out}");
     assert_eq!(home.state().2, None);
     home.ok("knob pin-config always");
-    assert!(home.ok("config delete two").starts_with("No configs left.\n"));
+    assert!(home.ok("config delete two").starts_with("No configs left.\nDeleted"));
     assert_eq!(home.state().2.as_deref(), Some("always"));
 
     // Gone without cactup: there is nothing to pin.
@@ -292,7 +296,7 @@ fn a_pin_goes_with_what_it_pinned() {
     home.ok("use a --pin");
     assert!(!home.ok("inst delete b -f").contains("pin"));
     let out = home.ok("inst delete a -f");
-    assert!(out.contains("It was the active installation; the pin is cleared.\n"), "{out}");
+    assert!(out.contains("It was the active installation.\nThe pin is cleared.\n"), "{out}");
     assert_eq!(home.state(), ("-".to_owned(), None, None));
 }
 
@@ -343,22 +347,28 @@ fn install_and_import_switch_unless_pinned() {
     assert_eq!(home.state().0, "f");
 }
 
-/// Ctrl-C while a build waits for the installation's lock: it stops there,
-/// and leaves nothing that would keep the config from being a new one.
-#[test]
-fn an_interrupt_ends_the_wait_for_the_lock() {
-    use std::io::{BufRead, BufReader, Read};
-    let home = Home::new();
-    home.build("a", "build", "one");
+/// When a Ctrl-C lands in a build that has to wait for the installation's
+/// lock before it can switch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Interrupted {
+    /// The lock stays taken.
+    Waiting,
+    /// The lock comes free just after, before the next look at it.
+    Released,
+    /// The switch is written, and the build is held in saying so.
+    Switched,
+}
+
+/// The build of config `two` in `home`, interrupted at `when`: its stderr
+/// after the line on the wait, and how long it went on.
+fn interrupted_build(home: &Home, mut build: Command, when: Interrupted) -> (String, std::time::Duration) {
+    use std::io::{BufRead, BufReader, Read, Write};
     let lock = home.path("a/.cactup/.cactup-install.lock");
     std::fs::write(&lock, "another-host.example\n1\n").unwrap();
-    let started = std::time::Instant::now();
-    let mut child = home
-        .command("build two --virtual-executable /bin/true")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let (mut reader, mut writer) = std::io::pipe().unwrap();
+    let mut child = build.stdout(writer.try_clone().unwrap()).stderr(Stdio::piped()).spawn().unwrap();
+    // It holds a copy of the pipe's end, which would never let a read end.
+    drop(build);
     let mut err = BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     while !line.starts_with("Waiting") {
@@ -366,19 +376,144 @@ fn an_interrupt_ends_the_wait_for_the_lock() {
         assert_ne!(err.read_line(&mut line).unwrap(), 0, "it never waited");
     }
     assert_eq!(line, "Waiting for another cactup working on installation a…\n");
-    let pid = rustix::process::Pid::from_child(&child);
-    rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+    let started = std::time::Instant::now();
+    let interrupt = || {
+        let pid = rustix::process::Pid::from_child(&child);
+        rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+    };
+    if when == Interrupted::Switched {
+        // A full pipe holds its next line back.
+        let flags = rustix::fs::fcntl_getfl(&writer).unwrap();
+        rustix::fs::fcntl_setfl(&writer, flags | rustix::fs::OFlags::NONBLOCK).unwrap();
+        while writer.write(&[b'\n'; 4096]).is_ok() {}
+        while writer.write(b"\n").is_ok() {}
+        rustix::fs::fcntl_setfl(&writer, flags).unwrap();
+        std::fs::remove_file(&lock).unwrap();
+        while active_config(&home.path("a")).as_deref() != Some("two") {
+            assert!(started.elapsed().as_secs() < 60, "it never switched");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        interrupt();
+        // The handler runs before the pipe is drained.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    } else {
+        interrupt();
+        if when == Interrupted::Released {
+            std::fs::remove_file(&lock).unwrap();
+        }
+    }
+    drop(writer);
+    let mut out = String::new();
+    reader.read_to_string(&mut out).unwrap();
     let mut rest = String::new();
     err.read_to_string(&mut rest).unwrap();
-    let mut out = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
-    assert_eq!(child.wait().unwrap().code(), Some(1), "{out}{rest}");
-    assert!(started.elapsed().as_secs() < 8, "it did not wait to the end");
-    assert!(rest.contains("Interrupted") && !rest.contains("Warning"), "{rest}");
-    assert!(!out.contains("two."), "{out}");
-    assert_eq!(active_config(&home.path("a")).as_deref(), Some("one"));
-    std::fs::remove_file(&lock).unwrap();
-    assert_eq!(home.build("a", "build", "two"), "Switched to config two.\nConfig two is active.\n");
+    assert_eq!(child.wait().unwrap().code(), Some(1), "{when:?}: {out}{rest}");
+    assert_eq!(out.contains("Switched to config two."), when == Interrupted::Switched, "{when:?}: {out}");
+    assert!(rest.contains("Interrupted") && !rest.contains("Warning"), "{when:?}: {rest}");
+    let _ = std::fs::remove_file(&lock);
+    (rest, started.elapsed())
+}
+
+/// The attempts of config `two` in installation `a`.
+fn attempts(home: &Home) -> usize {
+    std::fs::read_dir(home.path("a/Cactus/configs/two/.cactup-builds")).map_or(0, |dir| dir.count())
+}
+
+/// Ctrl-C while a build waits for the installation's lock: it stops there.
+/// Either nothing is left, and the config is still a new one, or the switch
+/// was made, and the attempt stays, so that the active config exists.
+#[test]
+fn an_interrupt_ends_the_wait_for_the_lock() {
+    for when in [Interrupted::Waiting, Interrupted::Released, Interrupted::Switched] {
+        let home = Home::new();
+        home.build("a", "build", "one");
+        let build = home.command("build two --virtual-executable /bin/true");
+        let (_, took) = interrupted_build(&home, build, when);
+        assert!(when != Interrupted::Waiting || took.as_secs() < 8, "it waited to the end");
+        let active = active_config(&home.path("a")).unwrap();
+        if when == Interrupted::Switched {
+            assert_eq!((active.as_str(), attempts(&home)), ("two", 1));
+            assert_eq!(home.ok("config use"), "Config two is active.\n");
+        } else {
+            assert_eq!((active.as_str(), attempts(&home)), ("one", 0), "{when:?}");
+            assert_eq!(home.build("a", "build", "two"), "Switched to config two.\nConfig two is active.\n");
+        }
+    }
+}
+
+/// The same for `build submit --block`, on a machine whose scheduler has a
+/// submit that waits: nothing is submitted.
+#[test]
+fn an_interrupt_ends_the_wait_of_a_blocking_submit() {
+    for when in [Interrupted::Waiting, Interrupted::Released, Interrupted::Switched] {
+        let home = Home::new();
+        home.build("a", "build", "one");
+        let machine = home.path("machines/queue");
+        let submitted = home.path("submitted");
+        for (file, text) in [
+            ("optionlists/default.toml", "[options]\nVERSION = \"1\"\n".to_owned()),
+            ("submitscripts/default.sh", "#!/bin/sh\n".to_owned()),
+            ("runscripts/default.sh", "#!/bin/sh\n".to_owned()),
+            ("buildsubmitscripts/default.sh", "#!/bin/sh\n".to_owned()),
+            (
+                "meta.toml",
+                format!(
+                    "[cactup]\nmdb-generation = {}\n[machine]\nnickname = \"queue\"\n\
+                     [scheduler]\nsubmit = \"echo [JOB-1]\"\nblocking-submit = \"touch {} && echo [JOB-1]\"\n\
+                     submit-pattern = '\\[(JOB-[^\\]]*)\\]'\nget-status = \"true\"\nstatus-pattern = \"$^\"\n\
+                     queued-pattern = \"$^\"\nrunning-pattern = \"$^\"\nholding-pattern = \"$^\"\nstop = \"true\"\n\
+                     [queues.local]\ndefault = true\nmax-walltime = \"8:00:00\"\n\
+                     [submitscripts]\n\"default\" = [\"local\"]\n[runscripts]\n\"default\" = [\"local\"]\n\
+                     [buildsubmitscripts]\n\"default\" = {{ queues = [\"local\"] }}\n",
+                    include_str!("../mdb/GENERATION").trim(),
+                    submitted.display()
+                ),
+            ),
+        ] {
+            let path = machine.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        interrupted_build(&home, home.command_on("queue", "build submit two --block"), when);
+        assert!(!submitted.exists(), "{when:?}");
+        let expected = if when == Interrupted::Switched { ("two", 1) } else { ("one", 0) };
+        let active = active_config(&home.path("a")).unwrap();
+        assert_eq!((active.as_str(), attempts(&home)), expected, "{when:?}");
+        home.ok("config use");
+    }
+}
+
+/// A switch that fails costs no build: a warning, and what is active.
+#[test]
+fn a_failed_switch_is_a_warning() {
+    let home = Home::new();
+    home.build("a", "build", "one");
+    let configured = home.path("a/Cactus/configs/two/config-data");
+    std::fs::create_dir_all(&configured).unwrap();
+    std::fs::write(configured.join("cctk_Config.h"), "").unwrap();
+    // No lock can be taken there, nor its holder read.
+    std::fs::create_dir(home.path("a/.cactup/.cactup-install.lock")).unwrap();
+    let (status, out, err) = home.run("build two --virtual-executable /bin/true");
+    assert_eq!(status, Some(0), "{out}{err}");
+    assert!(err.contains("Warning: could not switch to config two: "), "{err}");
+    assert!(err.contains("\nSwitch with `cactup -I a config use two`.\n"), "{err}");
+    let end = "\nConfig one is active.\nSwitch with `cactup config use two`.\n";
+    assert!(out.contains("Built config two") && out.ends_with(end), "{out}");
+}
+
+/// A pin that cannot be cleared does not undo the deletion.
+#[test]
+fn a_pin_that_cannot_be_cleared_is_a_warning() {
+    let home = Home::new();
+    home.build("a", "build", "one");
+    home.build("a", "build", "two");
+    home.ok("config use one --pin");
+    let lock = home.path("database.lock");
+    std::fs::write(&lock, "another-host.example\n1\n").unwrap();
+    let (status, out, err) = home.run("config delete one");
+    assert_eq!((status, out.as_str()), (Some(0), "Active config switched to two.\nDeleted config one.\n"), "{err}");
+    assert!(err.starts_with("Warning: could not clear the pin: ") && err.contains("is locked by"), "{err}");
+    assert_eq!(home.state().2.as_deref(), Some("once"));
 }
 
 /// A switch is bright green, a pin that held is yellow; only where stdout

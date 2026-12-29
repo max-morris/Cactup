@@ -1,7 +1,7 @@
 //! `cactup config` — the config subsystem (spec §7).
 
 use super::build as build_cmd;
-use super::use_cmd::active_mark;
+use super::use_cmd::{active_mark, PIN_CLEARED};
 use super::Ctx;
 use crate::args::ConfigCommand;
 use crate::build::attempt::BuildAttempt;
@@ -311,17 +311,15 @@ fn delete(db: &Db, installation: &Installation, name: &str, force: bool) -> Res<
         locked.set_meta(&meta)?;
         // Nobody chose the next one, so a pin set for this one goes (§3.4).
         // The config is gone already: a failure must not say otherwise.
-        let cleared = match clear_pin(db) {
-            Ok(true) => "; the pin is cleared",
-            Ok(false) => "",
-            Err(e) => {
-                eprintln!("{}", format!("Warning: could not clear the pin: {e:#}").yellow());
-                ""
-            }
-        };
+        let cleared = clear_pin(db);
         match &meta.active_config {
-            Some(next) => println!("Active config switched to {}{cleared}.", next.bold()),
-            None => println!("No configs left{cleared}."),
+            Some(next) => println!("Active config switched to {}.", next.bold()),
+            None => println!("No configs left."),
+        }
+        match cleared {
+            Ok(true) => println!("{PIN_CLEARED}"),
+            Ok(false) => {}
+            Err(e) => eprintln!("{}", format!("Warning: could not clear the pin: {e:#}").yellow()),
         }
     }
     drop(locked);
