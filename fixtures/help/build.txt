@@ -27,10 +27,10 @@ Options:
   -f, --force                      Rebuild from scratch
       --flavor <FLAVOR>            Flavor to build (see `cactup machine show --flavors`)
       --optionlist <FILE>          Use this optionlist instead of a flavor
-      --debug                      Debug build
-      --optimize                   Optimized build (on by default)
-      --unsafe                     Optimize with unsafe math (results may change)
-      --profile                    Profiling build
+      --debug                      Debug build (off: --no-debug)
+      --optimize                   Optimized build, the default (off: --no-optimize)
+      --unsafe                     Optimize with unsafe math (off: --no-unsafe)
+      --profile                    Profiling build (off: --no-profile)
       --reconfig                   Configure again, then build what changed
       --clean                      Clean the config before building
   -j, --make-jobs <N|max>          Parallel make jobs (default: the machine's make-jobs, else 1)

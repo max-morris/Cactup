@@ -151,11 +151,16 @@ implies come from the machine's optionlist:
 cactup build myconfig --optimize   # OPTIMISE=yes (on by default already)
 cactup build myconfig --debug      # DEBUG=yes — debug symbols and checks
 cactup build myconfig --profile    # PROFILE=yes — profiling support
-cactup build myconfig --unsafe     # UNSAFE=yes — unsafe optimizations; use with care
+cactup build myconfig --unsafe     # UNSAFE=yes — unsafe math (results may change); use with care
 ```
 
-Giving one of these to a config that was built without it rebuilds the config
-from scratch. The config keeps the flag for later builds.
+Each has an opposite: `--no-optimize`, `--no-debug`, `--no-profile`, and
+`--no-unsafe`. The config keeps what it was built with, so a later build needs no
+flag, and stays a debug build until `--no-debug`. If a flag and its opposite are
+both given, the last one counts.
+
+Changing one of these rebuilds the config from scratch. Giving what the config
+has already changes nothing.
 
 ### Parallel builds
 

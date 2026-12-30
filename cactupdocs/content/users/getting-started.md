@@ -121,7 +121,9 @@ cactup build myconfig --clean       # Clean before building
 cactup build myconfig --force       # Rebuild even if already built
 ```
 
-(Optimization is already on by default, so `--optimize` is rarely needed.)
+(Optimization is already on by default, so `--optimize` is rarely needed. A config
+keeps these flags for later builds; `--no-debug`, `--no-profile`, `--no-unsafe`,
+and `--no-optimize` turn them off.)
 
 See [Building Configs](building-configs.html) for more details on flavors, universes, and advanced options.
 

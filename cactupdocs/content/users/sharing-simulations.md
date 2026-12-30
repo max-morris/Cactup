@@ -197,8 +197,9 @@ cactup import bbh.sim --input my-initial-data=/data/id.h5 --submit
 creates the simulation, and with `--submit` (or `--run`) starts it.
 
 The build takes the options of `cactup build`: `--flavor`, `--optionlist`,
-`-j`, `--debug`, `--profile`, `--unsafe`, `-f` (rebuild from scratch),
-`--reconfig`, `--clean` and `--virtual-executable`. Only `--thornlist` is
+`-j`, `--debug` and `--no-debug` (`--optimize`, `--profile`, and `--unsafe`
+likewise), `-f` (rebuild from scratch), `--reconfig`, `--clean`, and
+`--virtual-executable`. Only `--thornlist` is
 missing, since the file has its own. `--universe` is the simulation's, so the
 build's is `--build-universe`. For a build in the queue,
 `-K build-queue=QUEUE` chooses the queue.

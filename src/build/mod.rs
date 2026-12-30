@@ -708,15 +708,14 @@ pub fn inject_build_flags(rendered: &str, flags: BuildFlags) -> String {
 }
 
 /// The effective flag set: CLI > stored config metadata > default (§7.6).
-/// CLI booleans can only turn a flag ON; turning one off means editing the
-/// optionlist or rebuilding fresh.
+/// `--debug` turns one on, `--no-debug` off, and neither leaves it as stored.
 pub fn effective_flags(opts: &BuildOpts, stored: Option<BuildFlags>) -> BuildFlags {
     let base = stored.unwrap_or_default();
     BuildFlags {
-        debug: opts.flags.debug || base.debug,
-        optimize: opts.flags.optimize || base.optimize,
-        unsafe_build: opts.flags.unsafe_build || base.unsafe_build,
-        profile: opts.flags.profile || base.profile,
+        debug: opts.flags.debug().unwrap_or(base.debug),
+        optimize: opts.flags.optimize().unwrap_or(base.optimize),
+        unsafe_build: opts.flags.unsafe_build().unwrap_or(base.unsafe_build),
+        profile: opts.flags.profile().unwrap_or(base.profile),
     }
 }
 
@@ -4274,6 +4273,47 @@ mod tests {
         assert_eq!((compiles(), decision().as_str()), (8, FLAGS_CHANGED));
         assert!(!build("default", true).unwrap().rebuilt);
         assert!(!build("default", false).unwrap().rebuilt, "flags stick");
+
+        // Turned off again: a full build, once.
+        let without_debug = || {
+            let mut opts = opts("default", false);
+            opts.flags.no_debug = true;
+            super::build(&inst, &machine, "sim", &opts)
+        };
+        let stored = || ConfigMeta::load(&cactus, "sim").unwrap().unwrap().flags.debug;
+        assert!(stored() && without_debug().unwrap().rebuilt);
+        assert_eq!((compiles(), decision().as_str(), stored()), (9, FLAGS_CHANGED, false));
+        assert!(!without_debug().unwrap().rebuilt, "it is off already");
+        assert!(!build("default", false).unwrap().rebuilt, "off sticks too");
+
+        // --debug, stopped: the record still says no debug, and neither a build
+        // without a flag nor one with --no-debug takes the debug objects.
+        for again in [&without_debug as &dyn Fn() -> _, &|| build("default", false)] {
+            fs::write(&stop, "").unwrap();
+            build("default", true).err().expect("stopped");
+            fs::remove_file(&stop).unwrap();
+            let before = compiles();
+            assert!(!stored() && again().unwrap().rebuilt);
+            assert_eq!((compiles(), decision().as_str()), (before + 1, LEFTOVERS_DIFFER[1]));
+        }
+    }
+
+    /// Command line, else the stored config, else the default (§7.6).
+    #[test]
+    fn a_flag_is_as_given_else_as_stored_else_the_default() {
+        let all = |on: bool| BuildFlags { debug: on, optimize: on, unsafe_build: on, profile: on };
+        for (stored, unset) in [(None, BuildFlags::default()), (Some(all(true)), all(true)), (Some(all(false)), all(false))] {
+            let given = |on: bool, off: bool| {
+                let mut opts = BuildOpts::default_for_tests();
+                let f = &mut opts.flags;
+                (f.debug, f.optimize, f.unsafe_build, f.profile) = (on, on, on, on);
+                (f.no_debug, f.no_optimize, f.no_unsafe_build, f.no_profile) = (off, off, off, off);
+                effective_flags(&opts, stored)
+            };
+            assert_eq!(given(false, false), unset, "{stored:?}");
+            assert_eq!(given(true, false), all(true), "{stored:?}");
+            assert_eq!(given(false, true), all(false), "{stored:?}");
+        }
     }
 
     /// A recorded flavor the mdb no longer has is the one case stickiness

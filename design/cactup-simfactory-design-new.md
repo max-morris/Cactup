@@ -3103,7 +3103,11 @@ cactup config delta [<name>]       # divergence from the last build (§3.3)
   Build flags (`--debug`, `--optimize`, `--unsafe`, `--profile`, `--reconfig`,
   `--clean`, `--make-jobs`, …) carry over from simfactory's `GetConfigValue`
   precedence (`simfactory-docs.txt` §6.3, §16); their effective precedence is
-  CLI > stored config metadata > default. `cactup import` takes the same flags
+  CLI > stored config metadata > default. The four that a config stores
+  (`[flags]`) have an opposite, `--no-debug`, `--no-optimize`, `--no-unsafe`, and
+  `--no-profile`: hidden, but named by the help of the flag. The last one given
+  counts. One given that differs from the stored value makes a full build, one
+  that agrees changes nothing (§7.8). `cactup import` takes the same flags
   (`BuildFlagArgs`, shared), but for `--thornlist`, and passes them to its
   build; its `--universe` is the simulation's, the build's is
   `--build-universe` / `--no-build-universe`.
