@@ -80,20 +80,29 @@ pub struct SizePolicy {
     pub interactive: bool,
     pub yes: bool,
     pub confirm_above: u64,
-    /// The command to run instead, where the one running has no `-y`.
-    pub instead: Option<String>,
+    /// Whether the command has a `-y` for a refusal to name.
+    pub has_yes: bool,
 }
 
 impl SizePolicy {
     pub fn new(interactive: bool, yes: bool) -> SizePolicy {
-        SizePolicy { interactive, yes, confirm_above: CONFIRM_ABOVE, instead: None }
+        SizePolicy { interactive, yes, confirm_above: CONFIRM_ABOVE, has_yes: true }
     }
 
-    /// The end of a refusal: how to `act` ("download it without asking").
-    fn way_past(&self, act: &str) -> String {
-        match &self.instead {
-            None => format!("; pass -y to {act}"),
-            Some(command) => format!("\nRun `{command}` to {act}."),
+    /// The end of a refusal to ask without a terminal: how to `act`
+    /// ("download it") all the same.
+    fn unasked(&self, act: &str) -> String {
+        match self.has_yes {
+            true => format!("; pass -y to {act} without asking"),
+            false => "\nRun the command on a terminal to be asked.".to_owned(),
+        }
+    }
+
+    /// The end of the error for a download that brings more than it may.
+    fn too_big(&self) -> &'static str {
+        match self.has_yes {
+            true => "; pass -y to download it anyway",
+            false => "",
         }
     }
 }
@@ -224,7 +233,7 @@ pub fn unpack_bundle(file: &Path, dest: &Path, size: Option<u64>, policy: &SizeP
                     bail!("Not unpacking '{}'", file.display());
                 }
             } else if !policy.yes {
-                bail!("{shown}{}", policy.way_past("unpack it without asking"));
+                bail!("{shown}{}", policy.unasked("unpack it"));
             }
             size
         }
@@ -488,9 +497,9 @@ fn confirm_size(url: &str, policy: &SizePolicy) -> Res<Limit> {
         if let Some(size) = size.filter(|s| *s > policy.confirm_above) {
             println!("Downloading {} ({}).", crate::fetch::git::redacted(url), crate::progress::bytes(size as usize));
         }
-        return Ok(Limit { bytes: MAX_DOWNLOAD, way_past: String::new() });
+        return Ok(Limit { bytes: MAX_DOWNLOAD, way_past: "" });
     }
-    let limit = |bytes: u64| Limit { bytes, way_past: policy.way_past("download it anyway") };
+    let limit = |bytes: u64| Limit { bytes, way_past: policy.too_big() };
     let Some(size) = size else { return Ok(limit(policy.confirm_above)) };
     let limit = limit(size.saturating_add((size / 100).max(1 << 20)).min(MAX_DOWNLOAD));
     if size <= policy.confirm_above {
@@ -499,7 +508,7 @@ fn confirm_size(url: &str, policy: &SizePolicy) -> Res<Limit> {
     let shown = crate::progress::bytes(size as usize);
     let url = crate::fetch::git::redacted(url);
     if !policy.interactive {
-        bail!("{url} is {shown}{}", policy.way_past("download it without asking"));
+        bail!("{url} is {shown}{}", policy.unasked("download it"));
     }
     if !crate::commands::confirm(&format!("{url} is {shown}. Download it? [y/N] "))? {
         bail!("Not downloading {url}");
@@ -1678,12 +1687,12 @@ mod tests {
         let err = format!("{:#}", fetch(dir.path(), &input, &strict, None, None).unwrap_err());
         assert!(err.contains("pass -y"), "{err}");
         server.join().unwrap();
-        // `sim run` has no -y: it names the command that has one.
+        // `sim run` has no -y to name.
         let (base, server) = serve(vec![("*", archive.clone())], 1);
         let input = self::input(format!("{base}/id.tar.gz"), &archive);
-        let elsewhere = SizePolicy { instead: Some("cactup import x.sim -y".to_owned()), ..strict };
-        let err = format!("{:#}", fetch(dir.path(), &input, &elsewhere, None, None).unwrap_err());
-        assert!(err.ends_with("\nRun `cactup import x.sim -y` to download it without asking.") && !err.contains("pass"), "{err}");
+        let without = SizePolicy { has_yes: false, ..strict };
+        let err = format!("{:#}", fetch(dir.path(), &input, &without, None, None).unwrap_err());
+        assert!(err.ends_with("\nRun the command on a terminal to be asked.") && !err.contains("pass"), "{err}");
         server.join().unwrap();
         let (base, server) = serve(vec![("*", archive.clone())], 2);
         let input = self::input(format!("{base}/id.tar.gz"), &archive);

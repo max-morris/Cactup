@@ -808,22 +808,29 @@ to this.
 refetch --prune`). `main` reads the first two (`Commands::asks_nothing`) and
 calls `commands::never_ask`, so that no question of the command, however deep,
 is asked: which machine this is (§4.3) and an untrusted snapshot (§8.10) are
-then refused with the option that settles them. Two sets of questions have no
-such option: those of `sim create`, `sim run`, and `sim submit` about the inputs
-of a .sim file (§8.9), and which machine this is, where the command has none of these options
-(`--machine` answers it).
+then refused with the option that settles them. These questions are asked by
+commands without such an option:
+
+- the inputs of a .sim file (§8.9), by `sim create`, `sim run`, and `sim submit`;
+- which machine this is, by any command (`--machine` answers it);
+- an untrusted snapshot, by `inst refetch --release` and `bundle install`
+  (`--risky-allow-untrusted-artifacts` answers it);
+- the token, by `login` (its argument answers it).
 
 The questions of `install`, `machine create`, `inst delete`, `inst refetch
 --prune`, and `login` are asked with or without a terminal: the answers may come
 from a pipe, and at the end of the input the default is taken (nothing is
-deleted or pruned, and `login` fails). All others need a terminal. Without one
+deleted or pruned, and `login` fails). A question asked again after a refused
+answer (the alias, the release) fails there instead, naming the option
+(`commands::prompt_until`). All others need a terminal. Without one
 `add`, `remove`, an untrusted snapshot, and an ambiguous machine are refused,
 naming the option; `import`, `bundle import`, and a .sim file's inputs are
 refused only where an answer is needed; `sim export` and `sim pack` take the
 defaults.
 
 `--quiet` prints less: `inst refetch` only the number of skipped repos, `sim run`,
-`sim submit`, `test run`, and `test submit` no note about changed sources. It has
+`sim submit`, `test run`, and `test submit` no note about changed sources (which
+names the option, but not when `import` started the simulation). It has
 no short form, `-q` being the queue. `-s`/`--silent` was the name of both. It
 still works everywhere, is hidden, and gets one yellow line on stderr before the
 command runs, `Warning: --silent is deprecated. Use --no-prompt.` (or
@@ -5343,10 +5350,10 @@ entry and per MiB. A finished tree carries a marker; one without it, or
 without its `path` (a scratch purge removes files, not directories), is
 unpacked again. A download the server says is over 1 GiB (HEAD,
 `Content-Length`) is asked about on a terminal, taken with `-y`, and refused
-otherwise, naming `-y`, or on `sim create`, `sim run`, and
-`sim submit`, which have none, `cactup import FILE -y`; the GET then stops past what was announced, or past 1 GiB when
-the server would not say (unless `-y`). The archive's hash is computed with
-progress. `cactup cache inputs` lists the inputs directory, what an
+otherwise. The error names `-y`, or on `sim create`, `sim run`, and `sim submit`,
+which have none, a terminal. The GET then stops past what was announced, or past
+1 GiB when the server would not say (unless `-y`). The archive's hash is computed
+with progress. `cactup cache inputs` lists the inputs directory, what an
 interrupted import left included (`--clear` empties it). The values become the
 simulation's own knobs (§5.1) — a global knob is never changed — and an input
 left to an existing global knob records nothing. An input with no value at all

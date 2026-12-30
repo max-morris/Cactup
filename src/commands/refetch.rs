@@ -227,7 +227,7 @@ pub fn dispatch(ctx: &Ctx, args: RefetchArgs) -> Res<()> {
         if overwrite_modified { plan.skipped.iter().map(|s| s.repo.clone()).collect() } else { selected };
 
     // The skip/force block: before fetching, so it is seen up front, and the
-    // same lines again in the summary. Under -s only the one-line counts
+    // same lines again in the summary. Under --quiet only the one-line counts
     // survive — silence the block, never the fact.
     print_skip_status(&plan.skipped, &forced_repo_names, overwrite_modified, &args, SkipPhase::BeforeFetch);
 
@@ -997,7 +997,7 @@ fn report_orphans(orphans: &[Orphan]) {
 }
 
 /// `--prune`: remove prunable orphans and their arrangement symlinks, behind
-/// a single confirmation. Only `-f` bypasses the confirmation (never `-s`).
+/// a single confirmation. Only `-f` bypasses the confirmation (never `--quiet`).
 /// A dirty repo pruned with `-f` is backed up under `backups` first (see
 /// [`backups_root`]).
 fn prune_orphans(

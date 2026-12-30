@@ -309,8 +309,14 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
     summary.at(if args.submit { "submitting" } else { "running" });
     let before = crate::sim::restart::list_ids(&sim.dir)?;
     let started = match started_command(&sim_file, args, &sim_name)? {
-        Commands::Sim(SimCommand::Submit(start)) => crate::sim::start::submit(&ctx, start),
-        Commands::Sim(SimCommand::Run(run)) => crate::sim::start::run(&ctx, run),
+        Commands::Sim(SimCommand::Submit(mut start)) => {
+            start.by_import = true;
+            crate::sim::start::submit(&ctx, start)
+        }
+        Commands::Sim(SimCommand::Run(mut run)) => {
+            run.start.by_import = true;
+            crate::sim::start::run(&ctx, run)
+        }
         _ => unreachable!("parsed as sim submit/run"),
     };
     // What the start made, whether it went on to fail or not.
@@ -717,11 +723,7 @@ pub(crate) fn sim_file_for_config(
     }
     let repo = repo_source(ctx, sim_file, &[], Asker::Start)?;
     let source = Fetching { repo: repo.as_ref(), bundle: None };
-    // These commands have no `-y`; `import` does, and makes the simulation too.
-    let policy = SizePolicy {
-        instead: Some(format!("cactup import {} -y", paste_word(&file.display().to_string()))),
-        ..SizePolicy::new(std::io::stdin().is_terminal(), false)
-    };
+    let policy = SizePolicy { has_yes: false, ..SizePolicy::new(std::io::stdin().is_terminal(), false) };
     settle_inputs(ctx, &sim_file.inputs, &[], &policy, source, Asker::Start)
 }
 

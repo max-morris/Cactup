@@ -1,6 +1,6 @@
 //! `cactup install` — install a Cactus release, stack, or thornlist.
 
-use super::{machine, p2s, prompt_with_default, Ctx};
+use super::{machine, p2s, prompt_until, prompt_with_default, Ctx};
 use crate::args::InstallArgs;
 use crate::bundle::Bundle;
 use crate::database::CactusInstallation;
@@ -175,16 +175,16 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
             return Ok(());
         }
         None if no_prompt => alias_default.clone(),
-        None => loop {
-            let alias_sel = prompt_with_default("What should the installation's alias be?", &alias_default)?;
-            if database.installations.contains_key(&alias_sel) {
-                println!("{}", format!("Installation {} already exists; choose another alias.", alias_sel.bold()).bright_red());
-            } else if !valid_alias(&alias_sel) {
-                println!("{}", format!("{} is not a valid alias: use only letters, digits, '-', '_', and '.'.", alias_sel.bold()).bright_red());
+        None => prompt_until("What should the installation's alias be?", &alias_default, "Pass an alias with --alias.", |alias| {
+            if database.installations.contains_key(alias) {
+                println!("{}", format!("Installation {} already exists; choose another alias.", alias.bold()).bright_red());
+            } else if !valid_alias(alias) {
+                println!("{}", format!("{} is not a valid alias: use only letters, digits, '-', '_', and '.'.", alias.bold()).bright_red());
             } else {
-                break alias_sel;
+                return Ok(Some(alias.to_owned()));
             }
-        }
+            Ok(None)
+        })?,
     };
 
     // §4.7: an unrecognized host gets a machine persisted into the user MDB
@@ -473,8 +473,8 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     Ok(())
 }
 
-/// What `install`'s arguments name, read: the release (asked for on the
-/// terminal unless `no_prompt`), thornlist file, `.sim` file or Cactarium stack.
+/// What `install`'s arguments name, read: the release (asked for unless
+/// `no_prompt`), thornlist file, `.sim` file, or Cactarium stack.
 /// `None` when there is no such release, which has been said.
 pub(super) fn choose_source(
     ctx: &Ctx,
@@ -547,22 +547,22 @@ pub(super) fn choose_source(
                     }
                 },
                 None if no_prompt => releases[0].clone(),
-                None => loop {
-                    let release_sel = prompt_with_default(
-                        // `master` is accepted here too, and this prompt is
-                        // where an interactive user decides — the flag help
-                        // and `cactup releases` are the only other places
-                        // that say so.
-                        "Which release do you want to install (or \"master\")?",
-                        release_default.as_deref().unwrap_or(manifest::MASTER),
-                    )?;
-                    match manifest::resolve_release(repo, releases, &release_sel)? {
-                        Some(selected) => break selected,
-                        None => {
-                            println!("{}", invalid_release(&release_sel));
+                None => prompt_until(
+                    // `master` is accepted here too, and this prompt is
+                    // where an interactive user decides — the flag help
+                    // and `cactup releases` are the only other places
+                    // that say so.
+                    "Which release do you want to install (or \"master\")?",
+                    release_default.as_deref().unwrap_or(manifest::MASTER),
+                    "Name one as `cactup install RELEASE`.",
+                    |release| {
+                        let selected = manifest::resolve_release(repo, releases, release)?;
+                        if selected.is_none() {
+                            println!("{}", invalid_release(release));
                         }
-                    }
-                },
+                        Ok(selected)
+                    },
+                )?,
             };
 
             let content = selected

@@ -324,8 +324,9 @@ replace an existing simulation with one made from the file, pass
 
 The file's inputs are settled as `import` settles them, except that there is
 no `--input` and no `-y`: each is downloaded, or taken from your knob of that
-name (`cactup knob -c KNOB VALUE`), or asked for. Without a terminal, a download
-over 1 GB needs `cactup import FILE -y` instead. Its suggested tasks, CPUs and
+name (`cactup knob -c KNOB VALUE`), or asked for. A download over 1 GB is refused
+without a terminal; `cactup import FILE -y` downloads without asking, and also
+installs and builds what is missing. Its suggested tasks, CPUs and
 GPUs per task, and wall time fill in the options that you don't give. All of
 this happens before anything is made, and again when the same command is
 run after a failed start, before it uses the simulation that it made.
@@ -506,7 +507,8 @@ the install or refetch that it followed stays a success. Run
 Nobody reviews the tips of branches (`@head`, `@master`). For a stack not
 trusted by Cactarium, Cactarium may refuse to serve them at all; if it does
 serve one, cactup warns that it may fetch and build arbitrary code and asks you
-to type `yes`. `--risky-allow-untrusted-artifacts` skips the question (the
+to type `yes`. Without a terminal, or with `--no-prompt` or `--yes`, it refuses
+instead of asking. `--risky-allow-untrusted-artifacts` skips the question (the
 warning still prints), and is the only way to take such a tip in a script. A
 package at a commit that is no published version (`cactup add
 owner/name#commit`) is treated the same.

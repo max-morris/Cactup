@@ -176,7 +176,7 @@ pub(crate) fn download_to(
 /// brings more: how to have it all the same.
 pub(crate) struct Limit {
     pub bytes: u64,
-    pub way_past: String,
+    pub way_past: &'static str,
 }
 
 /// [`download_to`], stopping with an error once more than `limit` bytes

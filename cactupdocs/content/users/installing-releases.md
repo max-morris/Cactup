@@ -51,6 +51,11 @@ cactup install ET_2025_05_v0 --alias myrelease --no-prompt
 ```
 
 `--no-prompt` uses the default for every question not answered by an option.
+Two questions have none, and stop the install with an error that names the option
+to pass: which machine this is, when several claim the host (`--machine`), and
+whether to take [unreviewed code of a stack that is not
+trusted](sharing-simulations.html#code-that-nobody-has-reviewed)
+(`--risky-allow-untrusted-artifacts`).
 (`-s` and `--silent`, its names in older releases, still work.)
 
 ### Installing the master tip

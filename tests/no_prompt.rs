@@ -101,6 +101,69 @@ impl World {
     }
 }
 
+/// On a terminal, `--silent` says its new name and `--no-prompt` nothing, and
+/// neither lets the question deep in the command (which machine this is) out.
+#[test]
+fn nothing_is_asked_on_a_terminal() {
+    if !Command::new("script").arg("--version").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("util-linux")) {
+        eprintln!("skipped: no util-linux `script` to make a terminal with");
+        return;
+    }
+    let w = World::new();
+    for name in ["here", "there"] {
+        w.ok(Input::Open, &["machine", "create", name, "--kind", "generic,cpu", "--no-prompt"]);
+    }
+    w.ok(Input::Open, &["machine", "forget"]);
+    let on_a_terminal = |flag: &str| {
+        let line = format!(
+            "{CACTUP} --mdb-path {}/mdb --hostname box.example.org install --thornlist {} --alias x {flag}",
+            env!("CARGO_MANIFEST_DIR"),
+            w.thornlist("one.th")
+        );
+        // An empty answer to every question, so that one that is asked shows.
+        let mut child = Command::new("script")
+            .args(["-qec", &line, "/dev/null"])
+            .env("SHELL", "/bin/sh")
+            .env("HOME", w.home.path())
+            .env("CACTUP_HOME", w.path("cactup"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all("\n".repeat(10).as_bytes());
+        let out = child.wait_with_output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    for (flag, notice) in [("--silent", true), ("-s", true), ("--no-prompt", false)] {
+        let (ok, said) = on_a_terminal(flag);
+        assert_eq!(said.contains("Warning: --silent is deprecated. Use --no-prompt."), notice, "{flag}: {said}");
+        assert!(!ok && said.contains("pass --machine <name>") && !said.contains("Which machine"), "{flag}: {said}");
+        assert!(!w.has("cactup/cacti/x"), "{flag}");
+    }
+    // Without the flag it is asked.
+    let (_, said) = on_a_terminal("");
+    assert!(said.contains("Which machine is this?"), "{said}");
+}
+
+/// A default that is refused is asked for again, until nobody can answer.
+#[test]
+fn a_refused_default_is_not_asked_for_forever() {
+    let w = World::new();
+    let list = w.thornlist("one.th");
+    w.ok(Input::Open, &["install", "--thornlist", &list, "--no-prompt"]);
+    for input in ["", "\n\n\n\n", "not valid\n", "one\none\n"] {
+        let out = w.run(Input::Text(input), &["install", "--thornlist", &list]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{input:?}");
+        assert!(err.contains("No other answer on stdin\nPass an alias with --alias."), "{input:?}: {err}");
+    }
+    for (input, alias) in [("one\nother\n", "other"), ("\nanother\n", "another")] {
+        w.ok(Input::Text(input), &["install", "--thornlist", &list]);
+        assert!(w.has(&format!("cactup/cacti/{alias}/Cactus")), "{input:?}");
+    }
+}
+
 fn meta(home: &Path) -> String {
     std::fs::read_to_string(home.join("cactup/machines/box/meta.toml")).unwrap()
 }

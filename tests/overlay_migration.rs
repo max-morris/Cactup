@@ -58,7 +58,7 @@ fn concurrent_loads_migrate_an_overlay_once() {
         // The kinds are given: nothing about this host may shape the overlay.
         cactup(
             &home,
-            &["--hostname", "box.example.org", "machine", "create", "box", "--kind", "generic,cpu", "--silent", "--no-discover"],
+            &["--hostname", "box.example.org", "machine", "create", "box", "--kind", "generic,cpu", "--no-prompt", "--no-discover"],
         )
             .output()
             .unwrap(),

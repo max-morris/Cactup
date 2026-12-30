@@ -1736,6 +1736,9 @@ pub(crate) struct SimStartArgs {
     /// The old name of `--quiet`: works, and [`Commands::silent_means`] says so.
     #[clap(short, long, hide = true)]
     pub silent: bool,
+    /// Set by `import`, which has no `--quiet` to name.
+    #[clap(skip)]
+    pub by_import: bool,
     #[clap(flatten)]
     pub start_flags: StartFlags,
     #[clap(flatten)]
@@ -2053,20 +2056,69 @@ mod tests {
         }
     }
 
+    /// Each command with the deprecated `--silent`: its path, what else its line
+    /// needs, and the option's new name.
+    const SILENT: [(&str, &str, &str); 7] = [
+        ("inst refetch", "", "--quiet"),
+        ("install", "master", "--no-prompt"),
+        ("machine create", "m", "--no-prompt"),
+        ("sim run", "s", "--quiet"),
+        ("sim submit", "s", "--quiet"),
+        ("test run", "", "--quiet"),
+        ("test submit", "", "--quiet"),
+    ];
+
+    /// Each command with `--yes`, and what else its line needs.
+    const YES: [(&str, &str); 6] = [
+        ("add", "o/p"),
+        ("bundle import", "o/s"),
+        ("import", "o/s"),
+        ("remove", "o/p"),
+        ("sim export", "s"),
+        ("sim pack", "x.th x.par"),
+    ];
+
+    /// The lists tested below are all there is: a new command with `--yes`,
+    /// `--no-prompt`, or `--quiet` has to be in them, and so in
+    /// `Commands::asks_nothing` and `Commands::silent_means`.
+    #[test]
+    fn every_command_that_asks_nothing_is_tested() {
+        fn walk(command: &clap::Command, path: &str, found: &mut Vec<(String, String)>) {
+            for arg in command.get_arguments() {
+                let id = arg.get_id().as_str();
+                if ["yes", "no_prompt", "quiet", "silent"].contains(&id) {
+                    found.push((id.to_owned(), path.to_owned()));
+                }
+                if id == "yes" {
+                    let aliases = arg.get_all_aliases().unwrap_or_default();
+                    assert!(aliases.contains(&"no-prompt"), "`{path} --yes` has no alias --no-prompt");
+                }
+            }
+            for sub in command.get_subcommands() {
+                walk(sub, format!("{path} {}", sub.get_name()).trim_start(), found);
+            }
+        }
+        let mut found = Vec::new();
+        walk(&<Args as clap::CommandFactory>::command(), "", &mut found);
+        let with = |id: &str| {
+            let mut paths: Vec<&str> = found.iter().filter(|(i, _)| i == id).map(|(_, path)| path.as_str()).collect();
+            paths.sort();
+            paths
+        };
+        let renamed = |new: &str| -> Vec<&str> { SILENT.iter().filter(|s| new.is_empty() || s.2 == new).map(|s| s.0).collect() };
+        assert_eq!(with("yes"), YES.map(|y| y.0));
+        assert_eq!(with("silent"), renamed(""));
+        assert_eq!(with("no_prompt"), renamed("--no-prompt"));
+        assert_eq!(with("quiet"), renamed("--quiet"));
+    }
+
     /// Both names of `--no-prompt` and of `--quiet` do the same, and only the
     /// old one is remarked on.
     #[test]
     fn silent_still_works_under_its_new_names() {
         let command = |line: &str| Args::try_parse_from(line.split(' ')).unwrap_or_else(|e| panic!("{line}: {e}")).command;
-        for (line, new) in [
-            ("cactup install master", "--no-prompt"),
-            ("cactup machine create m", "--no-prompt"),
-            ("cactup inst refetch", "--quiet"),
-            ("cactup sim run s", "--quiet"),
-            ("cactup sim submit s", "--quiet"),
-            ("cactup test run", "--quiet"),
-            ("cactup test submit", "--quiet"),
-        ] {
+        for (path, operands, new) in SILENT {
+            let line = &format!("cactup {path} {operands}").trim_end().to_owned();
             let set = |c: &Commands| match c {
                 Commands::Inst(InstallationCommand::Refetch(args)) => args.quiet(),
                 Commands::Sim(SimCommand::Submit(args)) => args.quiet(),
@@ -2090,14 +2142,8 @@ mod tests {
     /// `--no-prompt` is taken where `--yes` is, and means the same.
     #[test]
     fn no_prompt_is_yes() {
-        for line in [
-            "cactup add o/p",
-            "cactup remove o/p",
-            "cactup import o/s",
-            "cactup bundle import o/s",
-            "cactup sim export s",
-            "cactup sim pack x.th x.par",
-        ] {
+        for (path, operands) in YES {
+            let line = format!("cactup {path} {operands}");
             let asks_nothing = |flag: &str| {
                 let argv = line.split(' ').chain(flag.split_whitespace());
                 Args::try_parse_from(argv).unwrap_or_else(|e| panic!("{line} {flag}: {e}")).command.asks_nothing()
