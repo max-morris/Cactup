@@ -269,8 +269,8 @@ mod tests {
 
     #[test]
     fn each_failure_is_named() {
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        assert_eq!(get(&format!("http://{free}/")), Why::Refused);
+        // Nothing listens on port 9.
+        assert_eq!(get("http://127.0.0.1:9/"), Why::Refused);
         assert_eq!(get("http://nowhere.invalid/"), Why::Unresolved);
         assert_eq!(get(&server("", true)), Why::TimedOut);
         assert_eq!(get(&server("", false)), Why::Closed);

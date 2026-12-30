@@ -200,12 +200,8 @@ mod tests {
     /// whether `transient` can see the cause at all.
     #[test]
     fn transient_classifies_real_gix_transport_failures() {
-        // Nothing listening: the connection is refused.
-        let closed = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
-        };
-        let refused = clone_error(&format!("http://127.0.0.1:{closed}/repo.git"));
+        // Nothing listens on port 9: the connection is refused.
+        let refused = clone_error("http://127.0.0.1:9/repo.git");
         assert!(transient(&refused), "{refused:#}");
 
         let unavailable = clone_error(&serve("503 Service Unavailable"));

@@ -548,6 +548,7 @@ mod tests {
         let asked = serve("unresolved.probe.test", Mode::Public);
         assert_eq!(check_now("https://unresolved.probe.test/o/r"), Verdict::Publish("https://unresolved.probe.test/o/r".to_owned()));
         assert!(asked.try_recv().is_ok(), "asked");
+        UNRESOLVED.lock().unwrap().insert("nowhere.invalid".to_owned());
         let nowhere = check_now("https://nowhere.invalid/o/r.git");
         assert_eq!(
             refused(&nowhere),
@@ -671,8 +672,8 @@ mod tests {
         );
         assert!(refused(&check_now("http://localhost:9/org/r.git")).contains("localhost is not a public address"));
         // A connection refused is said by its kind, with no URL in the detail.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        ROUTES.lock().unwrap().insert("closed.probe.test".to_owned(), format!("http://127.0.0.1:{closed}"));
+        // Nothing listens on port 9.
+        ROUTES.lock().unwrap().insert("closed.probe.test".to_owned(), "http://127.0.0.1:9".to_owned());
         assert_eq!(
             refused(&check_now("https://closed.probe.test/o/r")),
             "https://closed.probe.test/o/r can't be checked: its host couldn't be reached (connection refused)"

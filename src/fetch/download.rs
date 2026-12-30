@@ -518,8 +518,21 @@ pub(crate) mod test_server {
         requests: usize,
         reply: impl Fn(&str, &[u8]) -> (&'static str, String, Vec<u8>) + Send + 'static,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let port = listener.local_addr().expect("local addr").port();
+        serve_on(std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback"), requests, reply)
+    }
+
+    /// [`serve_with_body`] on `listener`. What tests keep by server address
+    /// starts empty: the kernel hands out the port of a stopped server again,
+    /// and what an earlier test stored for it is not this server's.
+    fn serve_on(
+        listener: std::net::TcpListener,
+        requests: usize,
+        reply: impl Fn(&str, &[u8]) -> (&'static str, String, Vec<u8>) + Send + 'static,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let address = listener.local_addr().expect("local addr").to_string();
+        let base = format!("http://{address}");
+        crate::cactarium::TEST_TOKENS.lock().expect("test tokens poisoned").remove(&base);
+        crate::fetch::anonymous::PUBLIC_IN_TESTS.lock().expect("test hosts poisoned").remove(&address);
         let handle = std::thread::spawn(move || {
             let mut heads = Vec::new();
             for _ in 0..requests {
@@ -562,6 +575,20 @@ pub(crate) mod test_server {
             }
             heads
         });
-        (format!("http://127.0.0.1:{port}"), handle)
+        (base, handle)
+    }
+
+    /// A server on a port that an earlier test's server had is not given that
+    /// server's token, nor taken as public.
+    #[test]
+    fn a_reused_port_starts_with_nothing_stored() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        crate::cactarium::TEST_TOKENS.lock().unwrap().insert(format!("http://{address}"), "stale".into());
+        crate::fetch::anonymous::PUBLIC_IN_TESTS.lock().unwrap().insert(address.clone());
+        let (base, _) = serve_on(listener, 1, |_, _| ("200 OK", String::new(), Vec::new()));
+        assert_eq!(base, format!("http://{address}"));
+        assert!(!crate::cactarium::TEST_TOKENS.lock().unwrap().contains_key(&base));
+        assert!(!crate::fetch::anonymous::PUBLIC_IN_TESTS.lock().unwrap().contains(&address));
     }
 }
