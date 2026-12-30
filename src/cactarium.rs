@@ -1493,10 +1493,9 @@ mod tests {
 
     #[test]
     fn an_unreachable_registry_is_one_line_naming_it() {
-        // A port nothing listens on: bound, then let go.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let base = format!("http://127.0.0.1:{port}");
-        let err = format!("{:#}", Client::at(&base).resolve("a/b", "package").unwrap_err());
+        // Nothing listens on port 9.
+        let base = "http://127.0.0.1:9";
+        let err = format!("{:#}", Client::at(base).resolve("a/b", "package").unwrap_err());
         assert!(err.starts_with(&format!("Cactarium at {base} isn't reachable (")), "{err}");
         assert!(err.contains("cactarium-url") && !err.contains("error sending request"), "{err}");
     }

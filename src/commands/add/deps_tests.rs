@@ -745,11 +745,11 @@ fn remove_offline_refuses_unless_no_deps() {
     let it = z4c();
     let s = &it.setup;
     s.add(&["max/z4c"], yes()).unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // Nothing listens on port 9.
     s.ctx
         .db
-        .update(move |d| {
-            d.set_knob(crate::cactarium::URL_KNOB, format!("http://127.0.0.1:{port}"));
+        .update(|d| {
+            d.set_knob(crate::cactarium::URL_KNOB, "http://127.0.0.1:9".to_owned());
             Ok(())
         })
         .unwrap();
