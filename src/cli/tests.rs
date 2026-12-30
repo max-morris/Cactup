@@ -261,9 +261,6 @@ fn verb_usage_puts_names_first() {
     assert!(narrow.contains("Usage: cactup stack publish <FILE> <OWNER/NAME>\n       --version <VERSION> [OPTIONS]\n"), "{narrow}");
 }
 
-/// `--silent` is not yet written by these rules.
-const NOT_YET: &str = "silent";
-
 /// The rules for help texts (spec §3, "Help"): an option says what it does in
 /// one line of a page 100 columns wide, and what follows from it is in the
 /// documentation. So `--help` has nothing to add to `-h`.
@@ -283,7 +280,7 @@ fn help_is_terse() {
             wrong.push(format!("`{path}` names the Einstein Toolkit"));
         }
         let help = output(&format!("{path} -h"));
-        if !command.get_arguments().any(|a| a.get_id() == NOT_YET) && help != output(&format!("{path} --help")) {
+        if help != output(&format!("{path} --help")) {
             wrong.push(format!("`{path}`: --help is not the page of -h"));
         }
         let at: Vec<String> = path.split_whitespace().map(str::to_owned).collect();
@@ -313,7 +310,7 @@ fn help_is_terse() {
             if !alone && (width(arg) > room || too_long == 0) {
                 fault(&format!("not one line of the page ({} columns, {room} available): {text}", width(arg)));
             }
-            if id != NOT_YET && (arg.get_long_help().is_some() || text.ends_with('.')) {
+            if arg.get_long_help().is_some() || text.ends_with('.') {
                 fault("a second paragraph, or a final period");
             }
             if text.contains(['{', '}', '§']) || (text.contains("Einstein Toolkit") && id != "manifest_url") {
@@ -420,7 +417,7 @@ fn every_command_has_a_row_of_global_options() {
 }
 
 /// A command shows its own options, except the ones that the table hides
-/// there and the ones that only a job script gives (§8.3.1).
+/// there, the ones that only a job script gives (§8.3.1), and `--silent`.
 #[test]
 fn own_options_are_hidden_only_where_the_table_says() {
     for (path, ids) in tables::HIDDEN {
@@ -434,7 +431,9 @@ fn own_options_are_hidden_only_where_the_table_says() {
         let command = defined(&path);
         let (scripts, own): (Vec<&clap::Arg>, Vec<&clap::Arg>) =
             command.get_arguments().filter(|a| !a.is_global_set()).partition(|a| a.is_hide_set());
-        by_scripts.extend(longs(scripts.into_iter()).into_iter().map(|long| format!("{path} {long}")));
+        // The old name of --no-prompt and --quiet: never shown, and it says so when used.
+        let scripts = scripts.into_iter().filter(|a| a.get_id() != "silent");
+        by_scripts.extend(longs(scripts).into_iter().map(|long| format!("{path} {long}")));
         let at: Vec<String> = path.split_whitespace().map(str::to_owned).collect();
         let hidden = entry(tables::HIDDEN, &at).unwrap_or_default();
         let mut expected = longs(own.into_iter().filter(|a| !hidden.contains(&a.get_id().as_str())));

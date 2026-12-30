@@ -1077,15 +1077,15 @@ impl Unreviewed {
     }
 }
 
-/// Whether there is a terminal to ask a question on.
+/// Whether a question written to stderr can be asked.
 pub(crate) fn interactive() -> bool {
     use std::io::IsTerminal;
-    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+    crate::commands::can_ask() && std::io::stderr().is_terminal()
 }
 
 /// The warning for an untrusted stack's or package's unreviewed source,
 /// then the yes it needs: typed at a terminal, or given up front by the
-/// flag. Without either there is nobody to ask, so it is refused.
+/// flag. With neither, or under `--no-prompt`, it is refused.
 pub(crate) fn confirm_untrusted(slug: &str, kind: &str, what: Unreviewed, allow: bool) -> Res<()> {
     confirm_untrusted_on(slug, kind, what, allow, interactive())
 }
@@ -1103,7 +1103,7 @@ pub(crate) fn confirm_untrusted_on(slug: &str, kind: &str, what: Unreviewed, all
     }
     if !interactive {
         bail!(
-            "Refusing the untrusted {} {slug} without a terminal to confirm\n\
+            "Refusing the untrusted {} {slug} without a confirmation\n\
              Use a release (owner/name@X.Y.Z or a range), or pass --risky-allow-untrusted-artifacts.",
             what.noun()
         );
@@ -1637,7 +1637,7 @@ mod tests {
 
         confirm_untrusted_on("et/et-stack@head", "stack", Unreviewed::Tip, true, false).unwrap();
         let err = format!("{:#}", confirm_untrusted_on("et/et-stack@head", "stack", Unreviewed::Tip, false, false).unwrap_err());
-        assert!(err.contains("without a terminal") && err.contains("--risky-allow-untrusted-artifacts"), "{err}");
+        assert!(err.contains("without a confirmation") && err.contains("--risky-allow-untrusted-artifacts"), "{err}");
     }
 
     /// Whether an installed version was yanked since: from the package's

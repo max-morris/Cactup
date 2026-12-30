@@ -172,6 +172,13 @@ pub(crate) fn download_to(
     download_to_limited(client, url, dest, progress, None)
 }
 
+/// The most that a download may bring, and the end of the error for one that
+/// brings more: how to have it all the same.
+pub(crate) struct Limit {
+    pub bytes: u64,
+    pub way_past: String,
+}
+
 /// [`download_to`], stopping with an error once more than `limit` bytes
 /// arrive (or the server announces more): a download whose size was agreed
 /// to never grows past it.
@@ -180,9 +187,9 @@ pub(crate) fn download_to_limited(
     url: &str,
     dest: &mut impl std::io::Write,
     progress: &mut impl prodash::Progress,
-    limit: Option<u64>,
+    limit: Option<&Limit>,
 ) -> crate::Res<u64> {
-    let too_big = |limit: u64| anyhow!("{url} is bigger than {}; pass -y to download it anyway", crate::progress::bytes(limit as usize));
+    let too_big = |limit: &Limit| anyhow!("{url} is bigger than {}{}", crate::progress::bytes(limit.bytes as usize), limit.way_past);
     let mut response = client
         .get(url)
         .send()
@@ -190,7 +197,7 @@ pub(crate) fn download_to_limited(
         .map_err(crate::neterr::Failed::from)
         .with_context(|| format!("Failed to download {url}"))?;
     if let (Some(limit), Some(announced)) = (limit, response.content_length())
-        && announced > limit
+        && announced > limit.bytes
     {
         return Err(too_big(limit));
     }
@@ -218,7 +225,7 @@ pub(crate) fn download_to_limited(
             .with_context(|| format!("Failed to save the download of {url}"))?;
         total += n as u64;
         if let Some(limit) = limit
-            && total > limit
+            && total > limit.bytes
         {
             return Err(too_big(limit));
         }

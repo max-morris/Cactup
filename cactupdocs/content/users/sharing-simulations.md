@@ -323,9 +323,10 @@ replace an existing simulation with one made from the file, pass
 `--overwrite`, as with a parfile; `-f` implies both.
 
 The file's inputs are settled as `import` settles them, except that there is
-no `--input`: each is downloaded, or taken from your knob of that name
-(`cactup knob -c KNOB VALUE`), or asked for. Its suggested tasks, CPUs and
-GPUs per task and wall time fill in the options that you don't give. All of
+no `--input` and no `-y`: each is downloaded, or taken from your knob of that
+name (`cactup knob -c KNOB VALUE`), or asked for. Without a terminal, a download
+over 1 GB needs `cactup import FILE -y` instead. Its suggested tasks, CPUs and
+GPUs per task, and wall time fill in the options that you don't give. All of
 this happens before anything is made, and again when the same command is
 run after a failed start, before it uses the simulation that it made.
 
@@ -629,6 +630,8 @@ package afterward: `inst refetch` keeps it, and `remove` takes it out.
 cactup asks only when the plan goes beyond the packages named. Without a
 terminal it refuses, naming `--yes` and `--dry-run`. `--dry-run` shows the plan
 and changes nothing; `--yes` skips the question.
+(`--yes` never answers for [code that nobody has
+reviewed](#code-that-nobody-has-reviewed): that is refused then.)
 
 What the plan decides:
 

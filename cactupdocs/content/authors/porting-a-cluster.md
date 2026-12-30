@@ -19,14 +19,14 @@ This is a complete, hands-on guide to adding your HPC cluster to cactup. We'll w
 Start with an existing machine as a template. If your cluster is similar to `mike2.hpc.lsu.edu`, use it as the base:
 
 ```sh
-cactup machine create myclu --from-existing mike2 --silent
+cactup machine create myclu --from-existing mike2 --no-prompt
 ```
 
 If you're starting from scratch, let `machine create` work out what kind
 of machine this is:
 
 ```sh
-cactup machine create myclu --silent
+cactup machine create myclu --no-prompt
 ```
 
 It starts from `generic` and fills in the parts for the *kinds* of machine
@@ -35,9 +35,9 @@ partitions (or, without Slurm, this host) have NVIDIA GPUs. It says what
 it inferred. Name the kinds with `--kind` to choose them yourself:
 
 ```sh
-cactup machine create myclu --kind slurm --silent
-cactup machine create myclu --kind slurm,cpu --silent
-cactup machine create myclu --from-existing generic --silent
+cactup machine create myclu --kind slurm --no-prompt
+cactup machine create myclu --kind slurm,cpu --no-prompt
+cactup machine create myclu --from-existing generic --no-prompt
 ```
 
 The first one still infers whether to add `cuda`; the second one never
@@ -99,7 +99,7 @@ the modules, the MPI or the account rules of the site.
 Or let cactup auto-detect your current machine and use it as a base:
 
 ```sh
-cactup machine create myclu --from-existing --silent
+cactup machine create myclu --from-existing --no-prompt
 ```
 
 This creates `~/.cactup/machines/myclu/` with:
@@ -615,7 +615,7 @@ cactup --hostname login3.myclu.edu machine show   # Try other hostnames
 Install a release on your cluster:
 
 ```sh
-cactup install ET_2025_05_v0 --silent
+cactup install ET_2025_05_v0 --no-prompt
 ```
 
 Build a test config:

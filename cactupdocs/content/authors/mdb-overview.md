@@ -141,7 +141,7 @@ If you manage an HPC cluster or workstation, you can add it to cactup:
 
 1. **Create a machine entry** in the user MDB:
    ```sh
-   cactup machine create mylab --from-existing --silent
+   cactup machine create mylab --from-existing --no-prompt
    ```
 
 2. **Edit the generated meta.toml** to set compiler commands, queue names, paths, etc.

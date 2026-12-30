@@ -13,6 +13,7 @@ use crate::args::{Args, BuildStartArgs, Commands, ImportArgs, InstallArgs, SimCo
 use crate::bundle::Bundle;
 #[cfg(test)]
 use crate::args::{StartFlags, TopologyFlags};
+use crate::inputs::SizePolicy;
 use crate::installation::Installation;
 use crate::Res;
 use anyhow::{anyhow, bail, Context};
@@ -117,7 +118,7 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
     // not enough to import from.
     let (path, named, bundle) = match source_of(&args.simfile)? {
         Source::File(file) if crate::bundle::is_bundle(&file) => {
-            let policy = crate::inputs::SizePolicy::new(!args.yes && std::io::stdin().is_terminal(), args.yes);
+            let policy = SizePolicy::new(!args.yes && std::io::stdin().is_terminal(), args.yes);
             let bundle = Bundle::open(&file, &crate::inputs::inputs_dir(ctx)?, &policy)?;
             bundle.warn();
             (bundle.keep_simfile(&crate::CACTUP_ROOT.join("simfiles"))?, file, Some(Arc::new(bundle)))
@@ -174,7 +175,7 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
         None => repo_source(ctx, &sim_file, &args.inputs, Asker::Import)?,
     };
     let source = Fetching { repo: repo.as_ref(), bundle: bundle.as_deref() };
-    let knobs = settle_inputs(ctx, &sim_file.inputs, &args.inputs, interactive, args.yes, source, Asker::Import)?;
+    let knobs = settle_inputs(ctx, &sim_file.inputs, &args.inputs, &SizePolicy::new(interactive, args.yes), source, Asker::Import)?;
 
     // 2. The sources, at their pins.
     summary.at("fetching the sources");
@@ -207,7 +208,8 @@ fn import(ctx: &Ctx, args: &ImportArgs, summary: &mut Summary) -> Res<()> {
                     thornlist: None,
                     simfile: Some(path.clone()),
                     alias: Some(alias.clone()),
-                    silent: !interactive,
+                    no_prompt: !interactive,
+                    silent: false,
                     install_prefix: args.install_prefix.clone(),
                     no_symlink: args.no_symlink,
                     symlink_prefix: None,
@@ -359,6 +361,7 @@ fn refetch_to_pins(
             overwrite: Vec::new(),
             replace_thornlist: true,
             prune: false,
+            quiet: false,
             silent: false,
             dry_run: false,
             bundle,
@@ -714,7 +717,12 @@ pub(crate) fn sim_file_for_config(
     }
     let repo = repo_source(ctx, sim_file, &[], Asker::Start)?;
     let source = Fetching { repo: repo.as_ref(), bundle: None };
-    settle_inputs(ctx, &sim_file.inputs, &[], std::io::stdin().is_terminal(), false, source, Asker::Start)
+    // These commands have no `-y`; `import` does, and makes the simulation too.
+    let policy = SizePolicy {
+        instead: Some(format!("cactup import {} -y", paste_word(&file.display().to_string()))),
+        ..SizePolicy::new(std::io::stdin().is_terminal(), false)
+    };
+    settle_inputs(ctx, &sim_file.inputs, &[], &policy, source, Asker::Start)
 }
 
 /// `word` as it can be pasted into a shell and read back as itself: bare when
@@ -1202,8 +1210,7 @@ fn settle_inputs(
     ctx: &Ctx,
     inputs: &[Input],
     given: &[String],
-    interactive: bool,
-    yes: bool,
+    policy: &SizePolicy,
     from: Fetching,
     asker: Asker,
 ) -> Res<IndexMap<String, String>> {
@@ -1221,7 +1228,6 @@ fn settle_inputs(
     let db = ctx.db.read()?;
     // Resolved only when an input is fetched: finding it may read the machine.
     let mut dir = None;
-    let policy = crate::inputs::SizePolicy::new(interactive, yes);
     let mut knobs = IndexMap::new();
     let mut missing = Vec::new();
     for input in inputs {
@@ -1233,11 +1239,11 @@ fn settle_inputs(
             if dir.is_none() {
                 dir = Some(crate::inputs::inputs_dir(ctx)?);
             }
-            let value = crate::inputs::fetch(dir.as_deref().expect("set above"), input, &policy, from.repo, from.bundle)
+            let value = crate::inputs::fetch(dir.as_deref().expect("set above"), input, policy, from.repo, from.bundle)
                 .with_context(|| format!("Failed to fetch input {}", input.knob))?;
             println!("  {} = {}", input.knob, value.display());
             Some(value.display().to_string())
-        } else if interactive {
+        } else if policy.interactive {
             let global = db.knob(&input.knob).unwrap_or("");
             let answer = super::prompt_with_default(
                 &format!("Value for the parfile's input {}{what}", input.knob),
@@ -1634,7 +1640,7 @@ pub(crate) mod tests {
         let ctx = ctx(tmp.path());
         let inputs = [input("kadath-initial-data"), input("eos-table")];
 
-        let err = format!("{:#}", settle_inputs(&ctx, &inputs, &[], false, false, Fetching::default(), Asker::Import).unwrap_err());
+        let err = format!("{:#}", settle_inputs(&ctx, &inputs, &[], &SizePolicy::new(false, false), Fetching::default(), Asker::Import).unwrap_err());
         assert!(
             err.contains("kadath-initial-data") && err.contains("eos-table") && err.contains("--input"),
             "{err}"
@@ -1647,13 +1653,13 @@ pub(crate) mod tests {
             })
             .unwrap();
         let knobs =
-            settle_inputs(&ctx, &inputs, &["kadath-initial-data=/id/bhns.info".to_owned()], false, false, Fetching::default(), Asker::Import)
+            settle_inputs(&ctx, &inputs, &["kadath-initial-data=/id/bhns.info".to_owned()], &SizePolicy::new(false, false), Fetching::default(), Asker::Import)
                 .unwrap();
         assert_eq!(knobs.len(), 1, "the global eos-table is used as is, not copied: {knobs:?}");
         assert_eq!(knobs["kadath-initial-data"], "/id/bhns.info");
 
         let err =
-            format!("{:#}", settle_inputs(&ctx, &inputs, &["nope=1".to_owned()], false, false, Fetching::default(), Asker::Import).unwrap_err());
+            format!("{:#}", settle_inputs(&ctx, &inputs, &["nope=1".to_owned()], &SizePolicy::new(false, false), Fetching::default(), Asker::Import).unwrap_err());
         assert!(err.contains("no input nope"), "{err}");
     }
 
@@ -1831,7 +1837,7 @@ pub(crate) mod tests {
             let ids = sub.get_arguments().map(|a| a.get_id().to_string());
             ids.filter(|id| !has.contains(id.as_str())).collect()
         };
-        let own = ["parfile", "overwrite", "no_sim_check", "silent"];
+        let own = ["parfile", "overwrite", "no_sim_check", "quiet", "silent"];
         assert_eq!(missing("submit"), own);
         let mut run_own = own.to_vec();
         run_own.extend(["restart_id", "sim_dir"]);

@@ -210,6 +210,16 @@ fn run() -> Res<()> {
         use colored::Colorize;
         eprintln!("\n{}\n", notice.yellow().bold());
     }
+    // §3: to somebody who types it, never in a script's output or a job's.
+    if let Some(new) = args.command.silent_means().filter(|_| !compute_node)
+        && std::io::IsTerminal::is_terminal(&std::io::stderr())
+    {
+        use colored::Colorize;
+        eprintln!("{}", format!("Warning: --silent is deprecated. Use {new}.").yellow());
+    }
+    if args.command.asks_nothing() {
+        commands::never_ask();
+    }
 
     // The log-follow views end via Ctrl-C: for them it is how the command
     // finishes, not an interrupt of it.

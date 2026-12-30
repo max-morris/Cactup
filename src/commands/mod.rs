@@ -48,6 +48,22 @@ pub struct Ctx {
     pub db: Db,
 }
 
+/// Set for a command run with `--no-prompt` or `--yes` (see [`never_ask`]).
+static NEVER_ASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The command was told not to ask, so none of its questions may reach the
+/// terminal, however deep the code that has one.
+pub fn never_ask() {
+    NEVER_ASK.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a question that has no default can be asked: stdin is a terminal,
+/// and the command was not told not to ask.
+pub fn can_ask() -> bool {
+    use std::io::IsTerminal;
+    !NEVER_ASK.load(std::sync::atomic::Ordering::Relaxed) && std::io::stdin().is_terminal()
+}
+
 /// Ask a question on the terminal, offering `default` (accepted by an empty
 /// line or EOF).
 pub fn prompt_with_default(question: &str, default: &str) -> Res<String> {

@@ -784,7 +784,7 @@ fn skip_status_lines(
     skipped: &[fetch::SkippedRepo],
     forced: &BTreeSet<String>,
     overwrite_modified: bool,
-    silent: bool,
+    quiet: bool,
     dry_run: bool,
     phase: SkipPhase,
 ) -> Vec<(Tone, String)> {
@@ -817,7 +817,7 @@ fn skip_status_lines(
                 forced_repos.len()
             ),
         ));
-        if !silent {
+        if !quiet {
             for s in &forced_repos {
                 detail(&mut lines, s);
             }
@@ -836,7 +836,7 @@ fn skip_status_lines(
             (SkipPhase::Summary, _) => "skipped",
         };
         lines.push((Tone::Warn, format!("{} repo(s) {verb} (local state preserved).", kept.len())));
-        if !silent {
+        if !quiet {
             for s in &kept {
                 detail(&mut lines, s);
             }
@@ -858,7 +858,7 @@ fn skip_status_lines(
                     format!("--overwrite {}", kept[0].repo).bold()
                 ),
             ));
-            lines.push((Tone::Plain, format!("  Pass {} to hide this list.", "-s/--silent".bold())));
+            lines.push((Tone::Plain, format!("  Hide this list with {}.", "--quiet".bold())));
         }
     }
     lines
@@ -872,7 +872,7 @@ fn print_skip_status(
     phase: SkipPhase,
 ) {
     for (tone, line) in
-        skip_status_lines(skipped, forced, overwrite_modified, args.silent, args.dry_run, phase)
+        skip_status_lines(skipped, forced, overwrite_modified, args.quiet(), args.dry_run, phase)
     {
         match tone {
             Tone::Alarm => println!("{}", line.bright_red().bold()),
@@ -1924,7 +1924,7 @@ mod tests {
     }
 
     #[test]
-    fn skip_status_lines_under_silent_keep_the_counts_and_drop_the_detail() {
+    fn skip_status_lines_under_quiet_keep_the_counts_and_drop_the_detail() {
         let repos = vec![
             skipped("SpacetimeX", &["SpacetimeX/WeylScal4"]),
             skipped("Cottonmouth", &["Cottonmouth/Foo"]),
