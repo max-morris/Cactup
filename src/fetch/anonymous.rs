@@ -548,6 +548,7 @@ mod tests {
         let asked = serve("unresolved.probe.test", Mode::Public);
         assert_eq!(check_now("https://unresolved.probe.test/o/r"), Verdict::Publish("https://unresolved.probe.test/o/r".to_owned()));
         assert!(asked.try_recv().is_ok(), "asked");
+        UNRESOLVED.lock().unwrap().insert("nowhere.invalid".to_owned());
         let nowhere = check_now("https://nowhere.invalid/o/r.git");
         assert_eq!(
             refused(&nowhere),

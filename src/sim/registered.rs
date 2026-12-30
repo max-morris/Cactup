@@ -429,6 +429,8 @@ mod tests {
     fn publish_refuses_before_uploading() {
         use cactup_ecosystem_common::sim::{Input, Parfile, ParfileKind, SimMeta, ThornlistText};
         use fake::{paths, Registry};
+        // The input's host, never asked of the system's DNS.
+        crate::fetch::anonymous::RESOLVES.lock().unwrap().insert("example.org".to_owned(), vec![[140, 82, 112, 3].into()]);
         let tmp = tempfile::tempdir().unwrap();
         let pin = |name: &str, commit: Option<String>, sha256: Option<String>| RepoPin {
             name: name.into(),
@@ -507,7 +509,8 @@ mod tests {
             ..Default::default()
         };
         let (published, asked) = publish(registry, false);
-        assert!(format!("{:#}", published.unwrap_err()).starts_with("No token for Cactarium"));
+        let err = format!("{:#}", published.unwrap_err());
+        assert!(err.starts_with("No token for Cactarium"), "{err}");
         assert!(asked.is_empty(), "no token, nothing asked: {asked:?}");
         let registry = Registry {
             packages: vec![("https://example.org/o/a".into(), "et/a".into(), Some("1.0.0".into()))],

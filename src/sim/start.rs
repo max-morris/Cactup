@@ -3097,7 +3097,9 @@ mod tests {
     }
 
     /// A download section of `url` fetching `file`, pinned by `sha256` if given.
+    /// `dl.share.test` is a public host, never asked of the system's DNS.
     fn download(url: &str, file: &str, sha256: Option<&str>) -> String {
+        crate::fetch::anonymous::RESOLVES.lock().unwrap().insert("dl.share.test".to_owned(), vec![[140, 82, 112, 3].into()]);
         let pin = sha256.map(|h| format!("!CHECKSUM_SHA256 = {h}\n")).unwrap_or_default();
         format!("!TARGET = $ROOT/dl\n!TYPE = https\n!URL = {url}\n{pin}!CHECKOUT = {file}\n")
     }
