@@ -417,7 +417,8 @@ fn every_command_has_a_row_of_global_options() {
 }
 
 /// A command shows its own options, except the ones that the table hides
-/// there, the ones that only a job script gives (§8.3.1), and `--silent`.
+/// there, the ones that only a job script gives (§8.3.1), the opposites named
+/// by the line of their flag (`--no-debug`), and `--silent`.
 #[test]
 fn own_options_are_hidden_only_where_the_table_says() {
     for (path, ids) in tables::HIDDEN {
@@ -431,8 +432,15 @@ fn own_options_are_hidden_only_where_the_table_says() {
         let command = defined(&path);
         let (scripts, own): (Vec<&clap::Arg>, Vec<&clap::Arg>) =
             command.get_arguments().filter(|a| !a.is_global_set()).partition(|a| a.is_hide_set());
+        // `--no-debug`: named by the line of `--debug`.
+        let named = |a: &&clap::Arg| {
+            let long = format!("--{}", a.get_long().unwrap_or_default());
+            let line = |b: &clap::Arg| b.get_help().is_some_and(|h| h.to_string().ends_with(&format!("(off: {long})")));
+            long.starts_with("--no-") && command.get_arguments().any(line)
+        };
+        let scripts = scripts.into_iter().filter(|a| !named(a));
         // The old name of --no-prompt and --quiet: never shown, and it says so when used.
-        let scripts = scripts.into_iter().filter(|a| a.get_id() != "silent");
+        let scripts = scripts.filter(|a| a.get_id() != "silent");
         by_scripts.extend(longs(scripts).into_iter().map(|long| format!("{path} {long}")));
         let at: Vec<String> = path.split_whitespace().map(str::to_owned).collect();
         let hidden = entry(tables::HIDDEN, &at).unwrap_or_default();

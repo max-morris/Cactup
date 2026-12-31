@@ -1882,6 +1882,8 @@ pub(crate) mod tests {
         assert_eq!(all.opts.flags.flavor.as_deref(), Some("cpu"));
         let f = &all.opts.flags;
         assert!(f.force && f.debug && f.optimize && f.unsafe_build && f.profile && f.reconfig && f.clean);
+        let off = start(&["s.sim", "--no-debug", "--no-optimize", "--no-unsafe", "--no-profile"]).opts.flags;
+        assert_eq!([off.debug(), off.optimize(), off.unsafe_build(), off.profile()], [Some(false); 4]);
         assert!(f.make_jobs.is_some() && f.virtual_executable.is_some() && all.opts.ignore_machine);
         assert_eq!(all.opts.universe.universe.as_deref(), Some("u"));
         assert!(start(&["s.sim", "--optionlist", "o.cfg"]).opts.flags.optionlist.is_some());

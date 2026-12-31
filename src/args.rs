@@ -942,18 +942,26 @@ pub(crate) struct BuildFlagArgs {
     /// Use this optionlist instead of a flavor
     #[clap(long, value_name = "FILE", conflicts_with = "flavor")]
     pub optionlist: Option<PathBuf>,
-    /// Debug build
-    #[clap(long)]
+    /// Debug build (off: --no-debug)
+    #[clap(long, overrides_with_all = ["debug", "no_debug"])]
     pub debug: bool,
-    /// Optimized build (on by default)
-    #[clap(long)]
+    #[clap(long = "no-debug", hide = true, overrides_with_all = ["debug", "no_debug"])]
+    pub no_debug: bool,
+    /// Optimized build, the default (off: --no-optimize)
+    #[clap(long, overrides_with_all = ["optimize", "no_optimize"])]
     pub optimize: bool,
-    /// Optimize with unsafe math (results may change)
-    #[clap(long = "unsafe")]
+    #[clap(long = "no-optimize", hide = true, overrides_with_all = ["optimize", "no_optimize"])]
+    pub no_optimize: bool,
+    /// Set UNSAFE=yes (off: --no-unsafe)
+    #[clap(long = "unsafe", overrides_with_all = ["unsafe_build", "no_unsafe_build"])]
     pub unsafe_build: bool,
-    /// Profiling build
-    #[clap(long)]
+    #[clap(long = "no-unsafe", hide = true, overrides_with_all = ["unsafe_build", "no_unsafe_build"])]
+    pub no_unsafe_build: bool,
+    /// Profiling build (off: --no-profile)
+    #[clap(long, overrides_with_all = ["profile", "no_profile"])]
     pub profile: bool,
+    #[clap(long = "no-profile", hide = true, overrides_with_all = ["profile", "no_profile"])]
+    pub no_profile: bool,
     // §7.8
     /// Configure again, then build what changed
     #[clap(long)]
@@ -969,6 +977,29 @@ pub(crate) struct BuildFlagArgs {
     /// Use this executable instead of building one
     #[clap(long, alias = "virtual", value_name = "FILE")]
     pub virtual_executable: Option<PathBuf>,
+}
+
+// §7.6
+/// The build flags kept by a config. Each argument overrides itself and its
+/// opposite, so that the last one on the line counts, and at most one of a
+/// pair is set. `None`: neither was given.
+impl BuildFlagArgs {
+    pub fn debug(&self) -> Option<bool> {
+        chosen(self.debug, self.no_debug)
+    }
+    pub fn optimize(&self) -> Option<bool> {
+        chosen(self.optimize, self.no_optimize)
+    }
+    pub fn unsafe_build(&self) -> Option<bool> {
+        chosen(self.unsafe_build, self.no_unsafe_build)
+    }
+    pub fn profile(&self) -> Option<bool> {
+        chosen(self.profile, self.no_profile)
+    }
+}
+
+fn chosen(on: bool, off: bool) -> Option<bool> {
+    (on || off).then_some(on)
 }
 
 #[cfg(test)]
@@ -2110,6 +2141,58 @@ mod tests {
         assert_eq!(with("silent"), renamed(""));
         assert_eq!(with("no_prompt"), renamed("--no-prompt"));
         assert_eq!(with("quiet"), renamed("--quiet"));
+    }
+
+    /// A config keeps these flags, so each needs a way back to off. A key is
+    /// named like its option; one that is not has to be translated here.
+    #[test]
+    fn every_stored_build_flag_has_an_opposite() {
+        let root = Args::command();
+        let stored = toml::Table::try_from(crate::build::BuildFlags::default()).unwrap();
+        assert_eq!(stored.len(), 4, "{stored}");
+        for name in ["build", "import"] {
+            let command = root.find_subcommand(name).unwrap();
+            for key in stored.keys() {
+                for long in [key.clone(), format!("no-{key}")] {
+                    assert!(command.get_arguments().any(|a| a.get_long() == Some(&long)), "{name} has no --{long}");
+                }
+            }
+        }
+    }
+
+    /// The last of a flag and its opposite counts, however often each is given.
+    #[test]
+    fn the_last_build_flag_counts() {
+        type Get = fn(&BuildFlagArgs) -> Option<bool>;
+        let flags: [(&str, Get); 4] = [
+            ("debug", BuildFlagArgs::debug),
+            ("optimize", BuildFlagArgs::optimize),
+            ("unsafe", BuildFlagArgs::unsafe_build),
+            ("profile", BuildFlagArgs::profile),
+        ];
+        for command in ["build c", "build run c", "build submit c", "import s.sim"] {
+            for (name, get) in flags {
+                let given = |words: &str| {
+                    let line = format!("cactup {command} {words}");
+                    let args = Args::try_parse_from(line.split_whitespace()).unwrap_or_else(|e| panic!("{line}: {e}"));
+                    match args.command {
+                        Commands::Build { start, command: None } => get(&start.opts.flags),
+                        Commands::Build { command: Some(BuildCommand::Run(start)), .. } => get(&start.opts.flags),
+                        Commands::Build { command: Some(BuildCommand::Submit(submit)), .. } => get(&submit.start.opts.flags),
+                        Commands::Import(args) => get(&args.build_flags),
+                        other => panic!("{other:?}"),
+                    }
+                };
+                let (on, off) = (format!("--{name}"), format!("--no-{name}"));
+                assert_eq!(given(""), None);
+                assert_eq!(given(&on), Some(true));
+                assert_eq!(given(&off), Some(false));
+                assert_eq!(given(&format!("{on} {off}")), Some(false));
+                assert_eq!(given(&format!("{off} {on}")), Some(true));
+                assert_eq!(given(&format!("{off} {off}")), Some(false));
+                assert_eq!(given(&format!("{on} {off} {on}")), Some(true));
+            }
+        }
     }
 
     /// Both names of `--no-prompt` and of `--quiet` do the same, and only the
