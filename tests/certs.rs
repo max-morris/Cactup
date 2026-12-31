@@ -259,7 +259,7 @@ fn a_thornlist_is_installed_and_refetched() {
         ),
     )
     .unwrap();
-    let args = ["install", "--silent", "--thornlist", list.to_str().unwrap(), "--alias", "x"];
+    let args = ["install", "--no-prompt", "--thornlist", list.to_str().unwrap(), "--alias", "x"];
     w.refuses(&args);
     // What was made for it stays after a failed install.
     std::fs::remove_dir_all(w.home.path().join("cactup")).unwrap();
@@ -274,7 +274,7 @@ fn a_thornlist_is_installed_and_refetched() {
     assert_eq!(read("files/data.txt"), "data");
 
     commit(&w.root.path().join("flesh.git"), &[("README", "newer")]);
-    w.accepts(&["installation", "refetch", "--silent"]);
+    w.accepts(&["installation", "refetch", "--quiet"]);
     assert_eq!(read("README"), "newer");
 }
 
@@ -324,7 +324,7 @@ fn a_redirect_to_a_login_page_is_not_retried() {
 fn cactarium_is_asked() {
     let w = World::new();
     let knob = format!("cactarium-url={}", w.server.url);
-    for args in [["-K", &knob, "install", "o/s", "--silent"].as_slice(), &["-K", &knob, "import", "o/n"]] {
+    for args in [["-K", &knob, "install", "o/s", "--no-prompt"].as_slice(), &["-K", &knob, "import", "o/n"]] {
         let out = w.cactup(args);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains("certificate"), "{err}");
@@ -346,9 +346,9 @@ fn no_ca_certificates() {
         let out = w.command(args).env("SSL_CERT_FILE", "/nonexistent").output().unwrap();
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
-    let err = run(&["-K", &knob, "install", "o/s", "--silent"]);
+    let err = run(&["-K", &knob, "install", "o/s", "--no-prompt"]);
     assert!(err.contains("No CA certificates found.\nCheck SSL_CERT_FILE") && !err.contains("panicked"), "{err}");
-    run(&[FLAG, "-K", &knob, "install", "o/s", "--silent"]);
+    run(&[FLAG, "-K", &knob, "install", "o/s", "--no-prompt"]);
     assert!(!w.server.asked().is_empty());
 }
 

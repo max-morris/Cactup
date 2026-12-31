@@ -2,7 +2,7 @@
 //! §4.7), plus the `resolve()` helper every machine-aware command goes
 //! through.
 
-use super::{prompt_with_default, Ctx};
+use super::{can_ask, prompt_with_default, Ctx};
 use crate::args::MachineCommand;
 use crate::database::{Db, DetectedMachine};
 use crate::mdb::{discover, meta::ScriptKind, optionlist, Layer, Machine, Mdb, OverlayGenerationError};
@@ -10,7 +10,6 @@ use crate::Res;
 use anyhow::{bail, Context};
 use colored::Colorize;
 use std::fs;
-use std::io::IsTerminal;
 use std::path::Path;
 
 mod kind;
@@ -22,7 +21,7 @@ pub fn dispatch(ctx: &Ctx, cmd: MachineCommand) -> Res<()> {
     match cmd {
         MachineCommand::List => list(ctx, &mdb()?),
         MachineCommand::Show { name, flavors } => show(ctx, &mdb()?, name, flavors),
-        MachineCommand::Create { name, from_existing, kind: kinds, silent, no_discover } => {
+        MachineCommand::Create { name, from_existing, kind: kinds, no_prompt, silent, no_discover } => {
             // Before the MDB opens: a bare --kind only lists the kinds.
             let kinds = kind::parse(&kinds)?;
             create_machine_of(
@@ -32,7 +31,7 @@ pub fn dispatch(ctx: &Ctx, cmd: MachineCommand) -> Res<()> {
                 from_existing,
                 &kinds,
                 &kind::probe,
-                silent,
+                no_prompt || silent,
                 no_discover,
                 ctx.globals.hostname.as_deref(),
             )
@@ -217,7 +216,7 @@ fn resolve_inner(
         },
         [only] => only.clone(),
         several => {
-            if !std::io::stdin().is_terminal() {
+            if !can_ask() {
                 bail!(
                     "Host {hostname} is claimed by several machines ({}); \
                      pass --machine <name> to pick one",
@@ -587,11 +586,11 @@ fn create_machine(
     mdb: &Mdb,
     name: Option<String>,
     from_existing: Option<Option<String>>,
-    silent: bool,
+    no_prompt: bool,
     no_discover: bool,
     hostname_override: Option<&str>,
 ) -> Res<String> {
-    create_machine_of(db, mdb, name, from_existing, &[], &PROBE, silent, no_discover, hostname_override)
+    create_machine_of(db, mdb, name, from_existing, &[], &PROBE, no_prompt, no_discover, hostname_override)
         .map(|(name, _)| name)
 }
 
@@ -616,7 +615,7 @@ fn create_machine_of(
     from_existing: Option<Option<String>>,
     kinds: &[&'static kind::Kind],
     probe: &dyn Fn(&[&'static kind::Kind]) -> Res<kind::Facts>,
-    silent: bool,
+    no_prompt: bool,
     no_discover: bool,
     hostname_override: Option<&str>,
 ) -> Res<(String, Vec<String>)> {
@@ -739,7 +738,7 @@ fn create_machine_of(
 
     let default_sim_home = crate::CACTUP_ROOT.join("simulations");
     let default_install_home = crate::CACTUP_ROOT.join("cacti");
-    let (sim_home, install_home) = if silent {
+    let (sim_home, install_home) = if no_prompt {
         (default_sim_home.display().to_string(), default_install_home.display().to_string())
     } else {
         (
@@ -780,9 +779,10 @@ fn create_machine_of(
 
     // The mail/allocation knobs (§4.7, §5) — global, since this
     // `~/.cactup` lives on the machine being created. Only knobs never set
-    // before are prompted for (silent takes the derived defaults). A blank
-    // answer is stored blank, so the question is not asked again; a silent
-    // run stores nothing for an empty default, since nobody answered it.
+    // before are prompted for (`--no-prompt` takes the derived defaults). A
+    // blank answer is stored blank, so the question is not asked again; a run
+    // without questions stores nothing for an empty default, since nobody
+    // answered it.
     let snapshot = db.read()?;
     let mut answers = Vec::new();
     for (knob, question) in [
@@ -791,20 +791,20 @@ fn create_machine_of(
     ] {
         if !snapshot.knob_answered(knob) {
             let default = snapshot.knob_or_default(knob).unwrap_or_default();
-            if silent && default.is_empty() {
+            if no_prompt && default.is_empty() {
                 continue;
             }
-            let answer = if silent { default } else { prompt_with_default(question, &default)? };
+            let answer = if no_prompt { default } else { prompt_with_default(question, &default)? };
             answers.push((knob, answer));
         }
     }
     if !answers.is_empty() {
         db.update(|db| {
             for (knob, value) in answers {
-                // A silent run's derived default is re-checked under the
+                // An unasked derived default is re-checked under the
                 // lock, so it never overwrites a value set since the
                 // snapshot; an answer the user just typed always wins.
-                if !silent || !db.knob_answered(knob) {
+                if !no_prompt || !db.knob_answered(knob) {
                     db.set_knob(knob, value);
                 }
             }
@@ -967,7 +967,7 @@ pub(crate) mod testing {
         ]
     }
 
-    /// `machine create mine --kind <kinds> --silent --no-discover` (no
+    /// `machine create mine --kind <kinds> --no-prompt --no-discover` (no
     /// --kind when `kinds` is empty), on a site of `partitions` (Slurm
     /// answers when there are some) and a host whose GPUs are of
     /// `cuda_archs`.
@@ -976,7 +976,7 @@ pub(crate) mod testing {
         machine_of(kinds, kind::Facts { slurm, partitions, host_cuda_archs: cuda_archs, ..Default::default() })
     }
 
-    /// `machine create mine --kind <kinds> --silent --no-discover`, on a site
+    /// `machine create mine --kind <kinds> --no-prompt --no-discover`, on a site
     /// that `facts` describe.
     pub(crate) fn machine_of(kinds: &str, facts: kind::Facts) -> Made {
         let user = tempfile::tempdir().unwrap();
@@ -1132,7 +1132,7 @@ mod tests {
             &sb.mdb,
             Some("mybox".into()),
             Some(Some("mel5".into())), // --from-existing mel5
-            true,                      // --silent
+            true,                      // --no-prompt
             false,
             Some("mybox.example.org"),
         )
@@ -1151,7 +1151,7 @@ mod tests {
         let origin = machine.meta.cactup.origin.as_ref().unwrap();
         assert_eq!(origin.from, "mel5");
         assert_eq!(origin.hash, hash_machine_dir(&dev_system_root().join("mel5")).unwrap());
-        // Homes written explicitly (silent defaults).
+        // Homes written explicitly (the defaults).
         assert!(machine.meta.paths.simulation_home.as_deref().unwrap().ends_with("simulations"));
         // Stamped with the MDB generation it was written for.
         assert_eq!(machine.meta.cactup.mdb_generation, Some(crate::build_info::MDB_GENERATION));

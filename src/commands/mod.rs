@@ -48,6 +48,22 @@ pub struct Ctx {
     pub db: Db,
 }
 
+/// Set for a command run with `--no-prompt` or `--yes` (see [`never_ask`]).
+static NEVER_ASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The command was told not to ask, so none of its questions may reach the
+/// terminal, however deep the code that has one.
+pub fn never_ask() {
+    NEVER_ASK.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a question that has no default can be asked: stdin is a terminal,
+/// and the command was not told not to ask.
+pub fn can_ask() -> bool {
+    use std::io::IsTerminal;
+    !NEVER_ASK.load(std::sync::atomic::Ordering::Relaxed) && std::io::stdin().is_terminal()
+}
+
 /// Ask a question on the terminal, offering `default` (accepted by an empty
 /// line or EOF).
 pub fn prompt_with_default(question: &str, default: &str) -> Res<String> {
@@ -56,9 +72,47 @@ pub fn prompt_with_default(question: &str, default: &str) -> Res<String> {
     print!("{question} (default: {}): ", default.bold());
     io::stdout().flush()?;
 
-    let input = read_line_interruptibly()?.unwrap_or_default();
-    let input = input.trim();
-    Ok(if input.is_empty() { default.to_owned() } else { input.to_owned() })
+    Ok(answer_or(read_line_interruptibly()?.as_deref(), default))
+}
+
+fn answer_or(line: Option<&str>, default: &str) -> String {
+    match line.unwrap_or_default().trim() {
+        "" => default.to_owned(),
+        answer => answer.to_owned(),
+    }
+}
+
+/// [`prompt_with_default`], again until `accept` takes the answer (it says
+/// what is wrong with one that it does not take). Fails, rather than ask
+/// forever, at the end of stdin and at a second empty line in a row from a
+/// pipe (`yes ''`). `instead` is the line that says how to go on without the
+/// question.
+pub fn prompt_until<T>(
+    question: &str,
+    default: &str,
+    instead: &str,
+    mut accept: impl FnMut(&str) -> Res<Option<T>>,
+) -> Res<T> {
+    use std::io::{self, IsTerminal, Write};
+    let (mut refused, mut was_empty) = (false, false);
+    loop {
+        print!("{question} (default: {}): ", default.bold());
+        io::stdout().flush()?;
+        let line = read_line_interruptibly()?;
+        if refused && line.is_none() {
+            println!();
+            bail!("No other answer on stdin\n{instead}");
+        }
+        if let Some(taken) = accept(&answer_or(line.as_deref(), default))? {
+            return Ok(taken);
+        }
+        refused = true;
+        let empty = line.as_deref().is_none_or(|l| l.trim().is_empty());
+        if line.is_none() || (empty && was_empty && !io::stdin().is_terminal()) {
+            bail!("No other answer on stdin\n{instead}");
+        }
+        was_empty = empty;
+    }
 }
 
 /// One line from stdin (`None` at end of input), failing with "interrupted"

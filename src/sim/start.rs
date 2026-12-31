@@ -458,7 +458,7 @@ fn submit_impl(
     let cfg = ConfigMeta::load(&cactus_root, &sim.meta.configuration)?
         .ok_or_else(|| config_missing_error(&cactus_root, machine, &sim.meta.configuration))?;
     check_sim_machine(machine, sim, &cfg, args.start_flags.ignore_machine || args.force)?;
-    crate::commands::delta::warn_if_sources_diverged(inst, &cfg, args.silent)?;
+    crate::commands::delta::warn_if_sources_diverged(inst, &cfg, args.quiet(), !args.by_import)?;
     let force_queue = args.start_flags.force_queue || args.force;
     let fit = vars::BinaryFit::for_config(machine, &cfg)?;
     let placement = vars::Placement::submit(machine);
@@ -897,7 +897,7 @@ fn run_interactive(
     let cfg = ConfigMeta::load(&cactus_root, &sim.meta.configuration)?
         .ok_or_else(|| config_missing_error(&cactus_root, machine, &sim.meta.configuration))?;
     check_sim_machine(machine, sim, &cfg, args.start.start_flags.ignore_machine || args.start.force)?;
-    crate::commands::delta::warn_if_sources_diverged(inst, &cfg, args.start.silent)?;
+    crate::commands::delta::warn_if_sources_diverged(inst, &cfg, args.start.quiet(), !args.start.by_import)?;
     let force_queue = args.start.start_flags.force_queue || args.start.force;
     let fit = vars::BinaryFit::for_config(machine, &cfg)?;
     let placement = vars::Placement::foreground(machine);
@@ -1465,7 +1465,9 @@ mod tests {
 
     fn start_args(sim: &str, wall: &str) -> SimStartArgs {
         SimStartArgs {
+            quiet: false,
             silent: false,
+            by_import: false,
             sim: Some(sim.to_owned()),
             parfile: None,
             config: None,

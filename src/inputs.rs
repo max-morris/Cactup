@@ -20,6 +20,7 @@
 //! to trust.
 
 use crate::bundle::Bundle;
+use crate::fetch::download::Limit;
 use crate::Res;
 use anyhow::{anyhow, bail, Context};
 use cactup_ecosystem_common::sim::{ArchiveKind, Fixup, Input};
@@ -79,11 +80,30 @@ pub struct SizePolicy {
     pub interactive: bool,
     pub yes: bool,
     pub confirm_above: u64,
+    /// Whether the command has a `-y` for a refusal to name.
+    pub has_yes: bool,
 }
 
 impl SizePolicy {
     pub fn new(interactive: bool, yes: bool) -> SizePolicy {
-        SizePolicy { interactive, yes, confirm_above: CONFIRM_ABOVE }
+        SizePolicy { interactive, yes, confirm_above: CONFIRM_ABOVE, has_yes: true }
+    }
+
+    /// The end of a refusal to ask without a terminal: how to `act`
+    /// ("download it") all the same.
+    fn unasked(&self, act: &str) -> String {
+        match self.has_yes {
+            true => format!("; pass -y to {act} without asking"),
+            false => "\nRun the command on a terminal to be asked.".to_owned(),
+        }
+    }
+
+    /// The end of the error for a download that brings more than it may.
+    fn too_big(&self) -> &'static str {
+        match self.has_yes {
+            true => "; pass -y to download it anyway",
+            false => "",
+        }
     }
 }
 
@@ -151,7 +171,7 @@ pub fn fetch(
 /// Where the bytes of an input's URL are read from.
 enum From<'a> {
     /// The URL itself, no more than this much of it.
-    Url(Option<u64>),
+    Url(Limit),
     /// A bundle's copy of them.
     Bundle(&'a Path),
 }
@@ -159,7 +179,7 @@ enum From<'a> {
 /// What `url` serves, read `from` there into a temporary file in `dir`.
 fn obtain(dir: &Path, url: &str, from: &From, line: &mut crate::progress::Line) -> Res<tempfile::NamedTempFile> {
     match from {
-        From::Url(limit) => download(dir, url, *limit, line),
+        From::Url(limit) => download(dir, url, limit, line),
         From::Bundle(file) => {
             let mut temp = tempfile::NamedTempFile::new_in(dir).context("Failed to create a file for the input")?;
             line.phase("copying");
@@ -180,7 +200,7 @@ pub fn download_for_bundle(dest: &Path, input: &Input, url: &str, policy: &SizeP
     let layout = crate::progress::Layout::for_names([input.knob.as_str()]);
     let mut line = crate::progress::Line::counting(progress.add_child(input.knob.clone()), &input.knob, layout);
     let fetched = (|| -> Res<()> {
-        let temp = download(dir, url, limit, &mut line)?;
+        let temp = download(dir, url, &limit, &mut line)?;
         let size = crate::progress::bytes(temp.as_file().metadata()?.len() as usize);
         if let Some(expected) = &input.sha256 {
             line.phase("checking");
@@ -213,7 +233,7 @@ pub fn unpack_bundle(file: &Path, dest: &Path, size: Option<u64>, policy: &SizeP
                     bail!("Not unpacking '{}'", file.display());
                 }
             } else if !policy.yes {
-                bail!("{shown}; pass -y to unpack it without asking");
+                bail!("{shown}{}", policy.unasked("unpack it"));
             }
             size
         }
@@ -445,14 +465,14 @@ pub(crate) fn file_name(url: &str) -> String {
 fn download(
     dir: &Path,
     url: &str,
-    limit: Option<u64>,
+    limit: &Limit,
     line: &mut crate::progress::Line,
 ) -> Res<tempfile::NamedTempFile> {
     let mut temp = tempfile::NamedTempFile::new_in(dir).context("Failed to create a download file")?;
     line.phase("downloading");
     // Its words with the URL's credentials hidden (a --local export may
     // keep them in the URL).
-    crate::fetch::download::download_to_limited(crate::fetch::download::client()?, url, temp.as_file_mut(), line, limit)
+    crate::fetch::download::download_to_limited(crate::fetch::download::client()?, url, temp.as_file_mut(), line, Some(limit))
         .map_err(|e| anyhow!(crate::fetch::git::scrub(&format!("{e:#}"), url)))?;
     Ok(temp)
 }
@@ -463,7 +483,7 @@ fn download(
 /// against a server that under-reports it); otherwise what the server
 /// announced, with a little slack, or the threshold itself when it would
 /// not say.
-fn confirm_size(url: &str, policy: &SizePolicy) -> Res<Option<u64>> {
+fn confirm_size(url: &str, policy: &SizePolicy) -> Res<Limit> {
     // Bounded: a server that will not answer a HEAD must not hold up a
     // Ctrl-C for the client's whole timeout.
     let size = crate::fetch::download::client()?
@@ -477,17 +497,18 @@ fn confirm_size(url: &str, policy: &SizePolicy) -> Res<Option<u64>> {
         if let Some(size) = size.filter(|s| *s > policy.confirm_above) {
             println!("Downloading {} ({}).", crate::fetch::git::redacted(url), crate::progress::bytes(size as usize));
         }
-        return Ok(Some(MAX_DOWNLOAD));
+        return Ok(Limit { bytes: MAX_DOWNLOAD, way_past: "" });
     }
-    let Some(size) = size else { return Ok(Some(policy.confirm_above)) };
-    let limit = Some(size.saturating_add((size / 100).max(1 << 20)).min(MAX_DOWNLOAD));
+    let limit = |bytes: u64| Limit { bytes, way_past: policy.too_big() };
+    let Some(size) = size else { return Ok(limit(policy.confirm_above)) };
+    let limit = limit(size.saturating_add((size / 100).max(1 << 20)).min(MAX_DOWNLOAD));
     if size <= policy.confirm_above {
         return Ok(limit);
     }
     let shown = crate::progress::bytes(size as usize);
     let url = crate::fetch::git::redacted(url);
     if !policy.interactive {
-        bail!("{url} is {shown}; pass -y to download it without asking");
+        bail!("{url} is {shown}{}", policy.unasked("download it"));
     }
     if !crate::commands::confirm(&format!("{url} is {shown}. Download it? [y/N] "))? {
         bail!("Not downloading {url}");
@@ -999,7 +1020,7 @@ pub fn author(dir: &Path, input: &mut Input, how: &Authoring, policy: &SizePolic
     let layout = crate::progress::Layout::for_names([input.knob.as_str()]);
     let mut line = crate::progress::Line::counting(progress.add_child(input.knob.clone()), &input.knob, layout);
     let fetched = (|| -> Res<(String, Option<PathBuf>)> {
-        let download = download(scratch.path(), url, limit, &mut line)?;
+        let download = download(scratch.path(), url, &limit, &mut line)?;
         line.phase("checking");
         let sha = crate::update::sha256_hex_counting(download.path(), &mut line)?;
         let Some(kind) = ArchiveKind::of_url(url) else {
@@ -1530,9 +1551,9 @@ mod tests {
             repo_file: None,
         };
         let want = sha(&vec![b'x'; 48 << 10]);
-        fetch(dir.path(), &input(want.clone()), &SizePolicy { interactive: false, yes: true, confirm_above: 10 }, None, None).unwrap();
+        fetch(dir.path(), &input(want.clone()), &SizePolicy { confirm_above: 10, ..SizePolicy::new(false, true) }, None, None).unwrap();
         // Without -y and above the threshold: refused before the GET.
-        let err = format!("{:#}", fetch(&dir.path().join("b"), &input(want), &SizePolicy { interactive: false, yes: false, confirm_above: 10 }, None, None).unwrap_err());
+        let err = format!("{:#}", fetch(&dir.path().join("b"), &input(want), &SizePolicy { confirm_above: 10, ..SizePolicy::new(false, false) }, None, None).unwrap_err());
         assert!(err.contains("pass -y"), "{err}");
         drop(server);
     }
@@ -1662,13 +1683,20 @@ mod tests {
         let archive = gz(&gallery_tar());
         let (base, server) = serve(vec![("*", archive.clone())], 1);
         let input = input(format!("{base}/id.tar.gz"), &archive);
-        let strict = SizePolicy { interactive: false, yes: false, confirm_above: 10 };
+        let strict = SizePolicy { confirm_above: 10, ..SizePolicy::new(false, false) };
         let err = format!("{:#}", fetch(dir.path(), &input, &strict, None, None).unwrap_err());
         assert!(err.contains("pass -y"), "{err}");
         server.join().unwrap();
+        // `sim run` has no -y to name.
+        let (base, server) = serve(vec![("*", archive.clone())], 1);
+        let input = self::input(format!("{base}/id.tar.gz"), &archive);
+        let without = SizePolicy { has_yes: false, ..strict };
+        let err = format!("{:#}", fetch(dir.path(), &input, &without, None, None).unwrap_err());
+        assert!(err.ends_with("\nRun the command on a terminal to be asked.") && !err.contains("pass"), "{err}");
+        server.join().unwrap();
         let (base, server) = serve(vec![("*", archive.clone())], 2);
         let input = self::input(format!("{base}/id.tar.gz"), &archive);
-        fetch(dir.path(), &input, &SizePolicy { interactive: false, yes: true, confirm_above: 10 }, None, None).unwrap();
+        fetch(dir.path(), &input, &SizePolicy { confirm_above: 10, ..SizePolicy::new(false, true) }, None, None).unwrap();
         server.join().unwrap();
     }
 }

@@ -656,7 +656,7 @@ the simulation by name via the per-installation registry (§8.1), so they need n
 path flag.
 
 ```
-cactup install [release] [--alias …] [--silent] [--install-prefix …] …   (existing)
+cactup install [release] [--alias …] [--no-prompt] [--install-prefix …] …   (existing)
 cactup show                        (aggregate state view: active installation +
                                     active config + resolved machine; read-only,
                                     never prompts, never writes the DB)
@@ -666,7 +666,7 @@ cactup installation show [<alias>]                (details of one installation)
 cactup installation use <alias>                   (set active installation)
 cactup installation refetch [THORNLIST | --release TAG] [-f]
        [--overwrite-modified] [--overwrite NAMES] [--replace-thornlist]
-       [--prune] [-s|--silent] [-n|--dry-run]     (re-run the component fetch —
+       [--prune] [--quiet] [-n|--dry-run]         (re-run the component fetch —
                                                    see §3.2)
 cactup installation delta [<alias>]               (how the source trees diverged
                                                    from the last fetch — §3.3)
@@ -761,7 +761,7 @@ cactup update [--check] [--prune]                 (D14, §17.3: install the newe
 
 cactup machine show [<name>] [--flavors]         (replaces print-mdb / list-machines)
 cactup machine whoami                             (which machine am I on)
-cactup machine create [<name>] [--from-existing [B]] [--silent] [--no-discover]   (§4.7)
+cactup machine create [<name>] [--from-existing [B]] [--no-prompt] [--no-discover]   (§4.7)
 cactup machine delete <name>                      (§4.7; user-MDB machines only)
 cactup machine forget                             (clear the cached detected machine — §4.3)
 ```
@@ -799,7 +799,42 @@ does are in the user docs, never only in the help. A command may add up to eight
 lines to its first one, for what a reader needs before typing it. "Cactus" is
 what cactup installs; "Einstein Toolkit" is that one distribution, named for its
 releases (`releases`, `--manifest-url`). A test (`help_is_terse`) holds all help
-to this. Not yet: the texts of `--silent`.
+to this.
+
+**Questions.** A command that can ask has an option that keeps it from asking:
+`--no-prompt` (`install`, `machine create`: use the defaults), `-y`/`--yes`
+(`add`, `remove`, `import`, `bundle import`, `sim export`, `sim pack`; the hidden
+`--no-prompt` is the same option), and `-f`/`--force` (`inst delete`, `inst
+refetch --prune`). `main` reads the first two (`Commands::asks_nothing`) and
+calls `commands::never_ask`, so that no question of the command, however deep,
+is asked: which machine this is (§4.3) and an untrusted snapshot (§8.10) are
+then refused with the option that settles them. These questions are asked by
+commands without such an option:
+
+- the inputs of a .sim file (§8.9), by `sim create`, `sim run`, and `sim submit`;
+- which machine this is, by any command (`--machine` answers it);
+- an untrusted snapshot, by `inst refetch --release` and `bundle install`
+  (`--risky-allow-untrusted-artifacts` answers it);
+- the token, by `login` (its argument answers it).
+
+The questions of `install`, `machine create`, `inst delete`, `inst refetch
+--prune`, and `login` are asked with or without a terminal: the answers may come
+from a pipe, and at the end of the input the default is taken (nothing is
+deleted or pruned, and `login` fails). A question asked again after a refused
+answer (the alias, the release) fails there instead, naming the option
+(`commands::prompt_until`). All others need a terminal. Without one
+`add`, `remove`, an untrusted snapshot, and an ambiguous machine are refused,
+naming the option; `import`, `bundle import`, and a .sim file's inputs are
+refused only where an answer is needed; `sim export` and `sim pack` take the
+defaults.
+
+`--quiet` prints less: `inst refetch` only the number of skipped repos, `sim run`,
+`sim submit`, `test run`, and `test submit` no note about changed sources (which
+names the option, but not when `import` started the simulation). It has
+no short form, `-q` being the queue. `-s`/`--silent` was the name of both. It
+still works everywhere, is hidden, and gets one yellow line on stderr before the
+command runs, `Warning: --silent is deprecated. Use --no-prompt.` (or
+`--quiet`), only when stderr is a terminal and never in a job (D11).
 
 **Options where they act.** A command shows an option only where its own work
 reads it. `tables::GLOBALS` has a row for every command that does something,
@@ -898,7 +933,7 @@ links to its paths (a chain). `installation reify` ends the dependence.
 | `sync`, `--remote`, `login`, `execute` | *dropped* (D1) | |
 | `checkout` | `cactup installation refetch` | Native CRL fetcher (§3.2); the Perl `GetComponents` is no longer downloaded or invoked anywhere. `install` uses the same fetch path. |
 | `get-archived-simulation`, `list-archived-simulations` | *dropped* (D2) | |
-| `setup` / `setup-silent` | `cactup machine create [--silent]` (§4.7); `install` calls the silent form on an unrecognized host | Creates a local machine in the user MDB from `generic` with autodetected hardware, made into the kinds of machine inferred for the host (Slurm, CUDA). No per-tree `defs.local.ini`. |
+| `setup` / `setup-silent` | `cactup machine create [--no-prompt]` (§4.7); `install` calls that form on an unrecognized host | Creates a local machine in the user MDB from `generic` with autodetected hardware, made into the kinds of machine inferred for the host (Slurm, CUDA). No per-tree `defs.local.ini`. |
 | `remove-submitscript` | *dropped* | Submit/run scripts are resolved at submit time from the MDB, not baked into the config (§7.6), so there is nothing to remove. |
 
 ### 3.2 `installation refetch` and the native fetcher
@@ -1032,8 +1067,8 @@ is not an error, just a note that `-f` already covers everything). An
 `--overwrite` name matching nothing in the thornlist is a hard error, checked
 before anything is fetched (so `-n` catches it too); a name matching a repo
 that isn't skipped is not an error, just a note that there's nothing to
-overwrite there. `-s/--silent` silences the skip-warning block only — it
-never authorizes deletion. `-n/--dry-run` prints the full classification —
+overwrite there. `--quiet` silences the skip-warning block only — it never
+authorizes deletion. `-n/--dry-run` prints the full classification —
 marking exactly the repos that would be forced under the given flags — and
 touches nothing.
 
@@ -1705,9 +1740,9 @@ Replaces simfactory's `aliaspattern` hostname regex (`simfactory-docs.txt` §9).
   the hostname. A machine with neither file is simply not discoverable — it is
   selectable only via `--machine`.
 - Exactly one claim → that machine. More than one → **prompt the user to
-  disambiguate** — **except in non-interactive mode** (`--silent`, or no tty),
-  where cactup cannot prompt: it then **errors and requires `--machine <name>`**
-  to pick one explicitly. (Recall name-shadowing already removes the
+  disambiguate** — **except in non-interactive mode** (`--no-prompt`,
+  `--yes`, or no tty), where cactup cannot prompt: it then **errors and
+  requires `--machine <name>`** to pick one explicitly. (Recall name-shadowing already removes the
   common self-collision, §4.1, so a genuine multi-match means two distinct
   machines both claim this host.)
 - **Zero claims → fall back to `generic`, do not fail (§4.6).** An unrecognized
@@ -1995,7 +2030,7 @@ Replaces simfactory's `sim setup`/`setup-silent` machine-creation path
 MDB** (§4.1) so it survives MDB updates and is auto-detected next time.
 
 ```
-cactup machine create [<name>] [--from-existing [<base>] | --kind <kind>[,<kind>…]] [--silent] [--no-discover]
+cactup machine create [<name>] [--from-existing [<base>] | --kind <kind>[,<kind>…]] [--no-prompt] [--no-discover]
 cactup machine delete <name>
 ```
 
@@ -2106,7 +2141,7 @@ cactup machine delete <name>
   detected, so no node count is derived from it (§8.5).
 - Sets `simulation-home`/`install-home` (prompted; defaults are the
   `~/.cactup/simulations` and `~/.cactup/cacti` fallbacks, §4.2) and prompts for
-  `mail`/`allocation` knobs unless `--silent` (which takes defaults — the
+  `mail`/`allocation` knobs unless `--no-prompt` (which takes defaults — the
   successor to `setup-silent`).
 - **Generates a `hostname.regexp`** claiming the current host (exact FQDN or
   short name, escaped) so the machine is auto-detected on subsequent runs,
@@ -2119,7 +2154,7 @@ cactup machine delete <name>
   system-MDB machine; suggest overriding instead).
 
 **Install integration.** `cactup install` (existing) calls
-`cactup machine create --silent` when the host is unrecognized — the direct
+`cactup machine create --no-prompt` when the host is unrecognized — the direct
 successor to its current `sim setup-silent` invocation (`src/main.rs`). This is
 where the unprompted persist happens: at install time, an operation that is
 already interactive and already writes files, rather than as a side effect of an
@@ -5315,9 +5350,10 @@ entry and per MiB. A finished tree carries a marker; one without it, or
 without its `path` (a scratch purge removes files, not directories), is
 unpacked again. A download the server says is over 1 GiB (HEAD,
 `Content-Length`) is asked about on a terminal, taken with `-y`, and refused
-otherwise; the GET then stops past what was announced, or past 1 GiB when
-the server would not say (unless `-y`). The archive's hash is computed with
-progress. `cactup cache inputs` lists the inputs directory, what an
+otherwise. The error names `-y`, or on `sim create`, `sim run`, and `sim submit`,
+which have none, a terminal. The GET then stops past what was announced, or past
+1 GiB when the server would not say (unless `-y`). The archive's hash is computed
+with progress. `cactup cache inputs` lists the inputs directory, what an
 interrupted import left included (`--clear` empties it). The values become the
 simulation's own knobs (§5.1) — a global knob is never changed — and an input
 left to an existing global knob records nothing. An input with no value at all
@@ -5439,7 +5475,8 @@ What uses it, all on the login node (D11):
   `yes` typed at the terminal (stdin and stderr both terminals; the prompt
   reads on a thread of its own, so the first Ctrl-C stops it), or with the
   global `--risky-allow-untrusted-artifacts`, which still prints the
-  warning; without a terminal and without the flag it refuses. Install and
+  warning; without the flag, and with no terminal or under `--yes` or
+  `--no-prompt`, it refuses. Install and
   `refetch --release` reach stack tips through
   `cactarium::stack_release_text`, `add` reaches package tips through the
   same `confirm_untrusted`. A release is frozen, so nothing is resolved;

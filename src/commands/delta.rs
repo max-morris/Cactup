@@ -519,7 +519,8 @@ pub fn config_delta(inst: &Installation, name: Option<String>, verbose: bool) ->
 /// recompile — a rebuild happens when the user asks for one, with `cactup
 /// build` — and a run whose sources have moved is often exactly what was
 /// intended (the executable is already built and frozen per simulation).
-/// Suppressed by `-s/--silent`, and any inspection failure is swallowed:
+/// Suppressed by `--quiet` (named in it only `with_quiet`: `import` starts
+/// simulations and has no such option), and any inspection failure is swallowed:
 /// nothing here may stand between the user and their job. The one error is
 /// an interrupt during the probe (§2.4): the user asked cactup to stop, so
 /// the submit or run must not go ahead.
@@ -528,8 +529,8 @@ pub fn config_delta(inst: &Installation, name: Option<String>, verbose: bool) ->
 /// also reads (§7.4): a thorn git does not track that was edited after the
 /// build goes unmentioned here. Stamping means walking every thorn, a cost
 /// not yet judged worth paying on every submit.
-pub fn warn_if_sources_diverged(inst: &Installation, meta: &ConfigMeta, silent: bool) -> Res<()> {
-    if silent || meta.sources.is_none() {
+pub fn warn_if_sources_diverged(inst: &Installation, meta: &ConfigMeta, quiet: bool, with_quiet: bool) -> Res<()> {
+    if quiet || meta.sources.is_none() {
         return Ok(());
     }
     let processed =
@@ -555,12 +556,15 @@ pub fn warn_if_sources_diverged(inst: &Installation, meta: &ConfigMeta, silent: 
     }
     println!(
         "{} sources changed since config {} was built ({}); using the existing executable.\n\
-         See `cactup config delta {}`; -s silences this.",
+         See `cactup config delta {}`.",
         "note:".yellow().bold(),
         meta.name.bold(),
         what.join(", "),
         meta.name
     );
+    if with_quiet {
+        println!("Hide this note with --quiet.");
+    }
     Ok(())
 }
 

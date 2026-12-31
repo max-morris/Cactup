@@ -1,6 +1,6 @@
 //! `cactup install` — install a Cactus release, stack, or thornlist.
 
-use super::{machine, p2s, prompt_with_default, Ctx};
+use super::{machine, p2s, prompt_until, prompt_with_default, Ctx};
 use crate::args::InstallArgs;
 use crate::bundle::Bundle;
 use crate::database::CactusInstallation;
@@ -92,12 +92,14 @@ fn bundle_file(release: &str) -> Res<Option<PathBuf>> {
 }
 
 pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
+    let no_prompt = args.no_prompt();
     let InstallArgs {
         release,
         thornlist,
         simfile,
         alias,
-        silent,
+        no_prompt: _,
+        silent: _,
         install_prefix,
         no_symlink,
         symlink_prefix,
@@ -109,14 +111,14 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     let source = match release.as_deref().map(bundle_file).transpose()?.flatten() {
         Some(file) => {
             // Asked only where there is someone to ask: install has no `-y`.
-            let interactive = !silent && std::io::stdin().is_terminal();
+            let interactive = !no_prompt && std::io::stdin().is_terminal();
             let policy = crate::inputs::SizePolicy::new(interactive, !interactive);
             let opened = Bundle::open(&file, &crate::inputs::inputs_dir(ctx)?, &policy)?;
             let source = InstallSource::bundled(&opened)?;
             bundle = Some(Arc::new(opened));
             source
         }
-        None => match choose_source(ctx, release, thornlist, simfile, silent)? {
+        None => match choose_source(ctx, release, thornlist, simfile, no_prompt)? {
             Some(source) => source,
             None => return Ok(()),
         },
@@ -164,25 +166,25 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
             return Ok(());
         }
         Some(alias) => alias,
-        None if silent && !valid_alias(&alias_default) => {
-            println!("{}", format!("The default alias {} is not valid.\nPass {} with only letters, digits, '-', '_' and '.'.", alias_default.bold(), "--alias".bold()).bright_red());
+        None if no_prompt && !valid_alias(&alias_default) => {
+            println!("{}", format!("The default alias {} is not valid.\nPass {} with only letters, digits, '-', '_', and '.'.", alias_default.bold(), "--alias".bold()).bright_red());
             return Ok(());
         }
-        None if silent && database.installations.contains_key(&alias_default) => {
+        None if no_prompt && database.installations.contains_key(&alias_default) => {
             println!("{}", format!("Installation {} already exists.\nPass {} to choose another alias.", alias_default.bold(), "--alias".bold()).bright_red());
             return Ok(());
         }
-        None if silent => alias_default.clone(),
-        None => loop {
-            let alias_sel = prompt_with_default("What should the installation's alias be?", &alias_default)?;
-            if database.installations.contains_key(&alias_sel) {
-                println!("{}", format!("Installation {} already exists; choose another alias.", alias_sel.bold()).bright_red());
-            } else if !valid_alias(&alias_sel) {
-                println!("{}", format!("{} is not a valid alias: use only letters, digits, '-', '_', and '.'.", alias_sel.bold()).bright_red());
+        None if no_prompt => alias_default.clone(),
+        None => prompt_until("What should the installation's alias be?", &alias_default, "Pass an alias with --alias.", |alias| {
+            if database.installations.contains_key(alias) {
+                println!("{}", format!("Installation {} already exists; choose another alias.", alias.bold()).bright_red());
+            } else if !valid_alias(alias) {
+                println!("{}", format!("{} is not a valid alias: use only letters, digits, '-', '_', and '.'.", alias.bold()).bright_red());
             } else {
-                break alias_sel;
+                return Ok(Some(alias.to_owned()));
             }
-        }
+            Ok(None)
+        })?,
     };
 
     // §4.7: an unrecognized host gets a machine persisted into the user MDB
@@ -200,14 +202,14 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
 
     let install_prefix = match install_prefix {
         Some(install_prefix) => install_prefix,
-        None if silent => install_prefix_default(&alias)?,
+        None if no_prompt => install_prefix_default(&alias)?,
         None => prompt_with_default("Where should the installation live? The Cactus directory will be created here.", &install_prefix_default(&alias)?)?
     };
     let install_prefix = shell::expand_path(&install_prefix);
 
     let do_symlink = match no_symlink {
         true => false,
-        false if silent => true,
+        false if no_prompt => true,
         false => prompt_with_default("Do you want to create a symlink?", "yes")?.eq_ignore_ascii_case("yes")
     };
 
@@ -215,7 +217,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         true => {
             match symlink_prefix {
                 Some(symlink_prefix) => symlink_prefix,
-                None if silent => p2s(symlink_prefix_default.to_owned())?,
+                None if no_prompt => p2s(symlink_prefix_default.to_owned())?,
                 None => prompt_with_default("Where should the symlink live?", &p2s(symlink_prefix_default.to_owned())?)?
             }
         },
@@ -231,7 +233,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
         true => {
             match symlink_name {
                 Some(symlink_name) => symlink_name,
-                None if silent => symlink_name_default.clone(),
+                None if no_prompt => symlink_name_default.clone(),
                 None => prompt_with_default("What should the symlink be called?", &symlink_name_default)?
             }
         },
@@ -241,7 +243,7 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     // Prompt for knobs if they haven't been set yet. A blank answer is
     // stored blank (empty reads as unset everywhere), so it is not asked
     // again on the next install.
-    if !silent {
+    if !no_prompt {
         let snapshot = ctx.db.read()?;
 
         let mut answers = Vec::new();
@@ -471,15 +473,15 @@ pub fn dispatch(ctx: &Ctx, args: InstallArgs) -> Res<()> {
     Ok(())
 }
 
-/// What `install`'s arguments name, read: the release (asked for on the
-/// terminal unless `silent`), thornlist file, `.sim` file or Cactarium stack.
+/// What `install`'s arguments name, read: the release (asked for unless
+/// `no_prompt`), thornlist file, `.sim` file, or Cactarium stack.
 /// `None` when there is no such release, which has been said.
 pub(super) fn choose_source(
     ctx: &Ctx,
     release: Option<String>,
     thornlist: Option<PathBuf>,
     simfile: Option<PathBuf>,
-    silent: bool,
+    no_prompt: bool,
 ) -> Res<Option<InstallSource>> {
     // `owner/stack[@…]` names a Cactarium stack, never a manifest release
     // (those have no `/`).
@@ -544,23 +546,23 @@ pub(super) fn choose_source(
                         return Ok(None);
                     }
                 },
-                None if silent => releases[0].clone(),
-                None => loop {
-                    let release_sel = prompt_with_default(
-                        // `master` is accepted here too, and this prompt is
-                        // where an interactive user decides — the flag help
-                        // and `cactup releases` are the only other places
-                        // that say so.
-                        "Which release do you want to install (or \"master\")?",
-                        release_default.as_deref().unwrap_or(manifest::MASTER),
-                    )?;
-                    match manifest::resolve_release(repo, releases, &release_sel)? {
-                        Some(selected) => break selected,
-                        None => {
-                            println!("{}", invalid_release(&release_sel));
+                None if no_prompt => releases[0].clone(),
+                None => prompt_until(
+                    // `master` is accepted here too, and this prompt is
+                    // where an interactive user decides — the flag help
+                    // and `cactup releases` are the only other places
+                    // that say so.
+                    "Which release do you want to install (or \"master\")?",
+                    release_default.as_deref().unwrap_or(manifest::MASTER),
+                    "Name one as `cactup install RELEASE`.",
+                    |release| {
+                        let selected = manifest::resolve_release(repo, releases, release)?;
+                        if selected.is_none() {
+                            println!("{}", invalid_release(release));
                         }
-                    }
-                },
+                        Ok(selected)
+                    },
+                )?,
             };
 
             let content = selected

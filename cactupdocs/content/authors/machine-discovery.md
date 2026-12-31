@@ -21,7 +21,7 @@ When you run a cactup command:
 1. If you specify `--machine myclu`, use that machine (skip discovery and the cache entirely)
 2. If a machine is cached **and** the cache was verified on this hostname in this login shell, use it
 3. Otherwise **re-verify** the cached machine: run only its own matcher against the current hostname. If it still claims the host, keep it and stamp the cache for this host and shell
-4. Otherwise run every machine's matchers (both MDB layers) against the hostname. Exactly one match: use it (and cache it). Several: cactup asks you to choose. None: keep the previously cached machine if there was one (see below), else fall back to `generic` (not cached)
+4. Otherwise run every machine's matchers (both MDB layers) against the hostname. Exactly one match: use it (and cache it). Several: cactup asks you to choose, or stops and names `--machine` when there is no terminal or the command has `--no-prompt` or `--yes`. None: keep the previously cached machine if there was one (see below), else fall back to `generic` (not cached)
 
 Step 2 is what every command after the first in a shell hits: no matcher runs at all. Step 3 is what a new login shell, or the first command on a different node, costs: one regexp, or one `python3` if the machine only has a `discover.py`.
 
@@ -104,7 +104,8 @@ that name (the user one's).
 
 Because cactup collects *all* matches rather than stopping at the first, having
 two differently-named machines match the same host is not a silent
-first-wins — cactup prompts you to pick. Keep each pattern specific enough
+first-wins — cactup prompts you to pick, or, where it may not ask, stops until
+you pass `--machine`. Keep each pattern specific enough
 that only one machine claims a given host.
 
 To override a system machine: define your machine in the user MDB with the **same

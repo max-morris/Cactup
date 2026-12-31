@@ -402,7 +402,7 @@ pub(crate) enum Commands {
         #[clap(long, value_name = "OWNER/PKG[:KIND:TARGET]", action = ArgAction::Append)]
         ignore_claim: Vec<String>,
         /// Do not ask for confirmation
-        #[clap(short, long)]
+        #[clap(short, long, alias = "no-prompt")]
         yes: bool,
         /// Show the plan and change nothing
         #[clap(long)]
@@ -424,7 +424,7 @@ pub(crate) enum Commands {
         #[clap(long)]
         no_deps: bool,
         /// Do not ask for confirmation
-        #[clap(short, long)]
+        #[clap(short, long, alias = "no-prompt")]
         yes: bool,
         /// Show the plan and change nothing
         #[clap(long)]
@@ -658,17 +658,25 @@ pub(crate) struct RefetchArgs {
     /// Remove repos and thorn links no longer in the thornlist
     #[clap(long)]
     pub prune: bool,
-    /// Print only a count of skipped repos
-    ///
-    /// Unlike `install -s`, never answers prompts.
-    #[clap(short, long)]
+    /// Print only the number of skipped repos
+    #[clap(long)]
+    pub quiet: bool,
+    /// The old name of `--quiet`: works, and [`Commands::silent_means`] says so.
+    #[clap(short, long, hide = true)]
     pub silent: bool,
     /// Show what would happen and change nothing
-    #[clap(short = 'n', long, conflicts_with = "silent")]
+    #[clap(short = 'n', long, conflicts_with_all = ["quiet", "silent"])]
     pub dry_run: bool,
     /// Set by `import --in-place` of a bundle, as `install`'s is.
     #[clap(skip)]
     pub bundle: Option<std::sync::Arc<crate::bundle::Bundle>>,
+}
+
+impl RefetchArgs {
+    /// Whether `--quiet` was given, by either name.
+    pub fn quiet(&self) -> bool {
+        self.quiet || self.silent
+    }
 }
 
 #[derive(clap::Args, Debug)]
@@ -682,7 +690,11 @@ pub(crate) struct InstallArgs {
     pub simfile: Option<PathBuf>,
     #[clap(short, long, value_name = "NAME", help = "Name of the installation (default: the release's name)")]
     pub alias: Option<String>,
-    #[clap(short, long, help = "Use defaults instead of prompting.")]
+    /// Use defaults instead of asking
+    #[clap(long)]
+    pub no_prompt: bool,
+    /// The old name of `--no-prompt`: works, and [`Commands::silent_means`] says so.
+    #[clap(short, long, hide = true)]
     pub silent: bool,
     #[clap(long, value_name = "DIR", help = "Directory to install in")]
     pub install_prefix: Option<String>,
@@ -700,6 +712,13 @@ pub(crate) struct InstallArgs {
     /// `install` itself.
     #[clap(skip)]
     pub bundle: Option<std::sync::Arc<crate::bundle::Bundle>>,
+}
+
+impl InstallArgs {
+    /// Whether `--no-prompt` was given, by either name.
+    pub fn no_prompt(&self) -> bool {
+        self.no_prompt || self.silent
+    }
 }
 
 // §4.8
@@ -1008,6 +1027,36 @@ pub(crate) struct BuildSubmitArgs {
 }
 
 impl Commands {
+    // §3
+    /// What the deprecated `--silent` stands for on this command, when given.
+    pub fn silent_means(&self) -> Option<&'static str> {
+        let (silent, new) = match self {
+            Commands::Install(args) => (args.silent, "--no-prompt"),
+            Commands::Machine(MachineCommand::Create { silent, .. }) => (*silent, "--no-prompt"),
+            Commands::Inst(InstallationCommand::Refetch(args)) => (args.silent, "--quiet"),
+            Commands::Sim(SimCommand::Submit(args)) => (args.silent, "--quiet"),
+            Commands::Sim(SimCommand::Run(args)) => (args.start.silent, "--quiet"),
+            Commands::Test(TestCommand::Run(args) | TestCommand::Submit(args)) => (args.silent, "--quiet"),
+            _ => return None,
+        };
+        silent.then_some(new)
+    }
+
+    // §3
+    /// Whether the command was told not to ask: by `--no-prompt` or `--yes`.
+    pub fn asks_nothing(&self) -> bool {
+        match self {
+            Commands::Install(args) => args.no_prompt(),
+            Commands::Machine(MachineCommand::Create { no_prompt, silent, .. }) => *no_prompt || *silent,
+            Commands::Add { yes, .. } | Commands::Remove { yes, .. } => *yes,
+            Commands::Import(args) => args.yes,
+            Commands::Bundle(BundleCommand::Import(args)) => args.yes,
+            Commands::Sim(SimCommand::Export(args)) => args.describe.yes,
+            Commands::Sim(SimCommand::Pack(args)) => args.describe.yes,
+            _ => false,
+        }
+    }
+
     /// The TOPOLOGY flags (§8.5) of a command that takes them.
     pub fn topology(&self) -> Option<&TopologyFlags> {
         match self {
@@ -1399,7 +1448,7 @@ pub(crate) struct BundleImportArgs {
     #[clap(short, long)]
     pub force: bool,
     /// Download large inputs without asking
-    #[clap(short, long)]
+    #[clap(short, long, alias = "no-prompt")]
     pub yes: bool,
 }
 
@@ -1441,7 +1490,7 @@ pub(crate) struct ImportArgs {
     #[clap(long)]
     pub no_symlink: bool,
     /// Take every default without asking
-    #[clap(short, long)]
+    #[clap(short, long, alias = "no-prompt")]
     pub yes: bool,
     #[clap(flatten, next_help_heading = "Build options")]
     pub build_flags: BuildFlagArgs,
@@ -1505,7 +1554,7 @@ pub(crate) struct SimDescribeArgs {
     #[clap(short, long)]
     pub force: bool,
     /// Take every default without asking
-    #[clap(short, long)]
+    #[clap(short, long, alias = "no-prompt")]
     pub yes: bool,
     /// Name for the .sim (default: the simulation's or parfile's)
     #[clap(long, value_name = "NAME")]
@@ -1681,15 +1730,28 @@ pub(crate) struct SimStartArgs {
     #[clap(long)]
     pub no_sim_check: bool,
     // §4.4
-    /// Do not warn that the sources changed since the config was built.
-    #[clap(short, long)]
+    /// Do not report source changes since the build
+    #[clap(long)]
+    pub quiet: bool,
+    /// The old name of `--quiet`: works, and [`Commands::silent_means`] says so.
+    #[clap(short, long, hide = true)]
     pub silent: bool,
+    /// Set by `import`, which has no `--quiet` to name.
+    #[clap(skip)]
+    pub by_import: bool,
     #[clap(flatten)]
     pub start_flags: StartFlags,
     #[clap(flatten)]
     pub universe: UniverseFlags,
     #[clap(flatten, next_help_heading = "Job options")]
     pub topology: TopologyFlags,
+}
+
+impl SimStartArgs {
+    /// Whether `--quiet` was given, by either name.
+    pub fn quiet(&self) -> bool {
+        self.quiet || self.silent
+    }
 }
 
 // §4.4, §7.4, §8.8
@@ -1822,8 +1884,11 @@ pub(crate) struct TestStartArgs {
     /// Allow a config built for another machine
     #[clap(long)]
     pub ignore_machine: bool,
-    /// Do not warn that the sources changed since the config was built.
-    #[clap(short, long)]
+    /// Do not report source changes since the build
+    #[clap(long)]
+    pub quiet: bool,
+    /// The old name of `--quiet`: works, and [`Commands::silent_means`] says so.
+    #[clap(short, long, hide = true)]
     pub silent: bool,
     #[clap(flatten)]
     pub universe: UniverseFlags,
@@ -1840,6 +1905,13 @@ pub(crate) struct TestStartArgs {
     /// Results id to run, for compute-node runs (requires --test-dir).
     #[clap(long, value_name = "N", requires = "test_dir", help_heading = NO_HEADING, hide = true)]
     pub results_id: Option<u32>,
+}
+
+impl TestStartArgs {
+    /// Whether `--quiet` was given, by either name.
+    pub fn quiet(&self) -> bool {
+        self.quiet || self.silent
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -1877,8 +1949,11 @@ pub(crate) enum MachineCommand {
             conflicts_with = "from_existing"
         )]
         kind: Vec<String>,
-        /// Take defaults instead of prompting.
+        /// Use defaults instead of asking
         #[clap(long)]
+        no_prompt: bool,
+        /// The old name of `--no-prompt`: works, and [`Commands::silent_means`] says so.
+        #[clap(long, hide = true)]
         silent: bool,
         /// Never detect this machine (select it with --machine)
         #[clap(long)]
@@ -1981,6 +2056,102 @@ mod tests {
         }
     }
 
+    /// Each command with the deprecated `--silent`: its path, what else its line
+    /// needs, and the option's new name.
+    const SILENT: [(&str, &str, &str); 7] = [
+        ("inst refetch", "", "--quiet"),
+        ("install", "master", "--no-prompt"),
+        ("machine create", "m", "--no-prompt"),
+        ("sim run", "s", "--quiet"),
+        ("sim submit", "s", "--quiet"),
+        ("test run", "", "--quiet"),
+        ("test submit", "", "--quiet"),
+    ];
+
+    /// Each command with `--yes`, and what else its line needs.
+    const YES: [(&str, &str); 6] = [
+        ("add", "o/p"),
+        ("bundle import", "o/s"),
+        ("import", "o/s"),
+        ("remove", "o/p"),
+        ("sim export", "s"),
+        ("sim pack", "x.th x.par"),
+    ];
+
+    /// The lists tested below are all there is: a new command with `--yes`,
+    /// `--no-prompt`, or `--quiet` has to be in them, and so in
+    /// `Commands::asks_nothing` and `Commands::silent_means`.
+    #[test]
+    fn every_command_that_asks_nothing_is_tested() {
+        fn walk(command: &clap::Command, path: &str, found: &mut Vec<(String, String)>) {
+            for arg in command.get_arguments() {
+                let id = arg.get_id().as_str();
+                if ["yes", "no_prompt", "quiet", "silent"].contains(&id) {
+                    found.push((id.to_owned(), path.to_owned()));
+                }
+                if id == "yes" {
+                    let aliases = arg.get_all_aliases().unwrap_or_default();
+                    assert!(aliases.contains(&"no-prompt"), "`{path} --yes` has no alias --no-prompt");
+                }
+            }
+            for sub in command.get_subcommands() {
+                walk(sub, format!("{path} {}", sub.get_name()).trim_start(), found);
+            }
+        }
+        let mut found = Vec::new();
+        walk(&<Args as clap::CommandFactory>::command(), "", &mut found);
+        let with = |id: &str| {
+            let mut paths: Vec<&str> = found.iter().filter(|(i, _)| i == id).map(|(_, path)| path.as_str()).collect();
+            paths.sort();
+            paths
+        };
+        let renamed = |new: &str| -> Vec<&str> { SILENT.iter().filter(|s| new.is_empty() || s.2 == new).map(|s| s.0).collect() };
+        assert_eq!(with("yes"), YES.map(|y| y.0));
+        assert_eq!(with("silent"), renamed(""));
+        assert_eq!(with("no_prompt"), renamed("--no-prompt"));
+        assert_eq!(with("quiet"), renamed("--quiet"));
+    }
+
+    /// Both names of `--no-prompt` and of `--quiet` do the same, and only the
+    /// old one is remarked on.
+    #[test]
+    fn silent_still_works_under_its_new_names() {
+        let command = |line: &str| Args::try_parse_from(line.split(' ')).unwrap_or_else(|e| panic!("{line}: {e}")).command;
+        for (path, operands, new) in SILENT {
+            let line = &format!("cactup {path} {operands}").trim_end().to_owned();
+            let set = |c: &Commands| match c {
+                Commands::Inst(InstallationCommand::Refetch(args)) => args.quiet(),
+                Commands::Sim(SimCommand::Submit(args)) => args.quiet(),
+                Commands::Sim(SimCommand::Run(args)) => args.start.quiet(),
+                Commands::Test(TestCommand::Run(args) | TestCommand::Submit(args)) => args.quiet(),
+                c => c.asks_nothing(),
+            };
+            let plain = command(line);
+            assert!(!set(&plain) && plain.silent_means().is_none(), "{line}");
+            let named = command(&format!("{line} {new}"));
+            assert!(set(&named) && named.silent_means().is_none(), "{line} {new}");
+            // `machine create` never had the short form.
+            for old in ["--silent", "-s"].iter().take(if line.contains("machine") { 1 } else { 2 }) {
+                let old_name = command(&format!("{line} {old}"));
+                assert!(set(&old_name) && old_name.silent_means() == Some(new), "{line} {old}");
+                assert_eq!(old_name.asks_nothing(), new == "--no-prompt", "{line} {old}");
+            }
+        }
+    }
+
+    /// `--no-prompt` is taken where `--yes` is, and means the same.
+    #[test]
+    fn no_prompt_is_yes() {
+        for (path, operands) in YES {
+            let line = format!("cactup {path} {operands}");
+            let asks_nothing = |flag: &str| {
+                let argv = line.split(' ').chain(flag.split_whitespace());
+                Args::try_parse_from(argv).unwrap_or_else(|e| panic!("{line} {flag}: {e}")).command.asks_nothing()
+            };
+            assert!(!asks_nothing("") && asks_nothing("-y") && asks_nothing("--yes") && asks_nothing("--no-prompt"), "{line}");
+        }
+    }
+
     #[test]
     fn parses_representative_command_lines() {
         for argv in [
@@ -2006,9 +2177,9 @@ mod tests {
             vec!["cactup", "installation", "delta", "et"],
             vec!["cactup", "config", "delta"],
             vec!["cactup", "config", "delta", "sim"],
-            vec!["cactup", "install", "ET_2025_05", "--silent"],
-            vec!["cactup", "install", "master", "--silent"],
-            vec!["cactup", "install", "--thornlist", "my/list.th", "--silent"],
+            vec!["cactup", "install", "ET_2025_05", "--no-prompt"],
+            vec!["cactup", "install", "master", "--no-prompt"],
+            vec!["cactup", "install", "--thornlist", "my/list.th", "--no-prompt"],
             vec!["cactup", "inst", "delete", "old"],
             vec!["cactup", "installation", "delete", "old", "--force"],
             // A bare positional beside an optional subcommand is the likeliest
@@ -2056,7 +2227,7 @@ mod tests {
             vec!["cactup", "test", "delete", "t1", "--purge"],
             vec!["cactup", "test", "log", "sim", "--follow"],
             vec!["cactup", "knob", "allocation", "hpc_xxx"],
-            vec!["cactup", "machine", "create", "mylaptop", "--from-existing", "--silent"],
+            vec!["cactup", "machine", "create", "mylaptop", "--from-existing", "--no-prompt"],
             vec!["cactup", "machine", "list"],
             vec!["cactup", "machine", "show", "--hostname", "mel5.host"],
             vec!["cactup", "knob", "wisdom-frequency", "chatty"],
@@ -2135,7 +2306,7 @@ mod tests {
         assert_eq!(kinds(&["--kind", "cuda slurm", "box"]), ["cuda slurm"]);
         assert_eq!(kinds(&["--kind=slurm"]), ["slurm"]);
         assert_eq!(kinds(&["--kind"]), [""]);
-        assert_eq!(kinds(&["--kind", "--silent"]), [""]);
+        assert_eq!(kinds(&["--kind", "--no-prompt"]), [""]);
         assert!(Args::try_parse_from(["cactup", "machine", "create", "--kind", "slurm", "--from-existing", "mike"]).is_err());
     }
 
@@ -2387,7 +2558,8 @@ mod tests {
         assert!(
             Args::try_parse_from(["cactup", "inst", "refetch", "x.th", "--release", "ET_2026_11"]).is_err()
         );
-        // --dry-run and --silent are mutually exclusive (§ RefetchArgs).
+        // --dry-run and --quiet are mutually exclusive (§ RefetchArgs).
+        assert!(Args::try_parse_from(["cactup", "inst", "refetch", "-n", "--quiet"]).is_err());
         assert!(Args::try_parse_from(["cactup", "inst", "refetch", "-n", "-s"]).is_err());
         // --optionlist displaces the machine's flavor selection entirely, so
         // pairing it with --flavor is a contradiction, not a refinement.

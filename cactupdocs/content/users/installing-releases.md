@@ -47,8 +47,16 @@ cactup will ask for:
 Install a particular version without prompts:
 
 ```sh
-cactup install ET_2025_05_v0 --alias myrelease --silent
+cactup install ET_2025_05_v0 --alias myrelease --no-prompt
 ```
+
+`--no-prompt` uses the default for every question not answered by an option.
+Two questions have none, and stop the install with an error that names the option
+to pass: which machine this is, when several claim the host (`--machine`), and
+whether to take [unreviewed code of a stack that is not
+trusted](sharing-simulations.html#code-that-nobody-has-reviewed)
+(`--risky-allow-untrusted-artifacts`).
+(`-s` and `--silent`, its names in older releases, still work.)
 
 ### Installing the master tip
 
@@ -347,8 +355,8 @@ cactup inst refetch
   or naming it in `--overwrite`) rewrites its `origin` to the thornlist's
   URL before fetching, which is how you adopt a fork: point the thornlist
   at your own fork of a component, then `refetch --overwrite <that repo>`.
-- `-s`/`--silent` hides the detailed skip list; a one-line count still
-  prints.
+- `--quiet` hides the detailed skip list; a one-line count still prints. (`-s`
+  and `--silent`, its names in older releases, still work.)
 - `-f` is the "bypass all nagging" umbrella: it implies
   `--overwrite-modified` and `--replace-thornlist`, and skips the
   `--prune` confirmation prompt. It does **not** imply `--prune` — pruning

@@ -323,9 +323,11 @@ replace an existing simulation with one made from the file, pass
 `--overwrite`, as with a parfile; `-f` implies both.
 
 The file's inputs are settled as `import` settles them, except that there is
-no `--input`: each is downloaded, or taken from your knob of that name
-(`cactup knob -c KNOB VALUE`), or asked for. Its suggested tasks, CPUs and
-GPUs per task and wall time fill in the options that you don't give. All of
+no `--input` and no `-y`: each is downloaded, or taken from your knob of that
+name (`cactup knob -c KNOB VALUE`), or asked for. A download over 1 GB is refused
+without a terminal; `cactup import FILE -y` downloads without asking, and also
+installs and builds what is missing. Its suggested tasks, CPUs and
+GPUs per task, and wall time fill in the options that you don't give. All of
 this happens before anything is made, and again when the same command is
 run after a failed start, before it uses the simulation that it made.
 
@@ -505,7 +507,8 @@ the install or refetch that it followed stays a success. Run
 Nobody reviews the tips of branches (`@head`, `@master`). For a stack not
 trusted by Cactarium, Cactarium may refuse to serve them at all; if it does
 serve one, cactup warns that it may fetch and build arbitrary code and asks you
-to type `yes`. `--risky-allow-untrusted-artifacts` skips the question (the
+to type `yes`. Without a terminal, or with `--no-prompt` or `--yes`, it refuses
+instead of asking. `--risky-allow-untrusted-artifacts` skips the question (the
 warning still prints), and is the only way to take such a tip in a script. A
 package at a commit that is no published version (`cactup add
 owner/name#commit`) is treated the same.
@@ -629,6 +632,8 @@ package afterward: `inst refetch` keeps it, and `remove` takes it out.
 cactup asks only when the plan goes beyond the packages named. Without a
 terminal it refuses, naming `--yes` and `--dry-run`. `--dry-run` shows the plan
 and changes nothing; `--yes` skips the question.
+(`--yes` never answers for [code that nobody has
+reviewed](#code-that-nobody-has-reviewed): that is refused then.)
 
 What the plan decides:
 
