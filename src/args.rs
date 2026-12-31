@@ -952,7 +952,7 @@ pub(crate) struct BuildFlagArgs {
     pub optimize: bool,
     #[clap(long = "no-optimize", hide = true, overrides_with_all = ["optimize", "no_optimize"])]
     pub no_optimize: bool,
-    /// Optimize with unsafe math (off: --no-unsafe)
+    /// Set UNSAFE=yes (off: --no-unsafe)
     #[clap(long = "unsafe", overrides_with_all = ["unsafe_build", "no_unsafe_build"])]
     pub unsafe_build: bool,
     #[clap(long = "no-unsafe", hide = true, overrides_with_all = ["unsafe_build", "no_unsafe_build"])]
@@ -2141,6 +2141,23 @@ mod tests {
         assert_eq!(with("silent"), renamed(""));
         assert_eq!(with("no_prompt"), renamed("--no-prompt"));
         assert_eq!(with("quiet"), renamed("--quiet"));
+    }
+
+    /// A config keeps these flags, so each needs a way back to off. A key is
+    /// named like its option; one that is not has to be translated here.
+    #[test]
+    fn every_stored_build_flag_has_an_opposite() {
+        let root = Args::command();
+        let stored = toml::Table::try_from(crate::build::BuildFlags::default()).unwrap();
+        assert_eq!(stored.len(), 4, "{stored}");
+        for name in ["build", "import"] {
+            let command = root.find_subcommand(name).unwrap();
+            for key in stored.keys() {
+                for long in [key.clone(), format!("no-{key}")] {
+                    assert!(command.get_arguments().any(|a| a.get_long() == Some(&long)), "{name} has no --{long}");
+                }
+            }
+        }
     }
 
     /// The last of a flag and its opposite counts, however often each is given.

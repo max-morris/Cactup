@@ -29,7 +29,7 @@ Options:
       --optionlist <FILE>          Use this optionlist instead of a flavor
       --debug                      Debug build (off: --no-debug)
       --optimize                   Optimized build, the default (off: --no-optimize)
-      --unsafe                     Optimize with unsafe math (off: --no-unsafe)
+      --unsafe                     Set UNSAFE=yes (off: --no-unsafe)
       --profile                    Profiling build (off: --no-profile)
       --reconfig                   Configure again, then build what changed
       --clean                      Clean the config before building

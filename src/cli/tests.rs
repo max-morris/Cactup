@@ -417,7 +417,8 @@ fn every_command_has_a_row_of_global_options() {
 }
 
 /// A command shows its own options, except the ones that the table hides
-/// there, the ones that only a job script gives (§8.3.1), and `--silent`.
+/// there, the ones that only a job script gives (§8.3.1), the opposites named
+/// by the line of their flag (`--no-debug`), and `--silent`.
 #[test]
 fn own_options_are_hidden_only_where_the_table_says() {
     for (path, ids) in tables::HIDDEN {
